@@ -83,3 +83,6 @@ D9. claude 로그인과 API 연결은 컨테이너 안 claude를 Office 방식(�
 - Kept true by: tests/container-runner.test.mjs, tests/team-office.test.mjs
 
 ## Flags
+- F1. Task 화면의 "쉬는 중" 문구(`src/hub/story-pages.ts` `waitText`, `src/hub/store.ts` `WAIT_DETAIL`)는 계획이 그대로 두는 화면인데, 이번 변경으로 틀리거나 날것이 된다. `claude: login`·`not_ready`는 여전히 "Mac 터미널에서 claude를 실행해 로그인…"이라고 하고, 새 `image`·`ca`·`network`는 "쉬는 중입니다(claude: ca)"처럼 나온다.
+  - Options: (a) 그 문구가 `/mac`과 설치 한 줄을 가리키게 고치고 새 종류를 `WAIT_DETAIL`에 더함 / (b) 그대로 둠
+  - Blocks: 없음. 최종 리뷰에서 정합니다.
