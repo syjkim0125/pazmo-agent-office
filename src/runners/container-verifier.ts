@@ -15,6 +15,7 @@ import type { CommandResult } from "./command.ts";
 import { superviseRemote } from "./remote-job.ts";
 import type { RemoteJob } from "./remote-job.ts";
 import { parseReviewReport } from "./review-report.ts";
+import { CONTAINER_DOCKER, CONTAINER_DOCKER_SOCKET, CONTAINER_PATH, inOfficeContainer } from "../runtime/container.ts";
 
 export const EXEC_SERVER_SHA256 =
   "9b7c1c7abdc26fc3c4f47c77656a8e9121def5483dbae830ef1ee561758448a9";
@@ -46,12 +47,19 @@ function good(r: CommandResult) {
   );
 }
 
+/** The docker client of the Office VM's daemon: on a Mac, Homebrew's docker on the dedicated VM's socket; in the
+ * Office image (docs/stories/office-in-container.md), the image's docker on that same daemon's socket, mounted into
+ * the container. Either way with an empty configuration of its own. */
 export function dockerClient(socket: string) {
+  const container = inOfficeContainer();
   if (
-    !isAbsolute(socket) ||
-    !socket.endsWith("/.colima/pazmo-office/docker.sock")
+    container
+      ? socket !== CONTAINER_DOCKER_SOCKET
+      : !isAbsolute(socket) || !socket.endsWith("/.colima/pazmo-office/docker.sock")
   )
     throw new Error("Use the dedicated Pazmo VM socket.");
+  const docker = container ? CONTAINER_DOCKER : "/opt/homebrew/bin/docker";
+  const path = container ? CONTAINER_PATH : "/opt/homebrew/bin:/usr/bin:/bin";
   const home = mkdtempSync(join(tmpdir(), "pazmo-docker-client-"));
   const run: DockerCommand = (
     args,
@@ -60,7 +68,7 @@ export function dockerClient(socket: string) {
     signal,
   ) =>
     runCommand(
-      "/opt/homebrew/bin/docker",
+      docker,
       ["--config", home, "--host", `unix://${socket}`, ...args],
       {
         timeoutMs,
@@ -68,7 +76,7 @@ export function dockerClient(socket: string) {
         signal,
         env: {
           HOME: home,
-          PATH: "/opt/homebrew/bin:/usr/bin:/bin",
+          PATH: path,
           LANG: "C.UTF-8",
         },
       },
@@ -79,7 +87,7 @@ export function dockerClient(socket: string) {
       if (!/^[a-f0-9]{64}$/.test(handle))
         throw new Error("INVALID_CONTAINER_ID");
       return spawn(
-        "/opt/homebrew/bin/docker",
+        docker,
         [
           "--config",
           home,
@@ -100,7 +108,7 @@ export function dockerClient(socket: string) {
           stdio: ["pipe", "pipe", "pipe"],
           env: {
             HOME: home,
-            PATH: "/opt/homebrew/bin:/usr/bin:/bin",
+            PATH: path,
             LANG: "C.UTF-8",
           },
         },

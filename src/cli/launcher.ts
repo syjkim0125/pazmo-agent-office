@@ -33,6 +33,8 @@ import { discoverRunners } from "../runners/runner-discovery.ts";
 import type { RunnerInstall, RunnerName } from "../runners/runner-discovery.ts";
 import { claudeModels } from "../runners/runner-models.ts";
 import { blockHookedClaude, pinnedCodexProblem, usable } from "../runtime/runner-settings.ts";
+import { inOfficeContainer } from "../runtime/container.ts";
+import { assertOfficeContainer, prepareContainerMachine } from "./container.ts";
 
 /** Start needs one installed, logged-in CLI; the pinned runtime needs its own
  * codex login folder, judged as Office judges it (D32). A blocked CLI that is
@@ -298,6 +300,8 @@ type UpOptions = {
 export async function machinePreflight(
   options: Pick<UpOptions, "codexRuntime"> = {},
 ): Promise<void> {
+  // The Office image has its programs, and starts with a claude not ready yet (it waits, limited).
+  if (inOfficeContainer()) return assertOfficeContainer();
   for (const name of ["colima", "docker"])
     if (!existsSync(`/opt/homebrew/bin/${name}`))
       fail(
@@ -381,7 +385,11 @@ async function upTeam(options: UpOptions, prepare: () => Promise<unknown>) {
       "기존 실행을 보존했습니다. status --team/stop --team으로 기존 실행 상태를 확인해주세요.",
     );
   await reuseOrStart(current, prepare, async () =>
-    startTeam(root, options.port ?? 0, await prepareMachine(options, prepare)),
+    startTeam(
+      root,
+      options.port ?? 0,
+      inOfficeContainer() ? await prepareContainerMachine(options) : await prepareMachine(options, prepare),
+    ),
   );
   return { ...(await status(p)), reused: current.status === "running" };
 }
@@ -392,6 +400,12 @@ export async function up(
   prepare: () => Promise<unknown> = () => prepareDependencies(run),
 ) {
   const engine = options.engine ?? "lean";
+  // The Office image runs the team Office alone (docs/stories/office-in-container.md).
+  if (inOfficeContainer()) {
+    if (engine !== "team") fail("PLATFORM", "Office 이미지에서는 팀 Office(up --team)만 실행됩니다.");
+    assertOfficeContainer();
+    return upTeam(options, prepare);
+  }
   if (process.platform !== "darwin" || process.arch !== "arm64")
     fail("PLATFORM", "현재 live 실행은 Apple Silicon macOS에서 검증됐습니다.");
   if (engine === "team") return upTeam(options, prepare);

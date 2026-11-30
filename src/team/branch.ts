@@ -20,6 +20,7 @@ import { OfficeError, fail } from "../cli/project.ts";
 import { digest, readStable, verifyCandidate } from "../core/candidates.ts";
 import type { Candidate, CandidateEntry } from "../core/candidates.ts";
 import { runCommand } from "../runners/command.ts";
+import { toolContainerEnv } from "../runtime/container.ts";
 import type { CommandResult } from "../runners/command.ts";
 import { findOnPath } from "./gh.ts";
 
@@ -106,6 +107,7 @@ async function git(
         PATH: env.pathEnv,
         LANG: "C",
         GIT_TERMINAL_PROMPT: "0",
+        ...toolContainerEnv(),
         ...(env.sshAuthSock ? { SSH_AUTH_SOCK: env.sshAuthSock } : {}),
         ...(o.indexFile ? { GIT_INDEX_FILE: o.indexFile } : {}),
       },

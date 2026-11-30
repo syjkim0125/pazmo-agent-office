@@ -54,6 +54,7 @@ import {
 } from "../runners/container-verifier.ts";
 
 export type LiveConfig = {
+  /** The pinned codex controller (a macOS binary); empty in the Office image, which runs no codex (O1). */
   controller: string;
   binary: string;
   authHome: string;
@@ -69,6 +70,9 @@ export type LiveConfig = {
   /** Whether `dataRoot` is not the default one (the startup saw it; the service's own HOME is isolated): then a
    * plugin refusal's allow command names it with `--data-dir`. */
   dataRootNamed?: boolean;
+  /** The team Office runs in its image (docs/stories/office-in-container.md): claude alone, no pinned codex
+   * controller, and it starts while claude is not ready yet (it then waits, limited, as for a lapsed login). */
+  container?: true;
 };
 /** The allowed claude plugins of `config`'s data root, read now; none without a data root. An unreadable list
  * allows nothing: such a plugin is refused with the command that allows it. */
@@ -559,6 +563,7 @@ export async function createLiveRuntime(
 ) {
   for (const key of ["controller", "binary", "authHome", "socket", "userHome", "dataRoot"] as const) {
     if ((key === "userHome" || key === "dataRoot") && config[key] === undefined) continue;
+    if (key === "controller" && config.container) continue;
     const path = config[key];
     if (typeof path !== "string" || !isAbsolute(path))
       fail("LIVE_CONFIG", "Runtime paths must be absolute.");
@@ -572,7 +577,7 @@ export async function createLiveRuntime(
       // Its own codex login folder alone decides, as at `./office` step 1 (D32).
       const problem = pinnedCodexProblem(config.authHome);
       if (problem) fail(problem.code, `${problem.message} 그런 뒤 다시 시작하세요.`);
-    } else if (!Object.values(installs).some(usable)) {
+    } else if (!config.container && !Object.values(installs).some(usable)) {
       // Blocked but logged in: the block is all that is in the way.
       const blocked = Object.values(installs).some((i) => i.blocked && i.loggedIn);
       fail(
@@ -581,7 +586,7 @@ export async function createLiveRuntime(
       );
     }
   }
-  verifyControllerBinary(config.controller);
+  if (!config.container) verifyControllerBinary(config.controller);
   if (
     digest(readStable(config.binary, 256 * 1024 * 1024)) !== EXEC_SERVER_SHA256
   )

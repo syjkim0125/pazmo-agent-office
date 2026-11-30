@@ -3,7 +3,7 @@
 // - it holds only the public root certificates (D1): no certificate-redirecting variable in its environment, nothing in
 //   the local certificate folder, the Debian ca-certificates files unmodified, the bundle made of exactly those
 //   certificates, and no other PEM certificate anywhere in its filesystem;
-// - its programs are the versions the Dockerfile names, and Office starts;
+// - its programs are the versions the Dockerfile names, the sandbox executor is the qualified one, and Office starts;
 // - it says which commit it was built from (version.json and the revision label), matching --commit when given.
 //
 //   node scripts/check-office-image.mjs <image> [--commit <40 hex>]
@@ -155,6 +155,10 @@ export function checkImage(image, { commit = null, versions = pinnedVersions() }
     const r = version(command, pattern);
     check(`${name} version`, versions[name.split(" ")[0]] !== null && r.ok, r.out);
   }
+  // The sandbox's command server is the qualified one (D7): its sha256 as the Dockerfile pins it.
+  const executorSha = readFileSync(join(ROOT, "deploy/office/Dockerfile"), "utf8").match(/^ARG CODEX_EXECUTOR_SHA256=([0-9a-f]{64})$/m)?.[1] ?? null;
+  const executor = inImage(image, ["node", "-e", 'process.stdout.write(require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync("/usr/local/lib/pazmo-office/codex-exec-server")).digest("hex"))']);
+  check("sandbox executor is the qualified one", executorSha !== null && executor.status === 0 && executor.stdout === executorSha, executor.stdout || executor.stderr.trim());
   const help = inImage(image, ["pazmo-office", "--help"]);
   check("Office starts", help.status === 0 && /^pazmo-office </.test(help.stdout), (help.stdout || help.stderr).trim().split("\n")[0]);
   const versionFile = inImage(image, ["cat", "/opt/pazmo-office/version.json"]);

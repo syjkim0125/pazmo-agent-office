@@ -30,6 +30,7 @@ import { readMacLink } from "../team/mac.ts";
 import { assertNotInTeam, assertReposPresent, readTeam } from "../team/registry.ts";
 import type { Project } from "./project.ts";
 import type { LiveConfig } from "../runtime/live.ts";
+import { CONTAINER_MARKER, inOfficeContainer } from "../runtime/container.ts";
 
 /** The engines this version starts. */
 const STARTED = ["lean", "team"] as const;
@@ -53,7 +54,8 @@ type Running = {
 };
 /** A service's own environment: Office's HOME and TMPDIR and a short PATH (the native Office reads task diffs with
  * git). The team service also gets the extra CA file of `env` (an absolute path only): its Mac heartbeat and repo
- * check call a Hub that may sit behind it. */
+ * check call a Hub that may sit behind it; and, in the Office image, the image's marker (src/runtime/container.ts),
+ * so that its runners and tools are the image's. */
 export function serviceEnv(engine: Engine, dataDir: string, env: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const extraCa = engine === "team" ? extraCaCerts(env) : undefined;
   return {
@@ -62,6 +64,7 @@ export function serviceEnv(engine: Engine, dataDir: string, env: NodeJS.ProcessE
     TMPDIR: join(dataDir, "tmp"),
     LANG: "en_US.UTF-8",
     ...(extraCa ? { NODE_EXTRA_CA_CERTS: extraCa } : {}),
+    ...(engine === "team" && inOfficeContainer(env) ? { [CONTAINER_MARKER]: "1" } : {}),
   };
 }
 /** The last words of an UNKNOWN: the file whose removal lets Office start again, for a person who knows no Office
@@ -553,6 +556,40 @@ export async function statusTeam(root: string) {
 export async function stopTeam(root: string) {
   if (teamUnset(root)) return { status: "stopped", execution: "locked" };
   return stop(teamProject(root));
+}
+/** The Office image's main process starting: no process of an earlier container is left (a container's processes all
+ * end with it, and its pids start again from 1, so a pid an earlier one recorded may name a live process of this
+ * one). The team Office's saved state and start lock from then are removed. Nothing else of the data is touched. */
+export function forgetEarlierContainer(root: string): void {
+  if (teamUnset(root)) return;
+  const p = teamProject(root);
+  const file = join(p.dataDir, "running.json");
+  noSymlinks(file);
+  let instance: unknown;
+  try {
+    instance = JSON.parse(readFileSync(file, "utf8"))?.instance;
+  } catch {
+    instance = undefined;
+  }
+  if (typeof instance === "string" && /^[a-f0-9]{32}$/.test(instance)) removeSavedState(p.dataDir, instance);
+  else rmSync(file, { force: true });
+  const lock = startLock(p);
+  noSymlinks(lock);
+  rmSync(lock, { recursive: true, force: true });
+}
+/** The Office image is stopping (`docker stop`): the team service gets SIGTERM, its own graceful shutdown, whether a
+ * Task runs or not (`stop` would refuse one), and this waits up to `waitMs` for it to end. Nothing when none runs. */
+export async function terminateTeam(root: string, waitMs = 20000): Promise<void> {
+  if (teamUnset(root)) return;
+  const s = readState(teamProject(root));
+  if (!s || processGone(s.pid, s.boot)) return;
+  try {
+    process.kill(s.pid, "SIGTERM");
+  } catch {
+    return;
+  }
+  for (const until = Date.now() + waitMs; Date.now() < until && !processGone(s.pid, s.boot); )
+    await new Promise((resolve) => setTimeout(resolve, 200));
 }
 export async function stop(p: Project) {
   readManifest(p);

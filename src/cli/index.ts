@@ -19,9 +19,8 @@ import { setupRuntime, installedRuntime } from "./runtime-setup.ts";
 import { runHub, linkOffice, linkOfficeWithConnection, unlinkOffice } from "./hub.ts";
 import { parseListen, parsePublicUrl, recoverAdmin } from "../hub/run.ts";
 import { allowPlugin, disallowPlugin, readAllowedPlugins } from "../runners/claude-plugins.ts";
-import { reviewClaudePlugins } from "../runners/claude-plugin-review.ts";
-import { discoverRunner } from "../runners/runner-discovery.ts";
-import { createInterface } from "node:readline/promises";
+import { inOfficeContainer, prepareContainerCa } from "../runtime/container.ts";
+import { assertOfficeContainer, runContainerOffice } from "./container.ts";
 import {
   dependenciesInstalled,
   start,
@@ -32,6 +31,8 @@ import {
   statusTeam,
   stopTeam,
   NO_TEAM_SCREEN,
+  forgetEarlierContainer,
+  terminateTeam,
 } from "./lifecycle.ts";
 
 /** Commands of the legacy engine's operator API, removed with it (D33): named
@@ -55,10 +56,17 @@ const REMOVED_COMMANDS = [
 
 export async function main(args: string[]): Promise<void> {
   try {
+    // In the Office image every command trusts the Mac's company certificate, as the programs it starts do (D1).
+    if (inOfficeContainer())
+      try {
+        prepareContainerCa();
+      } catch (error) {
+        console.error(`회사 인증서를 쓸 수 없습니다: ${error instanceof Error ? error.message : String(error)}`);
+      }
     const command = args.shift();
     if (command === "--help" || command === "help" || !command) {
       console.log(
-        "pazmo-office <up|setup-runtime|monitor|hub|hub-link|hub-unlink|team|mac|init|doctor|start|status|stop|remove> --project PATH [--data-dir PATH] [--apply|--dry-run] [--port N]\nOffice: up [--project PATH] [--no-open] (what ./office runs: checks the dependencies, VM and runner login, then opens the Office) or start --project PATH [--live] [--port N]; the Office has Tasks, task detail, Decisions and Agents on 127.0.0.1 (--lean is accepted and means the same)\nSetup: setup-runtime [--data-dir PATH] [--apply]\nLive startup: start --live --project PATH [--data-dir PATH] (optional paired --controller/--executor overrides)\nClaude plugins this Mac allows Office's claude runner to load (beside builtin ones; skills and descriptions only): runner plugins [--review] [--data-dir PATH] (--review starts this Mac's claude up to its init, lists its non-builtin plugins and, on a terminal, asks which to allow); runner allow-plugin <name@marketplace> [--data-dir PATH]; runner disallow-plugin <name@marketplace> [--data-dir PATH] (a running Office uses the list from its next run)\nTeam Office repos: team add --project PATH [--data-dir PATH]; team remove --project PATH [--data-dir PATH]; team list [--data-dir PATH] (a registered repo cannot be started as a single Office)\nTeam Office settings: team pause|resume|status [--data-dir PATH]; team cap <1-100|off> [--data-dir PATH] (daily cap on new Story Tasks, default 5; works while the Office is stopped)\nTeam Office: start --team [--live] [--port N] [--data-dir PATH] or up --team [--data-dir PATH] (one Office for every registered repo; no --project, not combinable with --lean; Story Tasks are claimed and run only with --live or up --team); status --team; stop --team (no screen yet: monitor --team is unsupported)\nTeam Office failed Task: team rerun --memo \"<text>\" [--data-dir PATH] (writes the request with the memo, also while the Office is stopped; a live team Office, started with --live or up --team, runs the Task again)\nTeam Hub upload: team upload --story <Story.md> --tasks <tasks.json> [--project <Hub project name or id>] [--data-dir PATH] (on the PL's connected Mac: checks the story-qa Story is approved (Status: Approved) and the Task file, uploads the Story, makes feature/story-<N>/base in each repo and opens it; run again to resume); team upload --guide (prints the Task file format and the error codes)\nTeam result sign-off: team finish --story <N> [--data-dir PATH] (on the PL's connected Mac: shows the Story check result and the record template, then with the PL's record posts the sign-off; the team Office merges each repo); team finish --guide\nTeam Hub admin recovery: hub recover-admin [--data-dir PATH] [--url https://<hub>] (prints a one-time password reset link for the Hub's admin; the Hub may keep running)\nThis Mac and the team Hub: mac connect --hub <https hub> [--name <Mac name>] [--data-dir PATH] (what the Hub's install line runs: pairs this Mac through the browser, clones, registers and links the repos you own, and starts the team Office at login); mac status|disconnect|restart [--data-dir PATH] (disconnect keeps the clones and the registry)",
+        "pazmo-office <up|setup-runtime|monitor|hub|hub-link|hub-unlink|team|mac|init|doctor|start|status|stop|remove> --project PATH [--data-dir PATH] [--apply|--dry-run] [--port N]\nOffice: up [--project PATH] [--no-open] (what ./office runs: checks the dependencies, VM and runner login, then opens the Office) or start --project PATH [--live] [--port N]; the Office has Tasks, task detail, Decisions and Agents on 127.0.0.1 (--lean is accepted and means the same)\nSetup: setup-runtime [--data-dir PATH] [--apply]\nLive startup: start --live --project PATH [--data-dir PATH] (optional paired --controller/--executor overrides)\nClaude plugins this Mac allows Office's claude runner to load (beside builtin ones; skills and descriptions only): runner plugins [--data-dir PATH]; runner allow-plugin <name@marketplace> [--data-dir PATH]; runner disallow-plugin <name@marketplace> [--data-dir PATH] (a running Office uses the list from its next run)\nTeam Office repos: team add --project PATH [--data-dir PATH]; team remove --project PATH [--data-dir PATH]; team list [--data-dir PATH] (a registered repo cannot be started as a single Office)\nTeam Office settings: team pause|resume|status [--data-dir PATH]; team cap <1-100|off> [--data-dir PATH] (daily cap on new Story Tasks, default 5; works while the Office is stopped)\nTeam Office: start --team [--live] [--port N] [--data-dir PATH] or up --team [--data-dir PATH] (one Office for every registered repo; no --project, not combinable with --lean; Story Tasks are claimed and run only with --live or up --team); status --team; stop --team (no screen yet: monitor --team is unsupported)\nTeam Office failed Task: team rerun --memo \"<text>\" [--data-dir PATH] (writes the request with the memo, also while the Office is stopped; a live team Office, started with --live or up --team, runs the Task again)\nTeam Hub upload: team upload --story <Story.md> --tasks <tasks.json> [--project <Hub project name or id>] [--data-dir PATH] (on the PL's connected Mac: checks the story-qa Story is approved (Status: Approved) and the Task file, uploads the Story, makes feature/story-<N>/base in each repo and opens it; run again to resume); team upload --guide (prints the Task file format and the error codes)\nTeam result sign-off: team finish --story <N> [--data-dir PATH] (on the PL's connected Mac: shows the Story check result and the record template, then with the PL's record posts the sign-off; the team Office merges each repo); team finish --guide\nTeam Hub admin recovery: hub recover-admin [--data-dir PATH] [--url https://<hub>] (prints a one-time password reset link for the Hub's admin; the Hub may keep running)\nThis Mac and the team Hub: mac connect --hub <https hub> [--name <Mac name>] [--data-dir PATH] (what the Hub's install line runs: pairs this Mac through the browser, clones, registers and links the repos you own, and starts the team Office at login); mac status|disconnect|restart [--data-dir PATH] (disconnect keeps the clones and the registry)\nOffice image: container run [--data-dir PATH] (the image's main process: keeps the team Office on while the container runs)",
       );
       return;
     }
@@ -81,6 +89,7 @@ export async function main(args: string[]): Promise<void> {
         "hub-unlink",
         "team",
         "mac",
+        "container",
         "runner",
         "init",
         "doctor",
@@ -106,6 +115,9 @@ export async function main(args: string[]): Promise<void> {
       fail("ARGUMENT", "mac needs an action: connect, status, disconnect or restart.");
     // `runner` takes its action, and allow-plugin/disallow-plugin their plugin, before the flags.
     const runnerAction = command === "runner" ? args.shift() : undefined;
+    // `container` takes its action before the flags: container run.
+    const containerAction = command === "container" ? args.shift() : undefined;
+    if (command === "container" && containerAction !== "run") fail("ARGUMENT", "container needs an action: run.");
     if (command === "runner" && !["plugins", "allow-plugin", "disallow-plugin"].includes(runnerAction ?? ""))
       fail("ARGUMENT", "runner needs an action: plugins, allow-plugin or disallow-plugin.");
     const pluginSource =
@@ -147,7 +159,6 @@ export async function main(args: string[]): Promise<void> {
           "--story",
           "--tasks",
           "--guide",
-          "--review",
           "--url",
         ].includes(flag) ||
         flag in options
@@ -161,8 +172,7 @@ export async function main(args: string[]): Promise<void> {
         flag === "--claw" ||
         flag === "--lean" ||
         flag === "--team" ||
-        flag === "--guide" ||
-        flag === "--review"
+        flag === "--guide"
       )
         options[flag] = true;
       else {
@@ -273,39 +283,9 @@ export async function main(args: string[]): Promise<void> {
       return;
     }
     if (command === "runner") {
-      if (Object.keys(options).some((flag) => flag !== "--data-dir" && !(flag === "--review" && runnerAction === "plugins")))
-        fail("ARGUMENT", "runner takes only --data-dir (and runner plugins also --review).");
+      if (Object.keys(options).some((flag) => flag !== "--data-dir"))
+        fail("ARGUMENT", "runner takes only --data-dir.");
       const root = dataRoot(options["--data-dir"] as string | undefined);
-      if (options["--review"]) {
-        // The claude Office would run: the same discovery (claude only), logged in or not (its init still names the
-        // plugins); one Office would not run (missing, or no version) is not started.
-        const install = await discoverRunner("claude", { pathEnv: process.env.PATH ?? "", home: homedir() });
-        const claude = install.status === "ready" && install.path ? { binary: install.path } : { missing: install.hint };
-        // Ask only a person at a terminal; under launchd or a pipe nothing is asked or changed. The terminal is read
-        // from the first question on, so an answer typed while claude starts is not lost; a terminal closed meanwhile
-        // (Ctrl-D) is no answer (null), which allows nothing; Enter allows.
-        let terminal: ReturnType<typeof createInterface> | null = null;
-        const ask = async (q: string): Promise<string | null> => {
-          terminal ??= createInterface({ input: process.stdin, output: process.stdout });
-          return terminal.question(q).catch(() => null);
-        };
-        try {
-          await reviewClaudePlugins({
-            root,
-            ...(options["--data-dir"] !== undefined ? { dataDir: root } : {}),
-            home: homedir(),
-            claude,
-            ...(process.stdin.isTTY ? { ask } : {}),
-            out: (line) => console.log(line),
-          });
-        } catch (error) {
-          // Nothing this check cannot do stops the install line that runs it.
-          console.log(`회사 플러그인을 확인하지 못했습니다: ${error instanceof Error ? error.message : String(error)}`);
-        } finally {
-          (terminal as ReturnType<typeof createInterface> | null)?.close();
-        }
-        return;
-      }
       const plugins =
         runnerAction === "allow-plugin"
           ? allowPlugin(root, pluginSource!)
@@ -335,11 +315,32 @@ export async function main(args: string[]): Promise<void> {
       );
       return;
     }
+    if (command === "container") {
+      if (Object.keys(options).some((flag) => flag !== "--data-dir"))
+        fail("ARGUMENT", "container run takes only --data-dir.");
+      assertOfficeContainer();
+      const root = dataRoot(options["--data-dir"] as string | undefined);
+      const dataDir = options["--data-dir"] as string | undefined;
+      forgetEarlierContainer(root);
+      const stopping = new AbortController();
+      for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => stopping.abort());
+      await runContainerOffice(
+        {
+          up: () => up({ engine: "team", open: false, dataDir }),
+          status: () => statusTeam(root),
+          stop: () => terminateTeam(root),
+        },
+        stopping.signal,
+      );
+      return;
+    }
     if (command === "mac") {
       if (options["--project"] !== undefined)
         fail("ARGUMENT", "mac works on this Mac's data folder and the repos it owns on the Hub; omit --project.");
       const hub = macAction === "connect" ? required("--hub") : undefined;
-      if ((macAction === "connect" || macAction === "restart") && (process.platform !== "darwin" || process.arch !== "arm64"))
+      // The Office image restarts its own team Office for a changed repo set, as a Mac does.
+      if (macAction === "restart" && inOfficeContainer()) assertOfficeContainer();
+      else if ((macAction === "connect" || macAction === "restart") && (process.platform !== "darwin" || process.arch !== "arm64"))
         fail("PLATFORM", "mac connect와 mac restart는 Apple Silicon macOS에서만 실행됩니다.");
       console.log(
         JSON.stringify(

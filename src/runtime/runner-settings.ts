@@ -9,6 +9,7 @@ import type { RunnerInstall, RunnerName } from "../runners/runner-discovery.ts";
 import { claudeModels, codexModels } from "../runners/runner-models.ts";
 import type { ClaudeHook, RunnerModel } from "../runners/runner-models.ts";
 import type { ExecutingRole } from "../runners/role-profiles.ts";
+import { inOfficeContainer } from "./container.ts";
 
 export type RunnerChoice = {
   runner: RunnerName;
@@ -125,7 +126,8 @@ export function defaultRunnerChoice(catalog: RunnerCatalog | undefined): RunnerC
     const i = catalog?.installs[r];
     return !!i && usable(i);
   };
-  const runner: RunnerName = ready("codex") ? "codex" : ready("claude") ? "claude" : "codex";
+  // The Office image has claude alone (O1): its agents run claude even while its login is not ready yet.
+  const runner: RunnerName = inOfficeContainer() ? "claude" : ready("codex") ? "codex" : ready("claude") ? "claude" : "codex";
   return { runner, model: preferredModel(catalog, runner), reasoning: null };
 }
 

@@ -39,7 +39,7 @@ const COPIED = FINAL.filter((s) => s.startsWith("COPY ") && !s.includes("--from=
 
 test("every base image is fixed by digest and every program by an exact version (D2)", () => {
   const froms = STEPS.filter((s) => s.startsWith("FROM "));
-  assert.equal(froms.length, 3);
+  assert.equal(froms.length, 4);
   for (const from of froms) assert.match(from, /^FROM \S+:\S+@sha256:[0-9a-f]{64}( AS [\w-]+)?$/, from);
   const versions = pinnedVersions(DOCKERFILE);
   for (const [name, value] of Object.entries(versions)) assert.match(String(value), /^\d+\.\d+\.\d+$/, name);
@@ -89,6 +89,24 @@ test("the build context holds what the image copies and Office starts from those
   const help = execFileSync(process.execPath, [join(office, "bin/pazmo-office.mjs"), "--help"], { encoding: "utf8" });
   assert.match(help, /^pazmo-office </);
   assert.equal(existsSync(join(office, "tests")), false);
+});
+
+test("the sandbox executor in the image is the qualified one, checked by the archive's integrity and its own sha256 (T2)", async () => {
+  const { EXEC_SERVER_SHA256 } = await import("../src/runners/container-verifier.ts");
+  const { CONTAINER_EXECUTOR } = await import("../src/runtime/container.ts");
+  assert.equal(DOCKERFILE.match(/^ARG CODEX_EXECUTOR_SHA256=([0-9a-f]{64})$/m)?.[1], EXEC_SERVER_SHA256);
+  // The npm registry's integrity of @openai/codex 0.154.0-linux-arm64 (src/cli/runtime-setup.ts), as hex.
+  const integrity = "KmTCB6ST484zeYlPpKP/K5P/gRaYmt6TihVD+zotoe6O9q0JSBP+FYvCz4A/zZXR7xDOHURTSjHp0sD8wWS0YQ==";
+  assert.equal(DOCKERFILE.match(/^ARG CODEX_EXECUTOR_SHA512=([0-9a-f]{128})$/m)?.[1], Buffer.from(integrity, "base64").toString("hex"));
+  const step = STEPS.find((s) => s.includes("codex.tgz"));
+  assert.match(step, /sha512sum -c -/);
+  assert.match(step, /\$\{CODEX_EXECUTOR_SHA256\}[^\n]*sha256sum -c -/);
+  assert.ok(FINAL.includes(`COPY --from=executor /out/codex-exec-server ${CONTAINER_EXECUTOR}`));
+});
+
+test("the image is marked as the Office image and runs the team Office as its main process (T2)", () => {
+  assert.ok(FINAL.some((s) => /^ENV .*\bPAZMO_OFFICE_CONTAINER=1\b/.test(s)));
+  assert.equal(FINAL.at(-1), 'CMD ["pazmo-office", "container", "run"]');
 });
 
 test("the version file names the commit the image was built from, or none for a local build", () => {

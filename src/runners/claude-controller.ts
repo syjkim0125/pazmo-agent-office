@@ -218,6 +218,7 @@ export function claudeJob(
           mcpConfig,
           model: selection.model,
           ...(selection.effort ? { effort: selection.effort } : {}),
+          auth: mode === "live",
         });
         run = await runClaude(selection.binary, profile.args, {
           cwd: root,

@@ -5,6 +5,7 @@ import { noSymlinks } from "../cli/project.ts";
 import { digest, readStable } from "../core/candidates.ts";
 import { codexPersonalInstructions } from "./codex-profile.ts";
 import { runCommand } from "./command.ts";
+import { CONTAINER_PATH, claudeContainerEnv, inOfficeContainer } from "../runtime/container.ts";
 
 export type RunnerName = "codex" | "claude";
 export type RunnerInstall = {
@@ -24,13 +25,17 @@ const codexNative =
   "@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex";
 // Mach-O 64/32-bit and universal headers. Scripts and JS launchers never qualify.
 const machO = new Set(["cffaedfe", "cefaedfe", "cafebabe", "bebafeca"]);
+// ELF: the Office image's Linux claude (docs/stories/office-in-container.md), only there.
+const elf = "7f454c46";
 
 function isNative(path: string): boolean {
   let fd: number | undefined;
   try {
     fd = openSync(path, "r");
     const head = Buffer.alloc(4);
-    return readSync(fd, head, 0, 4, 0) === 4 && machO.has(head.toString("hex"));
+    if (readSync(fd, head, 0, 4, 0) !== 4) return false;
+    const magic = head.toString("hex");
+    return machO.has(magic) || (magic === elf && process.platform === "linux" && inOfficeContainer());
   } catch {
     return false;
   } finally {
@@ -90,6 +95,15 @@ export function runnerEnv(home: string): NodeJS.ProcessEnv {
   };
 }
 
+/** `runnerEnv` for a claude that talks to the real API: in the Office image also the member's token and the company
+ * certificate (claudeContainerEnv); the same as runnerEnv on a Mac. */
+export function claudeEnv(home: string): NodeJS.ProcessEnv {
+  return { ...runnerEnv(home), ...claudeContainerEnv({ auth: true }) };
+}
+
+/** The Office image has no codex (O1): its Office runs claude alone. */
+const CONTAINER_NO_CODEX = "이 Office는 claude만 씁니다. codex는 Office 이미지에 없습니다.";
+
 async function inspect(
   runner: RunnerName,
   path: string,
@@ -100,7 +114,7 @@ async function inspect(
   const options = {
     timeoutMs: 10000,
     maxBytes: 64 * 1024,
-    env: runnerEnv(home),
+    env: runner === "claude" ? claudeEnv(home) : runnerEnv(home),
   };
   const version = await run(path, ["--version"], options);
   const match = /(\d+\.\d+\.\d+)/.exec(version.stdout);
@@ -165,13 +179,18 @@ export async function discoverRunners(o: DiscoveryOptions): Promise<Record<Runne
 
 /** One runner's discovery, as `discoverRunners` does it for each. */
 export async function discoverRunner(runner: RunnerName, o: DiscoveryOptions): Promise<RunnerInstall> {
-  const dirs = [
-    ...o.pathEnv.split(":").filter(Boolean),
-    ...(o.extraDirs ??
-      [".bun/bin", ".local/bin", ".npm-global/bin"]
-        .map((d) => join(o.home, d))
-        .concat(["/opt/homebrew/bin", "/usr/local/bin"])),
-  ];
+  if (runner === "codex" && inOfficeContainer())
+    return { runner, status: "missing", loggedIn: false, hint: CONTAINER_NO_CODEX };
+  // In the image only its own programs count: a claude the volume's home might hold is never run (E8).
+  const dirs = inOfficeContainer()
+    ? CONTAINER_PATH.split(":")
+    : [
+        ...o.pathEnv.split(":").filter(Boolean),
+        ...(o.extraDirs ??
+          [".bun/bin", ".local/bin", ".npm-global/bin"]
+            .map((d) => join(o.home, d))
+            .concat(["/opt/homebrew/bin", "/usr/local/bin"])),
+      ];
   const found = dirs.map((d) => join(d, runner)).filter((p) => existsSync(p));
   const native = found.map(nativeBinary).find((p): p is string => !!p);
   return native

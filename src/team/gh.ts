@@ -2,6 +2,7 @@ import { accessSync, constants, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { fail } from "../cli/project.ts";
 import { runCommand } from "../runners/command.ts";
+import { toolContainerEnv } from "../runtime/container.ts";
 
 const HOST = /^[a-z0-9.-]+(:\d{1,5})?$/;
 const TIMEOUT_MS = 10000;
@@ -65,7 +66,7 @@ export async function ghStatus(
     {
       timeoutMs: o.timeoutMs ?? TIMEOUT_MS,
       maxBytes: MAX_BYTES,
-      env: { HOME: o.home, PATH: o.pathEnv, LANG: "C" },
+      env: { HOME: o.home, PATH: o.pathEnv, LANG: "C", ...toolContainerEnv() },
     },
   );
   if (result.timedOut)

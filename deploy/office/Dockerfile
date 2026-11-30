@@ -39,6 +39,32 @@ tar -xzf /tmp/gh.tar.gz -C /tmp
 install -D -m 0755 "/tmp/gh_${GH_VERSION}_linux_arm64/bin/gh" /out/gh
 EOF
 
+FROM node:24.19.0-bookworm-slim@sha256:a9f5f7c91a432850b2a8a7797adf5eadb6c733ceed61167806cee7ea7fbc29df AS executor
+# The sandbox's command server: the qualified Linux codex exec-server (src/runners/container-verifier.ts
+# EXEC_SERVER_SHA256), from the official npm archive checked by its registry integrity, then the binary by its sha256.
+# Office copies it into each Task's sandbox; it never talks to a model.
+ARG CODEX_EXECUTOR_VERSION=0.154.0
+ARG CODEX_EXECUTOR_SHA512=2a64c207a493e3ce3379894fa4a3ff2b93ff8116989ade938a1543fb3a2da1ee8ef6ad094813fe158bc2cf803fcd95d1ef10ce1d44534a31e9d2c0fcc164b461
+ARG CODEX_EXECUTOR_SHA256=9b7c1c7abdc26fc3c4f47c77656a8e9121def5483dbae830ef1ee561758448a9
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl \
+ && rm -rf /var/lib/apt/lists/*
+RUN --mount=type=secret,id=extra_ca,required=false <<'EOF'
+set -eu
+ca=/etc/ssl/certs/ca-certificates.crt
+if [ -s /run/secrets/extra_ca ]; then
+  cat /etc/ssl/certs/ca-certificates.crt /run/secrets/extra_ca > /tmp/build-ca.pem
+  ca=/tmp/build-ca.pem
+fi
+curl -fsSL --cacert "$ca" -o /tmp/codex.tgz \
+  "https://registry.npmjs.org/@openai/codex/-/codex-${CODEX_EXECUTOR_VERSION}-linux-arm64.tgz"
+rm -f /tmp/build-ca.pem
+echo "${CODEX_EXECUTOR_SHA512}  /tmp/codex.tgz" | sha512sum -c -
+tar -xzf /tmp/codex.tgz -C /tmp package/vendor/aarch64-unknown-linux-musl/bin/codex
+echo "${CODEX_EXECUTOR_SHA256}  /tmp/package/vendor/aarch64-unknown-linux-musl/bin/codex" | sha256sum -c -
+install -D -m 0555 /tmp/package/vendor/aarch64-unknown-linux-musl/bin/codex /out/codex-exec-server
+EOF
+
 FROM node:24.19.0-bookworm-slim@sha256:a9f5f7c91a432850b2a8a7797adf5eadb6c733ceed61167806cee7ea7fbc29df
 ARG CLAUDE_CODE_VERSION=2.1.280
 # The commit this image is built from, 40 hex characters (the workflow passes the merged main commit). Empty for a
@@ -51,9 +77,11 @@ LABEL org.opencontainers.image.title="pazmo-office" \
       org.opencontainers.image.licenses="LicenseRef-PolyForm-Shield-1.0.0" \
       org.opencontainers.image.revision="${OFFICE_COMMIT}"
 
-# Claude Code follows this image's version, never its own updater.
+# Claude Code follows this image's version, never its own updater. PAZMO_OFFICE_CONTAINER tells Office it runs in
+# this image (src/runtime/container.ts): its runners, docker, git and gh are the image's, its home the data volume.
 ENV LANG=C.UTF-8 \
-    DISABLE_AUTOUPDATER=1
+    DISABLE_AUTOUPDATER=1 \
+    PAZMO_OFFICE_CONTAINER=1
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates git \
@@ -61,6 +89,7 @@ RUN apt-get update \
 
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=gh /out/gh /usr/local/bin/gh
+COPY --from=executor /out/codex-exec-server /usr/local/lib/pazmo-office/codex-exec-server
 
 RUN --mount=type=secret,id=extra_ca,required=false <<'EOF'
 set -eu
@@ -95,6 +124,9 @@ printf '#!/bin/sh\nexec node /opt/pazmo-office/bin/pazmo-office.mjs "$@"\n' > /u
 chmod 0755 /usr/local/bin/pazmo-office
 EOF
 
+# The team Office as the container's main process. The container runs on the Mac's Office VM with the data volume
+# at /home/node, that VM's docker socket at /run/docker.sock (the sandbox of each Task runs beside it), and an
+# init that reaps orphans (docker run --init): a `mac restart` leaves its Office to it.
 USER node
 WORKDIR /home/node
-CMD ["pazmo-office", "--help"]
+CMD ["pazmo-office", "container", "run"]

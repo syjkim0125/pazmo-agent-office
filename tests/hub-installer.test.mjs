@@ -350,8 +350,6 @@ test("a failed step names the step and the rerun command and exits 1", async (t)
     ["git clone", READY, "Office 내려받기", "npm ci"],
     ["npm ci", READY, "Office 준비", "gh auth"],
     ["claude auth login", { FAKE_HAVE: READY.FAKE_HAVE, FAKE_GH_OK: "1" }, "Claude 로그인", "node"],
-    // Matched anywhere in the call: both node steps start with the same node and script.
-    ["runner plugins --review", READY, "회사 플러그인 확인", "mac connect", "in"],
     ["mac connect", READY, "내 Mac 연결", "never", "in"],
   ];
   for (const [fail, env, step, after, how] of cases) {
@@ -364,17 +362,14 @@ test("a failed step names the step and the rerun command and exits 1", async (t)
   }
 });
 
-test("after the Claude login and before the Mac connect, node@24 reviews this Mac's claude plugins on the terminal", async (t) => {
+test("no step reviews this Mac's claude plugins: Office's claude no longer runs with the Mac's settings", async (t) => {
   const w = world(t);
   const r = await w.run(script(), { env: { FAKE_HAVE: READY.FAKE_HAVE, FAKE_GH_OK: "1" } });
   assert.equal(r.code, 0, r.text);
-  const calls = w.calls();
-  const review = calls.indexOf(`node ${w.office}/bin/pazmo-office.mjs runner plugins --review`);
-  assert.ok(review > calls.indexOf("claude auth login"), calls.join("\n"));
-  assert.ok(review < calls.indexOf(`node ${w.office}/bin/pazmo-office.mjs mac connect --hub ${PUBLIC}`), calls.join("\n"));
-  // No controlling terminal here, so the step reads /dev/null ("char"): it asks nothing and changes nothing.
+  assert.equal(w.calls().some((c) => c.includes("runner plugins")), false, w.calls().join("\n"));
+  assert.doesNotMatch(script(), /회사 플러그인 확인/);
   const kinds = w.stdinKinds().filter((k) => k.startsWith("node "));
-  assert.deepEqual(kinds, ["node char", "node char"]);
+  assert.deepEqual(kinds, ["node char"]);
 });
 
 test("piped into sh (curl | sh), no step reads the script and the dialogs read the terminal or /dev/null", async (t) => {

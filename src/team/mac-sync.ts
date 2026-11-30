@@ -9,6 +9,7 @@ import { normalizeRemote } from "../hub/remote.ts";
 import { printable, readLinkConfig, removeLinkConfig, writeLinkConfig } from "../runtime/hub-link.ts";
 import type { HubLinkConfig } from "../runtime/hub-link.ts";
 import { runCommand } from "../runners/command.ts";
+import { toolContainerEnv } from "../runtime/container.ts";
 import { CREDENTIALS_REFUSED, cloneRepo, originUrl } from "./branch.ts";
 import type { GitEnv } from "./branch.ts";
 import { findOnPath, ghStatus, remoteHost } from "./gh.ts";
@@ -221,7 +222,7 @@ async function setupGitDefault(host: string, env: GitEnv): Promise<boolean> {
   const result = await runCommand(gh, ["auth", "setup-git", "--hostname", host], {
     timeoutMs: SETUP_TIMEOUT_MS,
     maxBytes: SETUP_MAX_BYTES,
-    env: { HOME: env.home, PATH: env.pathEnv, LANG: "C" },
+    env: { HOME: env.home, PATH: env.pathEnv, LANG: "C", ...toolContainerEnv() },
   });
   return !result.timedOut && result.exitCode === 0;
 }

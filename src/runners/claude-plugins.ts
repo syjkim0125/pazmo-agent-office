@@ -274,22 +274,18 @@ export function allowCommand(source: string, dataDir?: string): string {
   return `${officeCommand()} runner allow-plugin ${source}${dataDirWord(dataDir)}`;
 }
 
-/** The command that reviews this Mac's claude plugins and asks which to allow. */
-export function reviewCommand(dataDir?: string): string {
-  return `${officeCommand()} runner plugins --review${dataDirWord(dataDir)}`;
-}
 
 /** How many characters of allow commands a refusal carries: every command whole, within what a screen keeps. */
 const ALLOW_COMMANDS_MAX = 1200;
 
-/** One non-builtin plugin of an init event, as the review shows it: on the list and passing, on the list or not but
+/** One non-builtin plugin of an init event, as Office judges it: on the list and passing, on the list or not but
  * holding something that could step into a run (never offered), or not on the list. */
 export type PluginReviewItem =
   | { source: string; state: "allowed" }
   | { source: string; state: "refused"; reason: string }
   | { source: string; state: "unlisted" };
 
-/** The non-builtin plugins an init event loaded, each once, with what the review may do about it; null when the init
+/** The non-builtin plugins an init event loaded, each once, with what may be done about it; null when the init
  * names no plugin list. A plugin claude cannot name is refused. */
 export function pluginReview(init: unknown, o: { allowed: string[]; home: string }): PluginReviewItem[] | null {
   const plugins = (init as { plugins?: unknown } | null)?.plugins;
@@ -318,15 +314,15 @@ export function pluginVerdict(
   init: unknown,
   o: { allowed: string[]; home: string; dataDir?: string },
 ): { ok: true; plugins: string[] } | { ok: false; detail: string } {
-  // The same judgement as `runner plugins --review`: a plugin that could step into a run is refused with its reason
-  // whether it is on the list or not, so no stop reason offers a command that cannot help.
+  // A plugin that could step into a run is refused with its reason whether it is on the list or not, so no stop
+  // reason offers a command that cannot help.
   const items = pluginReview(init, { allowed: o.allowed, home: o.home });
   if (!items) return { ok: false, detail: "init에 플러그인 목록이 없음" };
   const passed = items.filter((i) => i.state === "allowed").map((i) => i.source);
   const problems = items.flatMap((i) => (i.state === "refused" ? [`${i.source}: ${i.reason}`] : []));
   const unlisted = items.filter((i) => i.state === "unlisted").map((i) => i.source);
   if (unlisted.length) {
-    // Each source once, in its whole command; the rest, past what a screen keeps, through the review command.
+    // Each source once, in its whole command; the rest, past what a screen keeps, by the same command.
     const commands: string[] = [];
     let length = 0;
     for (const s of unlisted) {
@@ -336,7 +332,7 @@ export function pluginVerdict(
       length += command.length + 2;
     }
     const rest = unlisted.length - commands.length;
-    const more = rest ? `${commands.length ? "; " : ""}그 밖의 ${rest}개는 ${reviewCommand(o.dataDir)}` : "";
+    const more = rest ? `${commands.length ? "; " : ""}그 밖의 ${rest}개도 ${allowCommand("<name@marketplace>", o.dataDir)}` : "";
     problems.push(`허용 목록에 없음 → ${commands.join("; ")}${more}`);
   }
   return problems.length ? { ok: false, detail: problems.join("; ") } : { ok: true, plugins: passed };

@@ -42,4 +42,28 @@ D4. 한 커밋의 이미지 태그는 한 번만 올린다. 워크플로는 그 
 - To reverse: cheap
 - Kept true by: tests/office-image.test.mjs(워크플로 순서와 조건)
 
+D5. Office 데이터 볼륨은 컨테이너의 홈 `/home/node`에 붙고, 팀원의 것은 모두 거기에만 있다: Office 데이터(`~/.local/share/pazmo-agent-office`, 담당 repo clone 포함), gh 로그인(`~/.config/gh`), git 설정, claude 토큰(`~/.pazmo-office/claude-oauth-token`, 600), 회사 인증서(`~/.pazmo-office/company-ca.pem`)와 Office가 만드는 인증서 묶음(`~/.pazmo-office/ca-bundle.pem`). VM의 docker 소켓은 컨테이너의 `/run/docker.sock`에 붙는다      Status: proposed
+- Chosen: 볼륨 하나를 홈에 붙이고, 그 안의 고정 경로를 설치 한 줄(T4)·해제(T8)·실행기 판정(T3)이 같이 쓴다
+- Instead of: 데이터·토큰·gh 로그인을 볼륨 여러 개로 나누기(설치·해제·이미지 교체가 붙일 것을 하나라도 빠뜨리면 로그인이 사라짐); 토큰을 docker 환경 변수(`docker run -e`)로 넘기기(`docker inspect`에 그대로 보임, E9)
+- Because: H1(토큰은 Office 전용 VM의 데이터 볼륨에만, 600), H2(gh 로그인은 컨테이너 안), E3·T6(이미지를 바꿔 다시 켜도 로그인과 데이터가 남아야 함), E8(Mac의 `~/.claude`·`~/.docker`가 아닌 볼륨 안의 것만 씀)
+- You would notice it is wrong if: 이미지를 바꿔 다시 켠 Office가 claude나 GitHub 로그인을 다시 요구하거나 담당 repo를 다시 받음, 또는 `docker inspect`에 토큰이 보임
+- To reverse: costly (볼륨 배치를 바꾸면 설치된 Mac마다 옮겨야 함)
+- Kept true by: tests/office-container.test.mjs
+
+D6. claude 토큰은 Office가 claude를 띄울 때마다 볼륨의 파일에서 읽어 그 claude의 환경 변수 `CLAUDE_CODE_OAUTH_TOKEN`으로만 넘긴다. Office 자신의 환경, 인자, 기록에는 두지 않고, 로컬 자격 검사(fixture) 실행에는 넘기지 않는다. 파일이 600이 아니거나 링크이거나 한 줄 토큰이 아니면 없는 것으로 본다      Status: proposed
+- Chosen: 실행마다 파일에서 읽어 claude 프로세스 환경에만
+- Instead of: 컨테이너 환경 변수로 Office 전체에 두기(Office가 띄우는 git·gh·샌드박스 쪽으로 퍼질 수 있음); `claude setup-token`이 만든 토큰을 `~/.claude` 자격 파일로 옮기기(claude 버전마다 형식이 다름)
+- Because: E9, H1. 2026-11-30 시험: 이미지의 claude 2.1.280이 이 환경 변수만으로 `auth status` loggedIn과 Office 방식 실행(샌드박스의 read_file 포함)을 끝냄
+- You would notice it is wrong if: 토큰을 넣은 뒤에도 `실행기 준비됨`이 claude 로그인 필요를 보이거나, Office 기록·프로세스 인자에 토큰이 보임
+- To reverse: cheap
+- Kept true by: tests/office-container.test.mjs
+
+D7. 샌드박스의 명령 서버(검증된 Linux codex exec-server 0.154.0)는 Office 이미지 빌드 때 npm 공식 묶음을 무결성(sha512)과 바이너리 sha256으로 확인해 이미지에 넣는다. Office가 처음 켜질 때 받지 않는다      Status: proposed
+- Chosen: 이미지 안 `/usr/local/lib/pazmo-office/codex-exec-server`
+- Instead of: 첫 실행 때 데이터 볼륨으로 받기(지금 Mac 방식, 회사 프록시 뒤에서 첫 기획 전에 npm 접속이 필요하고 Mac마다 다를 수 있음)
+- Because: E8(버전 고정 이미지 안에서만), E2(첫 기획 전에 받을 것이 없음). codex 실행기는 넣지 않는다(O1): 이것은 모델을 부르지 않는 샌드박스 쪽 프로그램이다
+- You would notice it is wrong if: 이미지로 켠 Office의 첫 기획이 실행기 검증(UNVERIFIED_EXEC_SERVER)이나 내려받기 실패로 멈춤
+- To reverse: cheap
+- Kept true by: tests/office-image.test.mjs
+
 ## Flags

@@ -1,5 +1,6 @@
 import { isAbsolute } from "node:path";
 import { runnerEnv } from "./runner-discovery.ts";
+import { claudeContainerEnv } from "../runtime/container.ts";
 import { pluginVerdict } from "./claude-plugins.ts";
 
 /** The only tools a claude role sees: Office's bridge to the VM executor. */
@@ -19,6 +20,9 @@ export function claudeProfile(i: {
   mcpConfig: string;
   model: string;
   effort?: string;
+  /** In the Office image, whether the member's token goes in the environment: a run against the real API, never one
+   * against the local qualification endpoint (fixture). Never an argument (E9). */
+  auth?: boolean;
 }): { args: string[]; env: NodeJS.ProcessEnv } {
   if (
     !isAbsolute(i.home) ||
@@ -58,7 +62,7 @@ export function claudeProfile(i: {
       ...(i.effort ? ["--effort", i.effort] : []),
     ],
     // A self-update mid-run would replace the qualified binary (SHA drift).
-    env: { ...runnerEnv(i.home), DISABLE_AUTOUPDATER: "1" },
+    env: { ...runnerEnv(i.home), ...claudeContainerEnv({ auth: i.auth !== false }), DISABLE_AUTOUPDATER: "1" },
   };
 }
 
