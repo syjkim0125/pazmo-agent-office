@@ -1,7 +1,7 @@
 # 최종 리뷰: 처음 들어온 팀원은 Mac 설치가 확인될 때까지 설치 화면만 본다
 
 Plan: docs/stories/hub-setup-first.md
-열어 보기: 이 Mac에서 router 모드 사본 허브를 띄워 둠 — 브라우저 `http://127.0.0.1:18922` (프록시, 사본 허브는 18921). 관리자 로그인 링크는 이 Mac의 scratchpad `review-hub/admin-link.txt`(한 번만 씀). 다시 띄우는 법은 `docs/qa.md`의 router 모드 항목.
+열어 보기: router 모드 사본 허브 — `PAZMO_HUB_PUBLIC_URL=https://hub.example.test PAZMO_HUB_LISTEN=127.0.0.1:<port> PAZMO_HUB_DATA_DIR=<copy> node bin/pazmo-hub.mjs`, 브라우저는 `node qa/hub-setup-first-proxy.mjs <proxy port> <port>` 뒤 `http://127.0.0.1:<proxy port>/mac` (관리자 링크: `node bin/pazmo-hub.mjs recover-admin`, `docs/qa.md` router 모드 항목)
 
 ## 1 의도
 - 왜: 초대받은 팀원이 비밀번호를 정하고 들어오면 바로 Story 보드가 열립니다. 설치 한 줄은 머리글의 "내 Mac"이나 안내 문구로만 닿습니다. 그래서 Mac이 연결되지 않았거나 실행기가 막힌 채로 기획을 만들게 되고, 기획은 PL의 Mac을 기다리거나 바로 멈춥니다.
@@ -21,13 +21,13 @@ Plan: docs/stories/hub-setup-first.md
 그다음: 사용자라면 처음 할 일을 직접 해 보세요.
 
 ## 3 결정
-- D2. 확인 기록을 팀원 행에 둠(`setup_mac_id` 등). 틀렸다면 새 Mac을 연결한 팀원이 네 칸 없이 허브를 씀. 확인: QA Q18.   유지 / 바꾸기
-- D1. 설치 한 줄을 내려 주는 허브에서만 막음(자체 인증서 허브는 안 막음). 틀렸다면 사내 LAN 허브에서도 막혀야 함. 확인: 회사 허브는 router 모드라 막힘.   유지 / 바꾸기
-- D10. 연결 문자열 연결도 "담당 레포 연결됨"으로 침. 틀렸다면 Mac 밖에서 연결한 레포로 통과하는 사람이 생김. 확인: 테스트 "a repo linked with a connection string…".   유지 / 바꾸기
-- D4. 막힌 동안 열린 화면: `/mac`, 허용·거절, `/account`, 로그아웃, 테마, 자기 Mac 해제, 관리자 자기 면제. 틀렸다면 막힌 사람이 해야 할 일을 못 함. 확인: 해 보기 4번.   유지 / 바꾸기
-- D6. 칸 문구: 플러그인은 이름만(`team-plugin`), 허용 명령은 `pazmo-office runner plugins --review`. 틀렸다면 같은 이름 플러그인이 둘일 때 헷갈림. 확인: QA Q9.   유지 / 바꾸기
-- D7. 면제 버튼은 팀원 줄 "관리" 접힘 안. 틀렸다면 관리자가 버튼을 못 찾음. 확인: 해 보기 5번.   유지 / 바꾸기
-- D8. Office 플러그인 확인은 claude 실행 파일·허용 목록이 그대로면 결과를 계속 씀. 틀렸다면 허용한 뒤에도 칸이 안 바뀜(목록이 바뀌면 다음 확인 때 다시 봄). 확인: 해 보기 6번.   유지 / 바꾸기
+- D2. 확인 기록을 팀원 행에 둠(`setup_mac_id` 등). 틀렸다면 새 Mac을 연결한 팀원이 네 칸 없이 허브를 씀. 확인: QA Q18.   유지
+- D1. 설치 한 줄을 내려 주는 허브에서만 막음(자체 인증서 허브는 안 막음). 틀렸다면 사내 LAN 허브에서도 막혀야 함. 확인: 회사 허브는 router 모드라 막힘.   유지
+- D10. 연결 문자열 연결도 "담당 레포 연결됨"으로 침. 틀렸다면 Mac 밖에서 연결한 레포로 통과하는 사람이 생김. 확인: 테스트 "a repo linked with a connection string…".   유지
+- D4. 막힌 동안 열린 화면: `/mac`, 허용·거절, `/account`, 로그아웃, 테마, 자기 Mac 해제, 관리자 자기 면제. 틀렸다면 막힌 사람이 해야 할 일을 못 함. 확인: 해 보기 4번.   유지
+- D6. 칸 문구: 플러그인은 이름만(`team-plugin`), 허용 명령은 `pazmo-office runner plugins --review`. 틀렸다면 같은 이름 플러그인이 둘일 때 헷갈림. 확인: QA Q9.   유지
+- D7. 면제 버튼은 팀원 줄 "관리" 접힘 안. 틀렸다면 관리자가 버튼을 못 찾음. 확인: 해 보기 5번.   유지
+- D8. Office 플러그인 확인은 claude 실행 파일·허용 목록이 그대로면 결과를 계속 씀. 틀렸다면 허용한 뒤에도 칸이 안 바뀜(목록이 바뀌면 다음 확인 때 다시 봄). 확인: 해 보기 6번.   유지
 - 나머지: docs/stories/hub-setup-first.decisions.md
 
 ## 4 근거
@@ -69,7 +69,7 @@ Plan: docs/stories/hub-setup-first.md
 - QA 스크립트: qa/hub-setup-first.sh, qa/hub-setup-first-proxy.mjs
 
 ## 5 사람이 정할 것
-- Q24 좁은 화면: "내 Mac" 표(이번 변경 전부터 있던 표)는 320px에서 [해제] 버튼이 표 안 스크롤 상자에서 잘립니다. 표는 WCAG reflow 예외라 그대로 둘 수도 있습니다. (가) 그대로 둠 (나) 좁은 화면에서 표를 카드 모양으로 바꿈(별도 작은 변경). 막는 것 없음.
+- Q24 좁은 화면 (수락 때 답 없음, 이번 범위에서는 (가) 그대로 둠으로 남김): "내 Mac" 표(이번 변경 전부터 있던 표)는 320px에서 [해제] 버튼이 표 안 스크롤 상자에서 잘립니다. 표는 WCAG reflow 예외라 그대로 둘 수도 있습니다. (가) 그대로 둠 (나) 좁은 화면에서 표를 카드 모양으로 바꿈(별도 작은 변경). 막는 것 없음.
 
 ## 6 확인하지 못한 것
 - Q10·Q15(실제 Mac): 머지와 회사 허브 배포 뒤 진짜 팀원 Mac에서 설치 한 줄 → 플러그인 허용 명령 뒤 "실행기 준비됨" 통과(E7), 체크한 레포의 clone·연결과 담당자 목록(E11)을 사람이 확인.
@@ -80,7 +80,7 @@ Plan: docs/stories/hub-setup-first.md
 - 시작할 때 첫 플러그인 확인을 최대 30초 기다림(리뷰에서 남김).
 
 ## 7 판단
-수락 / 고쳐서 수락: <…> / 방향이 다름: <E# 또는 범위 항목>
+수락 — JongKun Kim, 2026-11-30 ("수락")
 
 ---
-Status: Draft
+Status: Accepted
