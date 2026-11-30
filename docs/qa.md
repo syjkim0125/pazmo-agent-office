@@ -36,7 +36,8 @@ running ones.
 - Login: the first admin and invites as `docs/LOCAL-PREVIEW.md` describes (mail and password). Never a real person's
   account on the company Hub.
   - An invite or password-reset link is `GET /invite/<token>` then `POST /invite/<token>` with the Hub's own Origin and
-    the fields `email` (when the page asks), `password`, `again`, `label`; the answer sets the session cookie.
+    the fields `email` (when the page asks), `password`, `password2` (the password confirmation, labelled "비밀번호
+    확인"), `label`; the answer sets the session cookie.
   - Links on a copy: the admin's browser session mints them (team page: invite with name, email and repo checkboxes;
     per member a password-reset link), or, for a copy only, `node bin/pazmo-hub.mjs recover-admin` with
     `PAZMO_HUB_DATA_DIR` and `PAZMO_HUB_PUBLIC_URL` set prints an admin reset link. A reset link made with
@@ -47,15 +48,22 @@ running ones.
     `/account/setup` first and sees "메일과 비밀번호를 정해주세요"; set them there on the copy.
 - Test data: a copy of the check Hub's data made with `VACUUM INTO` into a scratch folder, served on another port; the
   copy may pair a Mac and link repos. Stories #1 (be + fe) and #7 (be) are there.
+  - Each QA script run needs a fresh copy: make a new `VACUUM INTO` copy (new scratch folder) and start a new
+    router-mode Hub on it for every run; never rerun a script against a copy an earlier run used.
   - Mac setup check (hub-setup-first): run the copy in router mode. On it, the admin invites a test member and QA signs
     in as that member. The "Mac connected · Office running · runner ready" states are made by pairing a test Mac with
     the copy Hub and then sending status reports (heartbeat) with that Mac's token. This is test data on the copy only;
     no real user sees it.
+  - Mac API: every `/api/mac/*` request (`start`, `token`, `heartbeat`, `link`, `repos`) carries the header
+    `X-Pazmo-Hub-Protocol: 4`, in addition to `Host` (and `Origin` on a POST); without it the Hub answers 426
+    `PROTOCOL_MISMATCH`.
   - Pairing a test Mac (copy only): `POST /api/mac/start` JSON `{"name":"<mac name>"}` → `deviceCode`, `userCode`,
     `approveUrl`; the member opens `GET /mac/approve?code=<userCode>` and sends `POST /mac/approve` with the field `code`
     (and the csrf from the page); then `POST /api/mac/token` JSON `{"deviceCode":"…"}` → `{"state":"approved",
     "macToken":"…","macId":"…"}`. Pairing a new Mac for a member retires that member's earlier Mac; to use an existing
     member's Mac, pair a new test Mac for that member this way.
+  - Pairing rate limit: the copy allows about 10 Mac pairings per 10 minutes; after that `POST /api/mac/start` answers
+    429 `RATE_LIMITED`. A script that pairs more Macs than that spreads them over time or uses a fresh copy.
   - Status report: `POST /api/mac/heartbeat` with `Authorization: Bearer <macToken>` and JSON
     `{"state":"idle"|"working"|"limited"|"locked","detail":<string|null>,"until":null}`. "Office 켜짐" = a heartbeat
     within the last 180 seconds; after 180 s without one the Mac counts as off. "실행기 준비됨" passes for `idle` or
@@ -64,9 +72,9 @@ running ones.
     the allow command) and `"claude: plugin-refused team-plugin@org-market"` (cannot be allowed).
   - Repo link from a Mac: `POST /api/mac/link` with the Bearer token and JSON `{"repoId":"<repo id>"}` (the member must
     own the repo); `GET /api/mac/repos` lists the repos the member owns, with ids.
-  - Repos: register `app-be` on `/repos` (`POST /repos` with `name` and `remote`, e.g. `example.test/team/app-be`) or
-    use a repo the copy already has; the registering member becomes its owner; owners are added with `POST
-    /repos/<repoId>/owners` (field `member`).
+  - Repos: register `app-be` on `/repos` (`POST /repos` with `name` and `remote`; the remote must be a full URL such as
+    `https://example.test/team/app-be.git`) or use a repo the copy already has; the registering member becomes its
+    owner; owners are added with `POST /repos/<repoId>/owners` (field `member`).
   - Plans: ids come from the board page or `POST /projects/<projectId>/plans`. For a redirect check any `/plans/<id>` of
     the copy, or a made-up id, works: the setup check answers before the route is looked up.
 - External services:
