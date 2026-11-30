@@ -12,12 +12,14 @@ import { startHubServer } from "../src/hub/server.ts";
 import { linkApi } from "../src/hub/link-api.ts";
 import { main } from "../src/hub/main.ts";
 import { startHub } from "../src/hub/run.ts";
-import { DEFAULT_OFFICE_REF, DEFAULT_OFFICE_REPO, installScript, installerConfig } from "../src/hub/installer.ts";
+import { installScript } from "../src/hub/installer.ts";
 import { startTestHub } from "./hub-fixture.mjs";
 
 const PUBLIC = "https://pazmo-hub.apps.example.com";
 const HOST = "pazmo-hub.apps.example.com";
-const INSTALLER = { officeRepo: DEFAULT_OFFICE_REPO, officeRef: DEFAULT_OFFICE_REF };
+const COMMIT = "0123456789abcdef0123456789abcdef01234567";
+const IMAGE = `ghcr.io/syjkim0125/pazmo-office:${COMMIT}`;
+const INSTALLER = { officeCommit: COMMIT };
 
 async function proxyHub(t, installer) {
   const db = new DatabaseSync(":memory:");
@@ -38,15 +40,15 @@ async function proxyHub(t, installer) {
       req.on("error", reject);
       req.end();
     });
-  return { hub, call };
+  return { hub, call, store };
 }
 
-// One #!/bin/sh stands in for every tool. It records its arguments and the kind of its standard input, and answers from
-// FAKE_* variables, so no test touches the real Homebrew, git, gh, claude, npm, node or network.
+// One #!/bin/sh stands in for every tool. It records its arguments and the kind of its standard input (and a file's
+// content), and answers from FAKE_* variables, so no test touches the real Homebrew, Colima, docker, keychain or network.
 const FAKE = `#!/bin/sh
 name=\${0##*/}
 echo "$name $*" >> "$FAKE_LOG"
-if [ -c /dev/stdin ]; then kind=char; else kind=other; fi
+if [ -c /dev/stdin ]; then kind=char; elif [ -f /dev/stdin ]; then kind=file; cat > "$FAKE_LOG.in.$name"; else kind=other; fi
 echo "$name $kind" >> "$FAKE_LOG.stdin"
 if [ -n "\${FAKE_FAIL:-}" ]; then
   case "$name $*" in
@@ -64,6 +66,7 @@ case "$name" in
       -s) echo Darwin ;;
       -m) echo "\${FAKE_ARCH:-arm64}" ;;
     esac ;;
+  hostname) echo "\${FAKE_HOSTNAME-Team-MacBook-Pro.local}" ;;
   sysctl)
     # Without FAKE_HW_ARM64 it fails like an older Intel Mac's "unknown oid".
     if [ "$*" = "-n hw.optional.arm64" ] && [ -n "\${FAKE_HW_ARM64:-}" ]; then echo "$FAKE_HW_ARM64"; else exit 1; fi ;;
@@ -77,23 +80,22 @@ case "$name" in
       esac
       exit 1
     fi ;;
-  gh)
-    if [ "$1 $2" = "auth status" ] && [ "\${FAKE_GH_OK:-}" != 1 ]; then exit 1; fi ;;
-  claude)
-    if [ "$1 $2" = "auth status" ]; then
-      if [ "\${FAKE_CLAUDE_OK:-}" = 1 ]; then
-        printf '{\\n  "loggedIn": true,\\n  "authMethod": "claude.ai"\\n}\\n'
-      else
-        printf '{\\n  "loggedIn": false\\n}\\n'
-      fi
-    fi ;;
-  git)
-    if [ "$1" = clone ]; then
-      for last; do :; done
-      mkdir -p "$last"
-    fi ;;
-  npm) pwd > "$FAKE_LOG.npm-cwd" ;;
-  node) echo "$0" > "$FAKE_LOG.node-path" ;;
+  security)
+    # A keychain without certificates fails, as security does.
+    if [ -n "\${FAKE_CERTS:-}" ]; then printf '%s\\n' "$FAKE_CERTS"; else echo "no certificate" >&2; exit 44; fi ;;
+  colima)
+    case "$*" in
+      *" stat -c %g /var/run/docker.sock") echo "\${FAKE_GID-991}" ;;
+    esac ;;
+  docker)
+    echo "DOCKER_CONFIG=\${DOCKER_CONFIG:-} COLIMA_HOME=\${COLIMA_HOME:-} DOCKER_HOST=\${DOCKER_HOST:-}" >> "$FAKE_LOG.env"
+    shift 2
+    case "$1 $2" in
+      "image inspect")
+        if [ "$3" = --format ]; then echo "\${FAKE_LABEL-}"; elif [ "\${FAKE_IMAGE:-}" != 1 ]; then exit 1; fi ;;
+      "container inspect")
+        if [ -n "\${FAKE_CONTAINER:-}" ]; then echo "$FAKE_CONTAINER"; else echo "No such container" >&2; exit 1; fi ;;
+    esac ;;
 esac
 exit 0
 `;
@@ -105,7 +107,7 @@ writeFileSync(FAKE_FILE, FAKE);
 chmodSync(FAKE_FILE, 0o755);
 process.once("exit", () => rmSync(SHARED, { recursive: true, force: true }));
 
-/** A temp world: a fake Homebrew prefix, a fake uname, sysctl and arch first on PATH, an empty HOME. */
+/** A temp world: a fake Homebrew prefix, a fake uname, sysctl, arch and security first on PATH, an empty HOME. */
 function world(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "hub-installer-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -113,15 +115,17 @@ function world(t) {
   const fakebin = join(root, "fakebin");
   const home = join(root, "home");
   const log = join(root, "calls.log");
-  for (const d of [join(prefix, "bin"), join(prefix, "opt", "node@24", "bin"), fakebin, home]) mkdirSync(d, { recursive: true });
+  for (const d of [join(prefix, "bin"), fakebin, home]) mkdirSync(d, { recursive: true });
   const put = (path) => symlinkSync(FAKE_FILE, path);
-  for (const name of ["brew", "git", "gh", "colima", "docker", "claude", "npm"]) put(join(prefix, "bin", name));
-  put(join(prefix, "opt", "node@24", "bin", "node"));
-  for (const name of ["uname", "sysctl", "arch"]) put(join(fakebin, name));
+  for (const name of ["brew", "colima", "docker"]) put(join(prefix, "bin", name));
+  for (const name of ["uname", "sysctl", "arch", "security", "hostname"]) put(join(fakebin, name));
   writeFileSync(log, "");
-  const office = join(home, ".pazmo", "office");
   const calls = () => readFileSync(log, "utf8").split("\n").filter(Boolean);
   const stdinKinds = () => readFileSync(`${log}.stdin`, "utf8").split("\n").filter(Boolean);
+  const input = (name) => readFileSync(`${log}.in.${name}`, "utf8");
+  const socket = `unix://${home}/.colima/pazmo-office/docker.sock`;
+  /** The docker calls, with the Office VM's --host left out (every one has it: checked once by a test). */
+  const docker = () => calls().filter((c) => c.startsWith("docker ")).map((c) => c.replace(`docker --host ${socket} `, "docker "));
   /** Runs the script like a person's terminal would, with no controlling terminal (detached) and no stdin unless piped. */
   function run(script, { env = {}, pipe = false } = {}) {
     const file = join(root, "install.sh");
@@ -146,21 +150,31 @@ function world(t) {
       }
     });
   }
-  return { root, prefix, home, office, log, calls, stdinKinds, run };
+  return { root, prefix, home, log, socket, calls, docker, stdinKinds, input, run };
 }
 
-const script = (o = {}) => installScript({ hub: PUBLIC, ...INSTALLER, ...o });
-/** Everything installed and logged in, so a test can switch one thing off. */
-const READY = { FAKE_HAVE: "node@24 git gh colima docker", FAKE_GH_OK: "1", FAKE_CLAUDE_OK: "1" };
+const script = (o = {}) => installScript({ hub: PUBLIC, ...INSTALLER, gitHosts: ["github.example.com"], ...o });
+/** Colima and docker installed, the image on the VM and built from the hub's commit: a test switches one thing off. */
+const READY = { FAKE_HAVE: "colima docker", FAKE_IMAGE: "1", FAKE_LABEL: COMMIT };
+const CERT = "-----BEGIN CERTIFICATE-----\nMIIBfake\n-----END CERTIFICATE-----";
+const exec = (rest) => `docker exec -i pazmo-office pazmo-office ${rest}`;
 
-test("install.sh is served in OpenShift mode as text/plain with this hub's origin, and is 404 in self-CA mode", async (t) => {
-  const { hub, call } = await proxyHub(t, INSTALLER);
+test("install.sh is served in OpenShift mode as text/plain with this hub's origin, commit and repo hosts, and is 404 in self-CA mode", async (t) => {
+  const { hub, call, store } = await proxyHub(t, INSTALLER);
   const res = await call("GET", "/install.sh");
   assert.equal(res.status, 200, "no session needed");
   assert.equal(res.headers["content-type"], "text/plain; charset=utf-8");
   assert.equal(res.headers["x-content-type-options"], "nosniff");
-  assert.equal(res.text, installScript({ hub: hub.url, ...INSTALLER }));
+  assert.equal(res.text, installScript({ hub: hub.url, ...INSTALLER, gitHosts: [] }));
   assert.match(res.text, /^\s*HUB='https:\/\/pazmo-hub\.apps\.example\.com'$/m, "the hub's own origin");
+  assert.match(res.text, new RegExp(`^\\s*IMAGE='ghcr\\.io/syjkim0125/pazmo-office:${COMMIT}'$`, "m"), "the image of the hub's commit");
+  assert.match(res.text, /^\s*GIT_HOSTS=''$/m, "no repo yet");
+  // Made per request: a repo registered after the start puts its Git host in the next script.
+  const admin = store.acceptInvite(store.bootstrapAdmin(), "mac").member;
+  store.addRepo(admin, "app-be", "https://github.example.com/team/app-be.git");
+  store.addRepo(admin, "app-fe", "git@git.corp.example.com:team/app-fe.git");
+  store.addRepo(admin, "app-api", "https://github.example.com/team/app-api.git");
+  assert.match((await call("GET", "/install.sh")).text, /^\s*GIT_HOSTS='git\.corp\.example\.com github\.example\.com'$/m);
   assert.equal((await call("GET", "/install.sh", { host: "evil.example.com" })).status, 421, "the Host check still comes first");
   assert.equal((await call("GET", "/install.sh", { host: "10.128.2.7:8080" })).status, 421);
 
@@ -175,20 +189,21 @@ test("install.sh is served in OpenShift mode as text/plain with this hub's origi
 
 test("the script passes sh -n and its last line is main \"$@\"", async (t) => {
   const w = world(t);
-  const text = script();
-  assert.equal(text.trimEnd().split("\n").at(-1), 'main "$@"');
-  assert.match(text, /^set -eu$/m);
-  assert.doesNotMatch(text, /sudo/);
-  for (const shell of ["/bin/sh", "/bin/dash", "/bin/bash"].filter(existsSync)) {
-    const file = join(w.root, "syntax.sh");
-    writeFileSync(file, text);
-    const done = await new Promise((resolve) => {
-      const child = spawn(shell, ["-n", file], { stdio: ["ignore", "pipe", "pipe"] });
-      let err = "";
-      child.stderr.on("data", (c) => (err += c));
-      child.on("close", (code) => resolve({ code, err }));
-    });
-    assert.deepEqual(done, { code: 0, err: "" }, `${shell} -n`);
+  for (const text of [script(), script({ officeCommit: null, gitHosts: [] })]) {
+    assert.equal(text.trimEnd().split("\n").at(-1), 'main "$@"');
+    assert.match(text, /^set -eu$/m);
+    assert.doesNotMatch(text, /\bsudo\b(?! sh -c 'set -e; t=)/, "sudo only inside the Office VM");
+    for (const shell of ["/bin/sh", "/bin/dash", "/bin/bash"].filter(existsSync)) {
+      const file = join(w.root, "syntax.sh");
+      writeFileSync(file, text);
+      const done = await new Promise((resolve) => {
+        const child = spawn(shell, ["-n", file], { stdio: ["ignore", "pipe", "pipe"] });
+        let err = "";
+        child.stderr.on("data", (c) => (err += c));
+        child.on("close", (code) => resolve({ code, err }));
+      });
+      assert.deepEqual(done, { code: 0, err: "" }, `${shell} -n`);
+    }
   }
 });
 
@@ -205,34 +220,46 @@ test("a download cut short runs nothing", async (t) => {
   assert.notEqual(half.code, 0);
 });
 
+const TOOLS = /^(brew|colima|docker|security) /;
+
 test("on an Intel Mac it stops with exit 1 and runs no brew", async (t) => {
   const w = world(t);
   const r = await w.run(script(), { env: { FAKE_ARCH: "x86_64" } });
   assert.equal(r.code, 1);
   assert.match(r.text, /Apple Silicon Mac에서만 설치할 수 있습니다/);
-  assert.equal(w.calls().some((c) => /^(brew|git|npm|gh|claude|node) /.test(c)), false, w.calls().join("\n"));
+  assert.equal(w.calls().some((c) => TOOLS.test(c)), false, w.calls().join("\n"));
+});
+
+test("a hub that names no Office commit stops before installing anything", async (t) => {
+  const w = world(t);
+  const r = await w.run(script({ officeCommit: null }), { env: READY });
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /이 허브는 Office 버전을 알리지 않아 Office를 설치할 수 없습니다/);
+  assert.equal(w.calls().some((c) => TOOLS.test(c)), false, w.calls().join("\n"));
+  // A malformed commit is no commit.
+  assert.match(script({ officeCommit: "main" }), /^\s*IMAGE=''$/m);
 });
 
 test("a Rosetta terminal on Apple Silicon (uname x86_64, hw.optional.arm64 1) installs and runs every brew as arm64; an Intel Mac answering 0 still stops", async (t) => {
   const w = world(t);
   const brew = join(w.prefix, "bin", "brew");
-  const r = await w.run(script(), { env: { ...READY, FAKE_HAVE: "git node@24 docker", FAKE_ARCH: "x86_64", FAKE_HW_ARM64: "1" } });
+  const r = await w.run(script(), { env: { ...READY, FAKE_HAVE: "docker", FAKE_ARCH: "x86_64", FAKE_HW_ARM64: "1" } });
   assert.equal(r.code, 0, r.text);
   const calls = w.calls();
-  assert.ok(calls.includes(`arch -arm64 ${brew} install gh colima`), calls.join("\n"));
+  assert.ok(calls.includes(`arch -arm64 ${brew} install colima`), calls.join("\n"));
   const lists = calls.filter((c) => c.startsWith("arch -arm64") && c.includes(" list --versions "));
-  assert.equal(lists.length, 5, "brew list runs as arm64 too");
-  assert.ok(calls.some((c) => c.startsWith("node ") && c.includes(" mac connect ")), "it runs to the end");
+  assert.equal(lists.length, 2, "brew list runs as arm64 too");
+  assert.ok(w.docker().includes(exec(`mac connect --hub ${PUBLIC} --name Team-MacBook-Pro`)), "it runs to the end");
 
   const native = world(t);
-  await native.run(script(), { env: { ...READY, FAKE_HAVE: "git node@24 docker" } });
+  await native.run(script(), { env: { ...READY, FAKE_HAVE: "docker" } });
   assert.equal(native.calls().some((c) => /^(arch|sysctl) /.test(c)), false, "a native terminal needs neither");
 
   const intel = world(t);
   const refused = await intel.run(script(), { env: { ...READY, FAKE_ARCH: "x86_64", FAKE_HW_ARM64: "0" } });
   assert.equal(refused.code, 1);
   assert.match(refused.text, /Apple Silicon Mac에서만 설치할 수 있습니다/);
-  assert.equal(intel.calls().some((c) => /^(brew|arch|git|npm|gh|claude|node) /.test(c)), false, intel.calls().join("\n"));
+  assert.equal(intel.calls().some((c) => /^(brew|arch|colima|docker|security) /.test(c)), false, intel.calls().join("\n"));
 });
 
 test("without Homebrew it prints the official install command and stops with exit 1", async (t) => {
@@ -243,7 +270,7 @@ test("without Homebrew it prints the official install command and stops with exi
   assert.ok(r.text.includes('/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'), r.text);
   assert.match(r.text, /설치한 뒤 이 명령을 다시 실행하세요/);
   assert.ok(r.text.includes(`curl -fsSL '${PUBLIC}/install.sh' | sh`), "the rerun command is shown too");
-  assert.equal(w.calls().some((c) => /^(brew|git|npm|gh|claude|node) /.test(c)), false);
+  assert.equal(w.calls().some((c) => TOOLS.test(c)), false);
   assert.ok(!r.text.includes("arch -arm64"), "a native terminal gets the plain command");
 
   // Under Rosetta the plain command would install Intel Homebrew into /usr/local, and the next run would still find
@@ -259,153 +286,196 @@ test("without Homebrew it prints the official install command and stops with exi
   assert.ok(r2.text.includes(`curl -fsSL '${PUBLIC}/install.sh' | sh`));
 });
 
-test("only missing formulae are installed, and claude-code only when claude is missing", async (t) => {
+test("only colima and docker are installed, only the missing ones; never node, git, gh or Claude Code", async (t) => {
   const w = world(t);
-  const some = await w.run(script(), { env: { ...READY, FAKE_HAVE: "git node@24 docker" } });
+  const some = await w.run(script(), { env: { ...READY, FAKE_HAVE: "docker" } });
   assert.equal(some.code, 0, some.text);
-  const installs = w.calls().filter((c) => c.startsWith("brew install"));
-  assert.deepEqual(installs, ["brew install gh colima"], "one line, only the missing ones");
+  assert.deepEqual(w.calls().filter((c) => c.startsWith("brew install")), ["brew install colima"], "one line, only the missing ones");
   assert.deepEqual(
     w.calls().filter((c) => c.startsWith("brew list")),
-    ["node@24", "git", "gh", "colima", "docker"].map((f) => `brew list --versions ${f}`),
+    ["colima", "docker"].map((f) => `brew list --versions ${f}`),
   );
+  assert.doesNotMatch(script(), /node@24|claude-code|npm |brew install --cask|git clone/);
 
   const none = world(t);
   const all = await none.run(script(), { env: READY });
   assert.equal(all.code, 0, all.text);
   assert.deepEqual(none.calls().filter((c) => c.startsWith("brew install")), [], "nothing missing, nothing installed");
-
-  const cask = world(t);
-  rmSync(join(cask.prefix, "bin", "claude"));
-  const noClaude = await cask.run(script(), { env: { ...READY, FAKE_CLAUDE_OK: "1" } });
-  assert.deepEqual(cask.calls().filter((c) => c.startsWith("brew install")), ["brew install --cask claude-code"], noClaude.text);
+  assert.match(all.stdout, /필요한 프로그램이 이미 설치되어 있습니다/);
 });
 
-test("a fresh Mac clones the Office at the served ref; an existing one fetches the served repo and ref, not its stored origin, and checks out FETCH_HEAD; npm ci --omit=dev runs in it", async (t) => {
-  const fresh = world(t);
-  const done = await fresh.run(script(), { env: READY });
-  assert.equal(done.code, 0, done.text);
-  const calls = fresh.calls();
-  assert.ok(calls.includes(`git clone --depth 1 --branch main ${DEFAULT_OFFICE_REPO} ${fresh.office}`), calls.join("\n"));
-  assert.equal(calls.some((c) => c.startsWith("git -C")), false);
-  const ci = calls.indexOf("npm ci --omit=dev --ignore-scripts --no-audit --no-fund");
-  assert.ok(ci > calls.findIndex((c) => c.startsWith("git clone")), "npm ci after the clone");
-  assert.equal(realpathSync(readFileSync(`${fresh.log}.npm-cwd`, "utf8").trim()), realpathSync(fresh.office), "npm ci runs inside the Office");
-
-  const served = world(t);
-  await served.run(script({ officeRepo: "https://github.example.com/team/office.git", officeRef: "release/1.2" }), { env: READY });
-  assert.ok(
-    served.calls().includes(`git clone --depth 1 --branch release/1.2 https://github.example.com/team/office.git ${served.office}`),
-    "the served repo and ref, not the defaults",
-  );
-
-  const again = world(t);
-  mkdirSync(join(again.office, ".git"), { recursive: true });
-  const second = await again.run(script(), { env: READY });
-  assert.equal(second.code, 0, second.text);
-  const lines = again.calls();
-  assert.ok(lines.includes(`git -C ${again.office} fetch --depth 1 ${DEFAULT_OFFICE_REPO} main`), lines.join("\n"));
-  assert.equal(lines.some((c) => / fetch .*\borigin\b/.test(c)), false, "never the clone's stored origin");
-  assert.ok(lines.includes(`git -C ${again.office} checkout --detach FETCH_HEAD`));
-  assert.equal(lines.some((c) => c.startsWith("git clone")), false, "an existing Office is not cloned again");
-  assert.ok(lines.includes("npm ci --omit=dev --ignore-scripts --no-audit --no-fund"));
-
-  // The operator moved PAZMO_OFFICE_REPO (say, to a mirror): an existing install follows it.
-  const moved = world(t);
-  mkdirSync(join(moved.office, ".git"), { recursive: true });
-  const third = await moved.run(script({ officeRepo: "https://github.example.com/team/office.git", officeRef: "release/1.2" }), { env: READY });
-  assert.equal(third.code, 0, third.text);
-  assert.ok(moved.calls().includes(`git -C ${moved.office} fetch --depth 1 https://github.example.com/team/office.git release/1.2`), moved.calls().join("\n"));
-});
-
-test("claude auth login runs only when logged out, and the installer never asks gh about github.com", async (t) => {
-  // GitHub is logged in by mac connect, for the host of each repo the person owns (a company GitHub Enterprise too).
-  const out = world(t);
-  const first = await out.run(script(), { env: { FAKE_HAVE: READY.FAKE_HAVE } });
-  assert.equal(first.code, 0, first.text);
-  assert.equal(out.calls().some((c) => c.startsWith("gh auth")), false, out.calls().join("\n"));
-  assert.ok(out.calls().includes("claude auth status"));
-  assert.ok(out.calls().includes("claude auth login"));
-
-  const inn = world(t);
-  const second = await inn.run(script(), { env: READY });
-  assert.equal(second.code, 0, second.text);
-  assert.equal(inn.calls().some((c) => c.startsWith("gh auth")), false, inn.calls().join("\n"));
-  assert.ok(inn.calls().includes("claude auth status"));
-  assert.equal(inn.calls().some((c) => / auth login/.test(c)), false, "logged in: no login dialog");
-});
-
-test("it ends with node@24 running mac connect --hub <origin>", async (t) => {
+test("the steps come in the planned order, and every login and mac connect runs in the Office container", async (t) => {
   const w = world(t);
-  const r = await w.run(script(), { env: READY });
+  const r = await w.run(script({ gitHosts: ["github.example.com", "git.corp.example.com"] }), { env: { ...READY, FAKE_HAVE: "" } });
   assert.equal(r.code, 0, r.text);
-  assert.equal(w.calls().at(-1), `node ${w.office}/bin/pazmo-office.mjs mac connect --hub ${PUBLIC}`);
-  assert.equal(readFileSync(`${w.log}.node-path`, "utf8").trim(), join(w.prefix, "opt", "node@24", "bin", "node"), "the Homebrew node@24, not another node");
+  const steps = r.stdout.split("\n").filter((l) => l.startsWith("==> "));
+  assert.deepEqual(steps, ["==> 필요한 프로그램 설치", "==> Office 준비", "==> Claude 로그인", "==> GitHub 로그인", "==> 내 Mac 연결"]);
+  const docker = w.docker();
+  const last = docker.slice(-4);
+  assert.deepEqual(last, [
+    exec("container claude-login"),
+    exec("container gh-login --host git.corp.example.com"),
+    exec("container gh-login --host github.example.com"),
+    exec(`mac connect --hub ${PUBLIC} --name Team-MacBook-Pro`),
+  ]);
+  // The Mac's own name for the Hub, not the container's; a Mac that gives none is "Mac".
+  const unnamed = world(t);
+  await unnamed.run(script(), { env: { ...READY, FAKE_HOSTNAME: "" } });
+  assert.ok(unnamed.docker().includes(exec(`mac connect --hub ${PUBLIC} --name Mac`)), unnamed.docker().join("\n"));
+  // Without a terminal there is none to give the container (-it needs one): -i only.
+  assert.equal(docker.some((c) => c.includes(" -it ")), false);
+
+  const empty = world(t);
+  const none = await empty.run(script({ gitHosts: [] }), { env: READY });
+  assert.equal(none.code, 0, none.text);
+  assert.match(none.stdout, /==> GitHub 로그인\n허브에 등록된 레포가 아직 없어 GitHub 로그인은 담당 레포를 받을 때 합니다/);
+  assert.equal(empty.docker().some((c) => c.includes("gh-login")), false);
+});
+
+test("Office 준비: the Office's own Colima VM, the company certificates, the hub's image and the Office container", async (t) => {
+  const w = world(t);
+  const r = await w.run(script(), { env: { ...READY, FAKE_IMAGE: "", FAKE_CERTS: CERT } });
+  assert.equal(r.code, 0, r.text);
+  assert.ok(
+    w.calls().includes(
+      `colima start pazmo-office --vm-type vz --cpu 2 --memory 4 --disk 20 --mount none --activate=false --ssh-config=false --ssh-agent=false --port-forwarder none`,
+    ),
+    w.calls().join("\n"),
+  );
+  // Every docker call goes to the Office VM's socket, with a configuration of its own: never ~/.docker (E8).
+  assert.ok(w.calls().filter((c) => c.startsWith("docker ")).every((c) => c.startsWith(`docker --host ${w.socket} `)));
+  const env = [...new Set(readFileSync(`${w.log}.env`, "utf8").split("\n").filter(Boolean))];
+  assert.deepEqual(env, [`DOCKER_CONFIG=${w.home}/.pazmo/docker COLIMA_HOME=${w.home}/.colima DOCKER_HOST=`]);
+  // The System keychain's certificates, into the VM's docker and the Office's data (D1).
+  assert.ok(w.calls().includes("security find-certificate -a -p /Library/Keychains/System.keychain"));
+  const vm = w.calls().find((c) => c.startsWith("colima ssh --profile pazmo-office -- sudo sh -c "));
+  assert.ok(vm && /ghcr\.io docker\.io registry-1\.docker\.io/.test(vm) && vm.includes("/etc/docker/certs.d/$r"), vm);
+  assert.equal(w.input("colima").trim(), CERT, "the VM gets the certificates on its standard input");
+  assert.equal(w.input("docker").trim(), CERT, "so does the Office's data");
+  const docker = w.docker();
+  const at = (c) => docker.indexOf(c);
+  assert.ok(at(`docker pull ${IMAGE}`) > at(`docker image inspect ${IMAGE}`), "pulled when the VM does not have it");
+  assert.ok(docker.includes(`docker image inspect --format {{index .Config.Labels "org.opencontainers.image.revision"}} ${IMAGE}`));
+  assert.ok(at("docker volume create pazmo-office-data") > at(`docker pull ${IMAGE}`));
+  assert.ok(at(`docker run --rm -i -v pazmo-office-data:/home/node ${IMAGE} pazmo-office container ca`) > at("docker volume create pazmo-office-data"));
+  assert.ok(w.calls().includes(`colima ssh --profile pazmo-office -- stat -c %g /var/run/docker.sock`));
+  assert.ok(
+    docker.includes(
+      `docker run -d --name pazmo-office --init --stop-timeout 30 --log-opt max-size=10m --log-opt max-file=3 -v pazmo-office-data:/home/node -v /var/run/docker.sock:/run/docker.sock --group-add 991 ${IMAGE}`,
+    ),
+    docker.join("\n"),
+  );
+  assert.ok(at(exec("container claude-login")) > at(`docker run -d --name pazmo-office --init --stop-timeout 30 --log-opt max-size=10m --log-opt max-file=3 -v pazmo-office-data:/home/node -v /var/run/docker.sock:/run/docker.sock --group-add 991 ${IMAGE}`));
+  // No token anywhere on a command line (E9): the logins happen inside the container.
+  assert.equal(w.calls().some((c) => /token|-e |--env/i.test(c)), false);
+
+  // No company certificate: an empty input, which removes them in the VM and the Office's data.
+  const plain = world(t);
+  const r2 = await plain.run(script(), { env: READY });
+  assert.equal(r2.code, 0, r2.text);
+  assert.equal(plain.input("colima"), "");
+  assert.equal(plain.input("docker"), "");
+  assert.equal(plain.docker().some((c) => c.startsWith("docker pull")), false, "an image the VM has is not pulled again");
+});
+
+test("an image under the tag that names another commit is refused", async (t) => {
+  const w = world(t);
+  const r = await w.run(script(), { env: { ...READY, FAKE_LABEL: "f".repeat(40) } });
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /Office 이미지가 허브의 Office 버전\(0123456789abcdef0123456789abcdef01234567\)으로 만든 이미지가 아닙니다/);
+  assert.match(r.stderr, /\[Office 준비\] 단계에서 멈췄습니다/);
+  assert.equal(w.docker().some((c) => c.startsWith("docker run")), false);
+});
+
+test("a run again keeps the Office container on this image, replaces another version only when no Task runs, and starts a stopped one", async (t) => {
+  const same = world(t);
+  const r = await same.run(script(), { env: { ...READY, FAKE_CONTAINER: `${IMAGE} true` } });
+  assert.equal(r.code, 0, r.text);
+  assert.match(r.stdout, /Office가 이 버전으로 이미 켜져 있습니다/);
+  assert.equal(same.docker().some((c) => /^docker (run -d|stop|rm) /.test(c)), false, same.docker().join("\n"));
+
+  const old = world(t);
+  const r2 = await old.run(script(), { env: { ...READY, FAKE_CONTAINER: "ghcr.io/syjkim0125/pazmo-office:old true" } });
+  assert.equal(r2.code, 0, r2.text);
+  const d = old.docker();
+  const at = (c) => d.findIndex((x) => x.startsWith(c));
+  assert.ok(at("docker exec pazmo-office pazmo-office stop --team") >= 0, d.join("\n"));
+  assert.ok(at("docker stop pazmo-office") > at("docker exec pazmo-office pazmo-office stop --team"));
+  assert.ok(at("docker rm pazmo-office") > at("docker stop pazmo-office"));
+  assert.ok(at("docker run -d --name pazmo-office") > at("docker rm pazmo-office"));
+
+  const busy = world(t);
+  const r3 = await busy.run(script(), {
+    env: { ...READY, FAKE_CONTAINER: "ghcr.io/syjkim0125/pazmo-office:old true", FAKE_FAIL_IN: "pazmo-office stop --team" },
+  });
+  assert.equal(r3.code, 1);
+  assert.match(r3.stderr, /Office가 일하는 중이라 새 버전으로 바꾸지 않았습니다. 일이 끝난 뒤 설치 명령을 다시 실행하세요/);
+  assert.equal(busy.docker().some((c) => /^docker (run -d|stop|rm) /.test(c)), false, "a Task under way is never cut");
+
+  const stopped = world(t);
+  const r4 = await stopped.run(script(), { env: { ...READY, FAKE_CONTAINER: `${IMAGE} false` } });
+  assert.equal(r4.code, 0, r4.text);
+  const s = stopped.docker();
+  assert.equal(s.some((c) => c.includes("stop --team")), false);
+  assert.ok(s.findIndex((c) => c === "docker rm pazmo-office") < s.findIndex((c) => c.startsWith("docker run -d --name pazmo-office")));
+
+  const noGid = world(t);
+  const r5 = await noGid.run(script(), { env: { ...READY, FAKE_GID: "" } });
+  assert.equal(r5.code, 1);
+  assert.match(r5.stderr, /Office VM의 docker 소켓을 확인하지 못했습니다/);
 });
 
 test("a failed step names the step and the rerun command and exits 1", async (t) => {
   const rerun = `curl -fsSL '${PUBLIC}/install.sh' | sh`;
   const cases = [
-    ["brew install", { FAKE_HAVE: "git" }, "필요한 프로그램 설치", "git clone"],
-    ["git clone", READY, "Office 내려받기", "npm ci"],
-    ["npm ci", READY, "Office 준비", "gh auth"],
-    ["claude auth login", { FAKE_HAVE: READY.FAKE_HAVE, FAKE_GH_OK: "1" }, "Claude 로그인", "node"],
-    ["mac connect", READY, "내 Mac 연결", "never", "in"],
+    ["brew install", { ...READY, FAKE_HAVE: "" }, "필요한 프로그램 설치", "colima start", "prefix"],
+    ["colima start", READY, "Office 준비", "docker "],
+    [`pull ${IMAGE}`, { ...READY, FAKE_IMAGE: "" }, "Office 준비", "volume create"],
+    ["container claude-login", READY, "Claude 로그인", "gh-login"],
+    ["container gh-login", READY, "GitHub 로그인", "mac connect"],
+    ["mac connect", READY, "내 Mac 연결", "never"],
   ];
   for (const [fail, env, step, after, how] of cases) {
     const w = world(t);
-    const r = await w.run(script(), { env: { ...env, ...(how === "in" ? { FAKE_FAIL_IN: fail } : { FAKE_FAIL: fail }) } });
+    const r = await w.run(script(), { env: { ...env, ...(how === "prefix" ? { FAKE_FAIL: fail } : { FAKE_FAIL_IN: fail }) } });
     assert.equal(r.code, 1, `${fail}: ${r.text}`);
-    assert.ok(r.stderr.includes(step), `${fail}: names the step "${step}" on stderr: ${r.stderr}`);
+    assert.ok(r.stderr.includes(`[${step}] 단계에서 멈췄습니다`), `${fail}: names the step "${step}" on stderr: ${r.stderr}`);
     assert.ok(r.stderr.includes(rerun), `${fail}: gives the rerun command on stderr`);
-    assert.equal(w.calls().some((c) => (how === "in" ? c.includes(after) : c.startsWith(after))), false, `${fail}: stops before "${after}"`);
+    assert.equal(w.calls().some((c) => c.includes(after)), false, `${fail}: stops before "${after}"`);
   }
 });
 
-test("no step reviews this Mac's claude plugins: Office's claude no longer runs with the Mac's settings", async (t) => {
+test("no step reviews this Mac's claude plugins or uses this Mac's claude, gh or git", async (t) => {
   const w = world(t);
-  const r = await w.run(script(), { env: { FAKE_HAVE: READY.FAKE_HAVE, FAKE_GH_OK: "1" } });
+  const r = await w.run(script(), { env: READY });
   assert.equal(r.code, 0, r.text);
-  assert.equal(w.calls().some((c) => c.includes("runner plugins")), false, w.calls().join("\n"));
+  assert.equal(w.calls().some((c) => /^(claude|gh|git|node|npm) /.test(c) || c.includes("runner plugins")), false, w.calls().join("\n"));
   assert.doesNotMatch(script(), /회사 플러그인 확인/);
-  const kinds = w.stdinKinds().filter((k) => k.startsWith("node "));
-  assert.deepEqual(kinds, ["node char"]);
 });
 
 test("piped into sh (curl | sh), no step reads the script and the dialogs read the terminal or /dev/null", async (t) => {
   const w = world(t);
-  const r = await w.run(script(), { pipe: true, env: { FAKE_HAVE: "git" } });
+  const r = await w.run(script(), { pipe: true, env: { ...READY, FAKE_HAVE: "" } });
   assert.equal(r.code, 0, r.text);
-  assert.equal(w.calls().at(-1), `node ${w.office}/bin/pazmo-office.mjs mac connect --hub ${PUBLIC}`, "it ran to the end");
+  assert.ok(w.docker().includes(exec(`mac connect --hub ${PUBLIC} --name Team-MacBook-Pro`)), "it ran to the end");
   const readers = w.stdinKinds().filter((line) => !line.startsWith("uname "));
   assert.ok(readers.length >= 10, readers.join("\n"));
-  // Node hands a child a socket, not a pipe, for its stdin: "char" (/dev/null or a terminal) is the only safe kind.
-  assert.deepEqual(readers.filter((line) => !line.endsWith(" char")), [], "no tool inherits the stream that carries the script");
+  // Node hands a child a socket, not a pipe, for its stdin: "char" (/dev/null or a terminal) or the certificate file
+  // are the only safe kinds.
+  assert.deepEqual(readers.filter((line) => !line.endsWith(" char") && !line.endsWith(" file")), [], "no tool inherits the stream that carries the script");
 });
 
-test("installerConfig refuses an http repo, a quote, a ref with .. or a space (ARGUMENT); main serves PAZMO_OFFICE_REPO and PAZMO_OFFICE_REF", async () => {
-  assert.deepEqual(installerConfig({}), { officeRepo: DEFAULT_OFFICE_REPO, officeRef: DEFAULT_OFFICE_REF });
-  assert.deepEqual(installerConfig({ officeRepo: "https://github.example.com/team/office.git", officeRef: "release/1.2" }), {
-    officeRepo: "https://github.example.com/team/office.git",
-    officeRef: "release/1.2",
-  });
-  for (const officeRepo of [
-    "http://github.example.com/team/office.git",
-    "https://github.example.com",
-    "https://github.example.com/team/off'ice.git",
-    "https://github.example.com/team/office.git'; id; '",
-    "https://github.example.com/team/../office.git",
-    "https://user@github.example.com/team/office.git",
-    "https://github.example.com/team/my office.git",
-    "git@github.example.com:team/office.git",
-  ])
-    assert.throws(() => installerConfig({ officeRepo }), { code: "ARGUMENT" }, officeRepo);
-  for (const officeRef of ["a..b", "main branch", "ma'in", "-main", "/main", "", "a".repeat(101), "$(id)", "a;b"])
-    assert.throws(() => installerConfig({ officeRef }), { code: "ARGUMENT" }, JSON.stringify(officeRef));
-
+test("installScript refuses an unsafe hub origin, leaves out a Git host gh could not take; main serves PAZMO_OFFICE_COMMIT and refuses a malformed one", async () => {
   assert.throws(() => installScript({ hub: "https://pazmo'hub.example.com", ...INSTALLER }), { code: "ARGUMENT" }, "a quote in the hub origin");
   assert.throws(() => installScript({ hub: "http://pazmo-hub.example.com", ...INSTALLER }), { code: "ARGUMENT" });
-  assert.throws(() => installScript({ hub: PUBLIC, officeRepo: "https://x.example.com/a'b", officeRef: "main" }), { code: "ARGUMENT" });
+  const hosts = installScript({
+    hub: PUBLIC,
+    ...INSTALLER,
+    gitHosts: ["github.example.com", "a'b.example.com", "x y", "$(id)", "-evil", "github.example.com", "Upper.example.com", ""],
+  });
+  assert.match(hosts, /^\s*GIT_HOSTS='github\.example\.com'$/m);
+  for (const officeCommit of ["main", "0123", `${COMMIT}0`, "'; id; '", COMMIT.toUpperCase()])
+    assert.match(installScript({ hub: PUBLIC, officeCommit }), /^\s*IMAGE=''$/m, officeCommit);
 
   const data = mkdtempSync(join(tmpdir(), "hub-installer-main-"));
   const before = new Set(process.listeners("SIGTERM"));
@@ -430,12 +500,12 @@ test("installerConfig refuses an http repo, a quote, a ref with .. or a space (A
     const env = (extra) => ({ PAZMO_HUB_PUBLIC_URL: PUBLIC, PAZMO_HUB_LISTEN: "127.0.0.1:0", PAZMO_HUB_DATA_DIR: data, ...extra });
     // A bad value stops the hub before it listens, like a bad public URL does.
     const refused = nextExit();
-    await main(env({ PAZMO_OFFICE_REPO: "http://github.example.com/team/office.git" }));
+    await main(env({ PAZMO_OFFICE_COMMIT: "main" }));
     assert.equal(await withTimeout(refused, 10_000, "the exit of a refused start"), 1);
     assert.equal(JSON.parse(errors.at(-1)).code, "ARGUMENT");
     assert.equal(lines.length, 0, "nothing was announced");
 
-    await main(env({ PAZMO_OFFICE_REPO: "https://github.example.com/team/office.git", PAZMO_OFFICE_REF: "release/1.2" }));
+    await main(env({ PAZMO_OFFICE_COMMIT: COMMIT }));
     const ready = JSON.parse(lines.at(-1));
     const port = Number(ready.listening.split(":")[1]);
     const text = await new Promise((resolve, reject) => {
@@ -446,7 +516,7 @@ test("installerConfig refuses an http repo, a quote, a ref with .. or a space (A
         res.on("end", () => resolve(body));
       }).on("error", reject).end();
     });
-    assert.equal(text, installScript({ hub: PUBLIC, officeRepo: "https://github.example.com/team/office.git", officeRef: "release/1.2" }));
+    assert.equal(text, installScript({ hub: PUBLIC, officeCommit: COMMIT, gitHosts: [] }));
   } finally {
     try {
       // Stop the hub in every outcome, and keep the stub until its shutdown has called process.exit: a late call
@@ -468,7 +538,7 @@ test("installerConfig refuses an http repo, a quote, a ref with .. or a space (A
   }
 });
 
-test("startHub in proxy mode serves the default Office, a LAN hub serves none, and an unsafe origin refuses to start", async (t) => {
+test("startHub in proxy mode serves the installer of its commit (none from a checkout), and an unsafe origin refuses to start", async (t) => {
   const data = mkdtempSync(join(tmpdir(), "hub-installer-run-"));
   t.after(() => rmSync(data, { recursive: true, force: true }));
   const hub = await startHub({ mode: "proxy", publicUrl: PUBLIC, listenHost: "127.0.0.1", listenPort: 0, dataDir: data });
@@ -482,7 +552,7 @@ test("startHub in proxy mode serves the default Office, a LAN hub serves none, a
       res.on("end", () => resolve(body));
     }).on("error", reject).end();
   });
-  assert.equal(text, installScript({ hub: PUBLIC, ...INSTALLER }), "the CLI path uses the defaults");
+  assert.equal(text, installScript({ hub: PUBLIC, officeCommit: null, gitHosts: [] }), "a hub run from a checkout names no commit");
 
   // parsePublicUrl lets a quote through a host name; the installer must not.
   const db = new DatabaseSync(":memory:");

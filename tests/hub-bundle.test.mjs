@@ -38,7 +38,7 @@ test("the bundle alone starts the hub behind a router and answers its health che
   assert.equal(status, 200);
 });
 
-test("the bundle holds only the entrypoint's import graph plus package.json, with nothing secret or heavy", (t) => {
+test("the bundle holds only the entrypoint's import graph plus package.json and version.json, with nothing secret or heavy", (t) => {
   const out = mkdtempSync(join(tmpdir(), "hub-bundle-files-"));
   t.after(() => rmSync(out, { recursive: true, force: true }));
   const stdout = execFileSync(process.execPath, [join(ROOT, "scripts/hub-bundle.mjs"), "--out", out], { encoding: "utf8" });
@@ -51,11 +51,15 @@ test("the bundle holds only the entrypoint's import graph plus package.json, wit
   assert.ok(files.includes("src/hub/story-store.ts"));
   assert.ok(files.includes("src/hub/story-protocol.ts"));
   for (const f of files) {
-    assert.match(f, /^(package\.json|bin\/[^/]+\.mjs|src\/.+\.ts)$/, `unexpected bundled file ${f}`);
+    assert.match(f, /^(package\.json|version\.json|bin\/[^/]+\.mjs|src\/.+\.ts)$/, `unexpected bundled file ${f}`);
   }
   assert.ok(!files.some((f) => /^(vendor|tests|docs|deploy|scripts)\//.test(f) || /\.(db|sqlite|pem|key)$|(^|\/)\.env/.test(f)));
   assert.ok(!files.includes("src/cli/index.ts"), "the Office CLI is not part of the hub image");
   assert.equal(JSON.parse(stdout).files, files.length, "reports exactly how many files were bundled");
+  // D2: the commit whose Office image the install line installs; none when a bundled file differs from HEAD (this test may run in a dirty tree).
+  const { commit } = JSON.parse(readFileSync(join(out, "version.json"), "utf8"));
+  assert.ok(commit === null || /^[0-9a-f]{40}$/.test(commit), String(commit));
+  assert.equal(JSON.parse(stdout).commit, commit);
   for (const f of files.filter((x) => x.endsWith(".ts"))) assert.ok(statSync(join(out, f)).size > 0);
 });
 
@@ -105,7 +109,7 @@ test("the walker follows static, side-effect, type-only and dynamic relative imp
     w("src/unrelated.ts", "");
   `]);
   execFileSync(process.execPath, [join(root, "scripts/hub-bundle.mjs"), "--out", out]);
-  assert.deepEqual(listFiles(out), ["bin/pazmo-hub.mjs", "package.json", "src/a.ts", "src/dyn.ts", "src/nested/deep.ts", "src/side.ts", "src/types.ts"]);
+  assert.deepEqual(listFiles(out), ["bin/pazmo-hub.mjs", "package.json", "src/a.ts", "src/dyn.ts", "src/nested/deep.ts", "src/side.ts", "src/types.ts", "version.json"]);
 });
 
 function bundleFails(out) {

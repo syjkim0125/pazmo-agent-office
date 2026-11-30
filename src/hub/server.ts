@@ -157,8 +157,9 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
   const loginClientLimit = createRateLimit(LOGIN_CLIENT_LIMIT, LOGIN_WINDOW_MS);
   // Only the self-CA mode has a certificate to show; behind the router the router's certificate is the public one.
   const tls = c.listen.kind === "tls" ? c.listen.tls : null;
-  // Built once the public origin is known (it carries the port in self-CA mode); null serves a 404.
-  let installer: string | null = null;
+  // Checked once the public origin is known (it carries the port in self-CA mode); null serves a 404. The script is made
+  // for each request: it names the Git hosts of the repos registered by then.
+  let installer: (() => string) | null = null;
   /** hub-setup-first: a hub that installs a Mac in one line holds a member at /mac until they pass the setup check. A hub
    * on its own certificate cannot pair a Mac, so it gates nobody. */
   const setupGated = (memberId: string) => installer !== null && !c.store.setupPassed(memberId);
@@ -186,7 +187,7 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
     if (!post && path === "/copy.js") return send(res, 200, "text/javascript; charset=utf-8", COPY_SCRIPT);
     // Open on purpose, like /copy.js: a Mac runs it before it has any session, and the script holds no secret.
     if (!post && path === "/install.sh")
-      return installer === null ? html(res, 404, page.error("페이지를 찾을 수 없습니다.")) : send(res, 200, "text/plain; charset=utf-8", installer);
+      return installer === null ? html(res, 404, page.error("페이지를 찾을 수 없습니다.")) : send(res, 200, "text/plain; charset=utf-8", installer());
     if (!post && path === "/trust" && tls) return html(res, 200, page.trust(tls.fingerprint));
     if (post && !origins.has(String(req.headers.origin ?? "")))
       throw new HubError("ORIGIN", 403, "다른 사이트에서 보낸 요청은 받지 않습니다.");
@@ -725,7 +726,11 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
         base = pub.origin;
       }
       try {
-        installer = c.installer ? installScript({ hub: base, ...c.installer }) : null;
+        if (c.installer) {
+          const { officeCommit } = c.installer;
+          installScript({ hub: base, officeCommit });
+          installer = () => installScript({ hub: base, officeCommit, gitHosts: c.store.gitHosts() });
+        } else installer = null;
       } catch (error) {
         // An origin the script cannot carry safely: refuse to start rather than fail on every request.
         server.close();

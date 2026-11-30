@@ -38,6 +38,7 @@ import { LINKED_ELSEWHERE_PROBLEM, reposDir, SYNC_BUSY, syncMacRepos } from "../
 import type { MacRepoResult } from "../team/mac-sync.ts";
 import { macRestartPath } from "../team/mac-watch.ts";
 import { readTeam, teamRunning as registryTeamRunning } from "../team/registry.ts";
+import { inOfficeContainer } from "../runtime/container.ts";
 import type { TeamRepo } from "../team/registry.ts";
 
 export const MAC_ACTIONS: readonly string[] = ["connect", "status", "disconnect", "restart"];
@@ -62,6 +63,8 @@ export type MacCliDeps = {
   statusTeam?: (root: string) => Promise<{ status: string }>;
   /** `mac restart`'s check that `up` could start the Office; default `machinePreflight()`. */
   preflight?: () => Promise<unknown>;
+  /** Whether this runs in the Office image; default `inOfficeContainer()`. */
+  container?: boolean;
 };
 
 type HubState = "ok" | "revoked" | "unreachable";
@@ -319,11 +322,16 @@ function installGuide(home: string, name: "pazmo-hub-upload" | "pazmo-hub-finish
  * Pairs this Mac with `hub` (or keeps a link the Hub still answers), brings the clones and the registry in line
  * while the team Office is stopped, and loads the LaunchAgent that starts the team Office at login (and once now).
  * It does not wait for the Office: the result says where its log is and where to look on the Hub.
+ *
+ * In the Office image (the install line runs it in the Office container, T4) the container's main process keeps the
+ * team Office on, so there is no LaunchAgent; nor a browser to open, nor the Mac's claude to give the Hub guides to.
  */
 async function connect(e: Env, options: { hub?: string; name?: string }, d: MacCliDeps) {
   const hub =
     hubOrigin(options.hub) ??
     fail("HUB_URL_INVALID", "허브 주소는 https://호스트 형식이어야 합니다. 경로, 쿼리, 사용자 정보는 넣지 마세요.");
+  const container = d.container ?? inOfficeContainer();
+  const open = d.open ?? (container ? () => Promise.reject(new Error("no browser in the Office container")) : openInBrowser);
   e.say("[1/3] 허브와 이 Mac 짝짓기");
   let file = await reusable(e, hub);
   if (file) e.say(`이미 이 허브에 연결된 Mac입니다(${file.name}, ${file.memberName}) — 다시 짝짓지 않습니다`);
@@ -332,7 +340,7 @@ async function connect(e: Env, options: { hub?: string; name?: string }, d: MacC
     const name = options.name?.trim() || defaultMacName();
     let paired;
     try {
-      paired = await pairMac({ hub, name, open: d.open ?? openInBrowser, say: e.say, call: e.call, sleep: d.sleep, now: d.now });
+      paired = await pairMac({ hub, name, open, say: e.say, call: e.call, sleep: d.sleep, now: d.now });
     } catch (error) {
       throw hubFailure(error, hub);
     }
@@ -358,9 +366,11 @@ async function connect(e: Env, options: { hub?: string; name?: string }, d: MacC
   if ((d.teamRunning ?? registryTeamRunning)(e.root)) {
     // The registry is the running Office's: it brings its repos in line within 5 minutes.
     e.say("팀 Office가 켜져 있어 담당 repo는 켜진 Office가 5분 안에 맞춥니다");
-    note = `팀 Office가 이미 켜져 있어 담당 repo는 켜진 Office가 5분 안에 맞춥니다. 허브의 '내 Mac'에서 확인하세요. 기록: ${log}`;
+    note = `팀 Office가 이미 켜져 있어 담당 repo는 켜진 Office가 5분 안에 맞춥니다. 허브의 '내 Mac'에서 확인하세요.${container ? "" : ` 기록: ${log}`}`;
   } else {
-    note = `Office를 켭니다. 처음에는 VM과 이미지를 준비하느라 몇 분 걸립니다. 몇 분 뒤 허브의 '내 Mac'에서 확인하세요. 기록: ${log}`;
+    note = container
+      ? "Office 컨테이너가 팀 Office를 켭니다. 몇 분 뒤 허브의 '내 Mac'에서 확인하세요."
+      : `Office를 켭니다. 처음에는 VM과 이미지를 준비하느라 몇 분 걸립니다. 몇 분 뒤 허브의 '내 Mac'에서 확인하세요. 기록: ${log}`;
     try {
       const synced = await syncMacRepos(
         {
@@ -392,6 +402,11 @@ async function connect(e: Env, options: { hub?: string; name?: string }, d: MacC
       if (repo.problem) problems.push(repo.problem.endsWith(LINKED_ELSEWHERE_PROBLEM) ? repo.problem : withRerun(repo.problem, hub));
   }
 
+  if (container) {
+    e.say("[3/3] Office 컨테이너가 팀 Office를 켜 둡니다");
+    e.say(note);
+    return { connected: true, member: file.memberName, mac: file.name, repos, problems, office: "container", note };
+  }
   e.say("[3/3] 로그인할 때 Office 자동 실행 등록");
   const extraCa = extraCaOf();
   try {

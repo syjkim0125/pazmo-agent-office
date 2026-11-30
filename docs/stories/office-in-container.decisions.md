@@ -82,7 +82,42 @@ D9. claude 로그인과 API 연결은 컨테이너 안 claude를 Office 방식(�
 - To reverse: cheap
 - Kept true by: tests/container-runner.test.mjs, tests/team-office.test.mjs
 
+D10. 설치 한 줄이 만드는 것의 이름과 모양: Office VM은 지금 Mac Office와 같은 Colima 프로필 `pazmo-office`(vz, CPU 2, 메모리 4GB, 디스크 20GB, 호스트 폴더 공유 없음, 포트 전달 없음), Office 컨테이너 `pazmo-office`, 데이터 볼륨 `pazmo-office-data`. 컨테이너는 `docker run -d --init --stop-timeout 30 --log-opt max-size=10m --log-opt max-file=3 -v pazmo-office-data:/home/node -v /var/run/docker.sock:/run/docker.sock --group-add <VM 소켓 gid> <이미지>`로 켠다. Mac 쪽 docker는 `~/.docker` 대신 `~/.pazmo/docker` 설정과 그 VM의 소켓만 쓰고, 키체인에서 읽은 인증서는 `~/.pazmo/company-ca.pem`에 두었다가 넘긴다      Status: proposed
+- Chosen: 위 이름과 docker run. 다시 실행하면 같은 이미지로 켜진 컨테이너는 그대로 두고, 다른 버전이면 `stop --team`이 받아들일 때(일하는 Task가 없을 때)만 멈추고 지워 새로 켠다. 멈춘 컨테이너는 지우고 새로 켠다. 허브에 보일 Mac 이름은 컨테이너가 아니라 Mac의 `hostname`에서 `.local`을 뺀 것을 `mac connect --name`으로 넘긴다
+- Instead of: 새 프로필 이름(옛 Office VM이 남아 Mac에 VM이 둘이 됨); 이름에 허브나 사용자를 넣기(한 Mac에 Office는 하나); 컨테이너를 다시 실행할 때마다 바꾸기(일하는 Task가 끊김)
+- Because: E1(필요한 프로그램은 colima·docker만, Office 준비는 VM과 이미지), E8(`~/.docker`·Mac 도구의 영향 없음), D5(볼륨 하나를 홈에, 소켓은 `/run/docker.sock`), T6·T7·T8이 같은 이름을 쓴다
+- You would notice it is wrong if: 설치 한 줄을 다시 실행했을 때 일하던 Task가 끊기거나, `/mac`의 Mac 이름이 16진수 컨테이너 이름으로 보이거나, `~/.docker`의 옛 설정 때문에 `Office 준비`가 멈춤
+- To reverse: costly (이름을 바꾸면 설치된 Mac마다 컨테이너·볼륨을 옮겨야 함)
+- Kept true by: tests/hub-installer.test.mjs
+
+D11. 설치 한 줄이 받는 Office 이미지의 커밋은 허브가 정한다: 허브 묶음의 `version.json`(묶은 파일이 커밋과 다르면 없음) 또는 허브의 `PAZMO_OFFICE_COMMIT`(형식이 틀리면 허브가 시작하지 않음). 커밋이 없는 허브의 설치 한 줄은 아무것도 깔지 않고 `이 허브는 Office 버전을 알리지 않아 Office를 설치할 수 없습니다. 허브 관리자에게 알리세요.`로 멈춘다. 이미지는 VM에 그 태그가 있으면 받지 않고, 받은 뒤든 있던 것이든 라벨 `org.opencontainers.image.revision`이 그 커밋이 아니면 쓰지 않는다. 옛 설치 한 줄이 쓰던 `PAZMO_OFFICE_REPO`·`PAZMO_OFFICE_REF`는 없앤다      Status: proposed
+- Chosen: 허브 커밋을 설치 스크립트에 넣음(story/office-follows-hub-version 5c1136b의 `src/hub/office-commit.ts`와 묶음 `version.json`을 가져옴; heartbeat 답에 싣는 일은 T6). D2의 "digest를 확인해 받는다"는 허브가 digest를 모르므로 커밋 라벨 확인으로 한다
+- Instead of: `main`의 최신 이미지(허브와 Office 버전이 어긋남, E3); 허브가 digest까지 알기(허브가 ghcr.io에 물어야 함); 커밋 없는 허브에서 아무 이미지나 받기
+- Because: D2, D3, D4, E3(허브와 같은 버전), H4(옛 방식은 없앰). QA는 VM에 그 커밋 태그로 만든 이미지를 두고 `PAZMO_OFFICE_COMMIT`으로 허브 버전을 바꿀 수 있다
+- You would notice it is wrong if: 허브를 배포했는데 설치 한 줄이 다른 커밋의 이미지를 받거나, 체크아웃에서 띄운 허브의 설치 한 줄이 Office를 깔려고 함
+- To reverse: cheap
+- Kept true by: tests/hub-installer.test.mjs, tests/hub-bundle.test.mjs
+
+D12. `GitHub 로그인` 단계는 허브에 등록된 모든 레포의 Git 호스트마다 컨테이너 안 gh로 로그인한다. 그 호스트 이름들은 요청마다 만드는 `/install.sh`에 들어가고, `/install.sh`는 지금처럼 로그인 없이 받는다. 레포가 없으면 단계 이름과 `허브에 등록된 레포가 아직 없어 GitHub 로그인은 담당 레포를 받을 때 합니다.`만 보인다      Status: proposed
+- Chosen: 허브가 아는 호스트(레포 remote의 첫 부분)를 스크립트에 넣음. gh가 이미 로그인된 호스트는 건너뛴다. `mac connect`는 지금처럼 로그인 안 된 호스트를 터미널에서 다시 물어본다
+- Instead of: 짝짓기 뒤 담당 레포의 호스트로만 로그인(그러면 `내 Mac 연결`이 먼저 와서 E1의 단계 순서가 깨짐); 팀원에게 호스트를 묻기
+- Because: E1(`GitHub 로그인`이 `내 Mac 연결`보다 먼저, 회사 GitHub 브라우저 코드), H2
+- You would notice it is wrong if: 팀원이 자기 담당이 아닌 호스트의 로그인까지 받거나(허브에 호스트가 여럿일 때), 로그인 없이 받은 `/install.sh`에 호스트 이름 말고 레포 이름·경로가 보임
+- To reverse: cheap
+- Kept true by: tests/hub-installer.test.mjs
+
+D13. `Claude 로그인`은 컨테이너 안에서 `claude setup-token`을 자기 터미널(util-linux `script`, 폭 1000칸)로 띄우고 그 화면은 보이지 않는다. Office가 승인 주소를 보이고 `코드: `로 브라우저의 코드를 물어 claude에 넣은 뒤, claude 화면에서 토큰을 받아 볼륨의 파일(600)에만 둔다. 토큰이 이미 있으면 D9의 짧은 확인을 한 번 하고, 새로 받은 토큰도 한 번 확인한다. 회사 인증서·네트워크 문제면 그 이유로 단계를 멈추고, 사용 한도·결제 문제면 로그인은 된 것으로 넘어간다      Status: proposed
+- Chosen: 설치 한 줄을 한 번 실행할 때 haiku 짧은 답 최대 두 번(팀원 구독). 실패하면 claude가 남긴 말을 토큰처럼 보이는 것을 가린 채 보인다
+- Instead of: claude 화면을 그대로 보이기(토큰이 터미널에 나옴, E9); claude 밖에서 OAuth 교환을 직접 하기(공개되지 않은 계약); 토큰 파일이 있으면 건너뛰기(D8: 만료된 토큰이 남음)
+- Because: H1, E9, D8
+- You would notice it is wrong if: 설치 터미널이나 그 기록에 `sk-ant-`로 시작하는 값이 보이거나, claude 버전이 바뀌어 승인 주소를 찾지 못해 `claude 로그인 화면을 받지 못했습니다`로 멈춤
+- To reverse: cheap
+- Kept true by: tests/container-setup.test.mjs
+
 ## Flags
 - F1. Task 화면의 "쉬는 중" 문구(`src/hub/story-pages.ts` `waitText`, `src/hub/store.ts` `WAIT_DETAIL`)는 계획이 그대로 두는 화면인데, 이번 변경으로 틀리거나 날것이 된다. `claude: login`·`not_ready`는 여전히 "Mac 터미널에서 claude를 실행해 로그인…"이라고 하고, 새 `image`·`ca`·`network`는 "쉬는 중입니다(claude: ca)"처럼 나온다.
   - Options: (a) 그 문구가 `/mac`과 설치 한 줄을 가리키게 고치고 새 종류를 `WAIT_DETAIL`에 더함 / (b) 그대로 둠
   - Blocks: 없음. 최종 리뷰에서 정합니다.
+- F2. PL이 Mac에서 하는 `team upload`·`team finish`(skills `pazmo-hub-upload`·`pazmo-hub-finish`)는 Mac의 Office CLI(node)를 부르는데, 새 설치 한 줄은 Mac에 Office와 node를 두지 않는다(E1). 그래서 컨테이너 방식으로 설치한 PL의 Mac에서는 그 두 명령과 안내가 없다. 계획은 이것을 말하지 않는다. T4는 컨테이너 안 `mac connect`에서 그 안내를 두지 않는다(컨테이너의 claude용이 아님).
+  - Options: (a) PL용으로 `docker exec`로 컨테이너의 `pazmo-office team upload|finish`를 부르는 Mac 쪽 명령과 안내를 더함(Story 파일은 컨테이너의 clone에 있어야 함) / (b) 이번 범위 밖으로 두고 다음 Story / (c) PL Mac에만 Mac 쪽 Office CLI를 남김(E1과 어긋남)
+  - Blocks: E1~E9는 아님. 컨테이너 방식으로 설치한 PL의 허브 올리기·결과 승인.

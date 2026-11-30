@@ -579,6 +579,12 @@ export class HubStore {
     this.#run("INSERT INTO hub_repo_owners VALUES (?,?)", id, by.id);
     return id;
   }
+  /** The Git hosts of the registered repos (a remote is kept as `<host>/<path>`), each once: the install line logs gh
+   * in to them. */
+  gitHosts(): string[] {
+    const rows = this.#all<{ remote: string }>("SELECT remote FROM hub_repos");
+    return [...new Set(rows.map((r) => r.remote.split("/")[0]).filter(Boolean))].sort();
+  }
   repos(viewerId: string): RepoView[] {
     const owners = this.#all<{ repo_id: string; id: string; name: string }>(
       "SELECT o.repo_id,m.id,m.name FROM hub_repo_owners o JOIN hub_members m ON m.id=o.member_id ORDER BY m.name",

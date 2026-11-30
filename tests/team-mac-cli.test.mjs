@@ -126,6 +126,40 @@ test("MAC_ACTIONS are connect, status, disconnect and restart", () => {
   assert.deepEqual(MAC_ACTIONS, ["connect", "status", "disconnect", "restart"]);
 });
 
+test("mac connect in the Office container (the install line runs it there) pairs and clones, and loads no LaunchAgent and no claude guides: the container keeps the Office on", async (t) => {
+  const m = await world(t, ["app-be"]);
+  const result = await m.connect({ container: true });
+  assert.equal(m.opened.length, 1);
+  assert.equal(result.connected, true);
+  assert.equal(result.office, "container");
+  assert.equal(result.launchAgent, undefined);
+  assert.deepEqual(result.repos.map((r) => [r.name, r.cloned, r.registered, r.linked]), [["app-be", true, true, true]]);
+  assert.deepEqual(m.launches, [], "no launchctl");
+  assert.equal(existsSync(m.plist()), false);
+  assert.equal(existsSync(join(m.home, ".claude")), false, "the Hub guides are for the Mac's claude, not the container's");
+  assert.ok(m.lines.includes("[3/3] Office 컨테이너가 팀 Office를 켜 둡니다"), m.lines.join("\n"));
+  assert.equal(result.note, "Office 컨테이너가 팀 Office를 켭니다. 몇 분 뒤 허브의 '내 Mac'에서 확인하세요.");
+  assert.doesNotMatch(result.note, /launchd\.log/);
+  m.noSecret(JSON.stringify(result) + m.lines.join("\n"), "the output");
+
+  // No browser in the container: pairing says to open the address by hand (here the test approves it meanwhile).
+  const n = await world(t, ["app-be"]);
+  let approve;
+  const said = [];
+  const run = macCommand("connect", { hub: n.hub, name: "컨테이너", dataDir: n.root }, n.deps({
+    container: true,
+    open: undefined,
+    say: (line) => {
+      said.push(line);
+      const url = /https:\/\/\S+\/mac\/approve\?code=\S+/.exec(line)?.[0];
+      if (url && !approve) approve = n.ctx.store.approveMac(n.member, new URL(url).searchParams.get("code"));
+    },
+  }));
+  const done = await run;
+  assert.equal(done.office, "container");
+  assert.ok(said.includes("브라우저를 열지 못했습니다. 위 주소를 직접 열어 주세요."), said.join("\n"));
+});
+
 test("mac connect pairs, writes mac-link.json 0600, clones and registers owned repos, installs and loads the LaunchAgent, and no output or plist holds the token", async (t) => {
   const m = await world(t, ["app-be", "app-fe"]);
   const result = await m.connect();

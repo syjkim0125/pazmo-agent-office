@@ -1,0 +1,248 @@
+// What the install line runs in the Office container (docs/stories/office-in-container.md, T4): the Mac's company
+// certificates into the data volume, the member's claude token through `claude setup-token` (never on the terminal,
+// E9), and gh's login to the company's Git host.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough, Writable } from "node:stream";
+import { ensureHubTls } from "../src/hub/tls.ts";
+import { CONTAINER_MARKER, readClaudeToken } from "../src/runtime/container.ts";
+import {
+  certificatesOf,
+  claudeLogin,
+  ghLogin,
+  plainText,
+  readInput,
+  runSetupToken,
+  writeClaudeToken,
+  writeCompanyCa,
+} from "../src/cli/container-setup.ts";
+
+const TOKEN = "sk-ant-oat01-test-only-not-a-real-token-0123456789abcdefghijklmnop";
+const URL_ = "https://claude.com/cai/oauth/authorize?code=true&client_id=test&response_type=code&state=abc";
+
+function scratch(t) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "container-setup-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const files = {
+    claudeToken: join(root, "secrets", "claude-oauth-token"),
+    companyCa: join(root, "secrets", "company-ca.pem"),
+    caBundle: join(root, "secrets", "ca-bundle.pem"),
+  };
+  return { root, files };
+}
+
+/** Real certificates: the hub's own CA and server certificate. */
+function certificates(t) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "container-setup-tls-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const tls = ensureHubTls(join(dir, "tls"), { ip: "127.0.0.1" });
+  return { ca: tls.caPem.trim(), cert: tls.certPem.trim() };
+}
+
+test("the company certificates are the System keychain's that parse, each once; none removes them, and the bundle follows (D1)", (t) => {
+  const { root, files } = scratch(t);
+  const { ca, cert } = certificates(t);
+  const roots = join(root, "roots.pem");
+  writeFileSync(roots, "# public roots\n");
+  const env = { [CONTAINER_MARKER]: "1" };
+  const junk = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----";
+  assert.deepEqual(certificatesOf(`${ca}\n${junk}\n${cert}\n${ca}\n`), [ca, cert]);
+
+  assert.equal(writeCompanyCa(`${ca}\n${junk}\n${ca}\n`, { files, env, systemBundle: roots }), 1);
+  assert.equal(readFileSync(files.companyCa, "utf8"), `${ca}\n`);
+  assert.equal(statSync(files.companyCa).mode & 0o777, 0o644);
+  assert.equal(readFileSync(files.caBundle, "utf8"), `# public roots\n${ca}\n`);
+
+  // Read again on every run: a certificate gone from the keychain is gone from the Office too.
+  assert.equal(writeCompanyCa("", { files, env, systemBundle: roots }), 0);
+  assert.equal(existsSync(files.companyCa), false);
+  assert.equal(existsSync(files.caBundle), false);
+});
+
+test("readInput refuses a stream past its limit", async () => {
+  const input = new PassThrough();
+  input.end("x".repeat(20));
+  await assert.rejects(readInput(input, 10), { code: "CA_INPUT" });
+  const small = new PassThrough();
+  small.end("abc");
+  assert.equal(await readInput(small, 10), "abc");
+});
+
+test("the token file is the member's alone (600) and replaces the one before", (t) => {
+  const { files } = scratch(t);
+  writeClaudeToken("sk-ant-oat01-old-token-0123456789", files);
+  writeClaudeToken(TOKEN, files);
+  assert.equal(statSync(files.claudeToken).mode & 0o777, 0o600);
+  assert.equal(readClaudeToken(files), TOKEN);
+});
+
+test("plainText drops links, colours and cursor moves, a move right being a space", () => {
+  assert.equal(plainText(`\x1b]8;id=1;${URL_}\x07link\x1b]8;;\x07 \x1b[1mbold\x1b[22m\x1b[2Cend\r\n`), "link bold  end\n");
+});
+
+/** A `claude setup-token` as its terminal shows it: the address, then on a code the token (or a refusal). */
+function fakeSetupToken({ answer = "token", url = true } = {}) {
+  const stdout = new PassThrough();
+  const typed = [];
+  let end;
+  const exited = new Promise((resolve) => (end = resolve));
+  let stopped = false;
+  const stdin = new Writable({
+    write(chunk, _enc, done) {
+      typed.push(String(chunk));
+      setImmediate(() => {
+        if (answer === "token")
+          stdout.write(`\x1b[2K\x1b[1G  Your OAuth token (valid for 1 year):\r\n\r\n  \x1b[32m${TOKEN}\x1b[39m\r\n\r\n  Store this token securely.\r\n`);
+        else if (answer === "refused") stdout.write(`  OAuth error: invalid code ${TOKEN.slice(0, 20)}\r\n`);
+        if (answer !== "hang") end();
+      });
+      done();
+    },
+  });
+  setImmediate(() => {
+    stdout.write("\x1b[?25l Welcome to Claude Code\r\n");
+    if (url) stdout.write(`  Browser didn't open? Use the url below\r\n  \x1b]8;id=a;${URL_}\x07${URL_}\x1b]8;;\x07\r\n  Paste code here if prompted >`);
+    else end();
+  });
+  return { child: { stdout, stdin, exited, stop: () => (stopped = true) }, typed, stopped: () => stopped };
+}
+
+test("setup-token: the address is shown, the code typed in, and the token taken off claude's screen, never shown (E9)", async () => {
+  const fake = fakeSetupToken();
+  const said = [];
+  const asked = [];
+  const token = await runSetupToken(fake.child, { ask: async (q) => (asked.push(q), " CODE#123 "), say: (l) => said.push(l) });
+  assert.equal(token, TOKEN);
+  assert.deepEqual(fake.typed, ["CODE#123\r"]);
+  assert.ok(said.includes(URL_), said.join("\n"));
+  assert.deepEqual(asked, ["코드: "]);
+  assert.ok(fake.stopped(), "claude is stopped once the token is taken");
+  assert.equal(said.some((l) => l.includes("sk-ant-")), false);
+});
+
+test("setup-token: a refusal says what claude said with tokens hidden; no address, no code or no answer gives no token", async () => {
+  const refused = fakeSetupToken({ answer: "refused" });
+  const said = [];
+  assert.equal(await runSetupToken(refused.child, { ask: async () => "bad", say: (l) => said.push(l) }), null);
+  assert.ok(said.some((l) => l.includes("OAuth error: invalid code [토큰 가림]")), said.join("\n"));
+  assert.equal(said.some((l) => l.includes("sk-ant-")), false);
+
+  const none = fakeSetupToken({ url: false });
+  const said2 = [];
+  assert.equal(await runSetupToken(none.child, { ask: async () => "x", say: (l) => said2.push(l) }), null);
+  assert.ok(said2.includes("claude 로그인 화면을 받지 못했습니다."));
+
+  const cancelled = fakeSetupToken();
+  assert.equal(await runSetupToken(cancelled.child, { ask: async () => null, say: () => {} }), null);
+  assert.deepEqual(cancelled.typed, []);
+  assert.ok(cancelled.stopped());
+
+  const hang = fakeSetupToken({ answer: "hang" });
+  assert.equal(await runSetupToken(hang.child, { ask: async () => "x", say: () => {}, tokenMs: 50 }), null);
+  assert.ok(hang.stopped());
+});
+
+test("claude-login keeps a token the API answers, and replaces a missing or refused one through setup-token (D8, H1)", async (t) => {
+  const base = (files, probes, over = {}) => {
+    const said = [];
+    const tried = [];
+    return {
+      said,
+      tried,
+      deps: {
+        files,
+        home: "/home/node",
+        claude: async () => "/usr/local/bin/claude",
+        probe: async () => {
+          tried.push(readClaudeToken(files));
+          return probes.shift();
+        },
+        setupToken: () => fakeSetupToken().child,
+        ask: async () => "CODE",
+        say: (l) => said.push(l),
+        ...over,
+      },
+    };
+  };
+  // A token the API answers: kept, nothing asked.
+  const kept = scratch(t);
+  writeClaudeToken("sk-ant-oat01-kept-token-0123456789", kept.files);
+  const k = base(kept.files, ["ok"], { ask: async () => assert.fail("nothing to ask") });
+  assert.deepEqual(await claudeLogin(k.deps), { claude: "kept" });
+  assert.ok(k.said.includes("Claude 로그인이 이미 되어 있습니다"));
+
+  // A refused one (expired or revoked): a new login, and the new token is tried.
+  const refused = scratch(t);
+  writeClaudeToken("sk-ant-oat01-revoked-token-0123456789", refused.files);
+  const r = base(refused.files, ["login", "ok"]);
+  assert.deepEqual(await claudeLogin(r.deps), { claude: "logged-in" });
+  assert.deepEqual(r.tried, ["sk-ant-oat01-revoked-token-0123456789", TOKEN]);
+  assert.equal(readClaudeToken(refused.files), TOKEN);
+  assert.equal(statSync(refused.files.claudeToken).mode & 0o777, 0o600);
+  assert.equal(r.said.some((l) => l.includes(TOKEN)), false, "the token is never said");
+
+  // None: straight to the login.
+  const missing = scratch(t);
+  const m = base(missing.files, ["ok"]);
+  assert.deepEqual(await claudeLogin(m.deps), { claude: "logged-in" });
+  assert.deepEqual(m.tried, [TOKEN]);
+
+  // No terminal: no login can happen.
+  const noTty = scratch(t);
+  await assert.rejects(claudeLogin({ ...base(noTty.files, []).deps, ask: null }), { code: "CLAUDE_LOGIN_TTY" });
+
+  // The new token refused too, or a login that gave none.
+  const bad = scratch(t);
+  await assert.rejects(claudeLogin(base(bad.files, ["login"]).deps), { code: "CLAUDE_LOGIN_FAILED" });
+  const gave = scratch(t);
+  await assert.rejects(
+    claudeLogin({ ...base(gave.files, []).deps, setupToken: () => fakeSetupToken({ answer: "refused" }).child }),
+    { code: "CLAUDE_LOGIN_FAILED" },
+  );
+  assert.equal(readClaudeToken(gave.files), null);
+});
+
+test("claude-login stops on a certificate or network failure, and keeps a login the account's limit refuses", async (t) => {
+  for (const [reach, code] of [["ca", "CLAUDE_CA"], ["network", "CLAUDE_NETWORK"], ["not_ready", "CLAUDE_NOT_READY"]]) {
+    const { files } = scratch(t);
+    writeClaudeToken("sk-ant-oat01-some-token-0123456789", files);
+    await assert.rejects(
+      claudeLogin({ files, claude: async () => "/c", probe: async () => reach, ask: null, say: () => {} }),
+      { code },
+      reach,
+    );
+  }
+  const { files } = scratch(t);
+  writeClaudeToken("sk-ant-oat01-some-token-0123456789", files);
+  const result = await claudeLogin({ files, claude: async () => "/c", probe: async () => "limit", ask: null, say: () => {} });
+  assert.equal(result.claude, "kept");
+  assert.match(result.note, /사용 한도/);
+  await assert.rejects(claudeLogin({ files, claude: async () => null, say: () => {} }), { code: "CLAUDE_NOT_READY" });
+});
+
+test("gh-login keeps a login gh has, logs in at the terminal otherwise, and refuses a host gh could not take (H2)", async () => {
+  const said = [];
+  assert.deepEqual(await ghLogin("github.example.com", { status: async () => true, login: async () => assert.fail("no login"), say: (l) => said.push(l) }), {
+    github: "github.example.com",
+    login: "kept",
+  });
+  let logged = false;
+  const logins = [];
+  assert.deepEqual(
+    await ghLogin("github.example.com", {
+      status: async () => logged,
+      login: async (h) => (logins.push(h), (logged = true)),
+      say: (l) => said.push(l),
+    }),
+    { github: "github.example.com", login: "logged-in" },
+  );
+  assert.deepEqual(logins, ["github.example.com"]);
+  assert.ok(said.some((l) => l.includes("https://github.example.com/login/device")));
+  await assert.rejects(ghLogin("github.example.com", { status: async () => false, login: null, say: () => {} }), { code: "GH_LOGIN_TTY" });
+  await assert.rejects(ghLogin("github.example.com", { status: async () => false, login: async () => {}, say: () => {} }), { code: "GH_LOGIN_FAILED" });
+  for (const host of ["", "a b", "x;id", "-h", "Upper.example.com"])
+    await assert.rejects(ghLogin(host, { status: async () => true, say: () => {} }), { code: "ARGUMENT" }, host);
+});

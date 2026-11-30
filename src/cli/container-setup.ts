@@ -1,0 +1,378 @@
+import { spawn } from "node:child_process";
+import { X509Certificate, randomUUID } from "node:crypto";
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline/promises";
+import type { Readable, Writable } from "node:stream";
+import { fail } from "./project.ts";
+import { assertOfficeContainer } from "./container.ts";
+import { ttyGhLogin } from "./mac.ts";
+import { probeClaudeLogin } from "../runners/claude-login-probe.ts";
+import type { ClaudeReach } from "../runners/claude-login-probe.ts";
+import { discoverRunner, runnerEnv } from "../runners/runner-discovery.ts";
+import { ghStatus } from "../team/gh.ts";
+import {
+  CONTAINER_FILES,
+  CONTAINER_PATH,
+  CONTAINER_SECRETS,
+  claudeContainerEnv,
+  prepareContainerCa,
+  readClaudeToken,
+} from "../runtime/container.ts";
+import type { ContainerFiles } from "../runtime/container.ts";
+
+/**
+ * What the install line (src/hub/installer.ts) runs in the Office container (docs/stories/office-in-container.md, T4):
+ * the Mac's company certificates into the data volume (`container ca`), the member's claude token (`container
+ * claude-login`) and the GitHub login (`container gh-login`). The tokens stay in the volume: none of these says one.
+ */
+
+const PEM = /-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+?-----END CERTIFICATE-----/g;
+/** Bigger than any keychain's certificates; a stream past it is not one. */
+const CA_INPUT_MAX = 1024 * 1024;
+
+/** The certificates of `pem` that parse, each once, as PEM blocks. */
+export function certificatesOf(pem: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const block of pem.match(PEM) ?? []) {
+    let fingerprint: string;
+    try {
+      fingerprint = new X509Certificate(block).fingerprint256;
+    } catch {
+      continue;
+    }
+    if (seen.has(fingerprint)) continue;
+    seen.add(fingerprint);
+    out.push(block.replace(/\r\n/g, "\n"));
+  }
+  return out;
+}
+
+/**
+ * `container ca`: the certificates the install line read from the Mac's System keychain (D1) become the Office's
+ * company certificate, replacing the one before; none removes it. The bundle git and gh use is made again. Returns how
+ * many there are.
+ */
+export function writeCompanyCa(
+  pem: string,
+  o: { files?: ContainerFiles; env?: NodeJS.ProcessEnv; systemBundle?: string } = {},
+): number {
+  const files = o.files ?? CONTAINER_FILES;
+  const certificates = certificatesOf(pem);
+  if (!certificates.length) rmSync(files.companyCa, { force: true });
+  else {
+    const dir = join(files.companyCa, "..");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const temp = join(dir, `.company-ca.${randomUUID()}.tmp`);
+    try {
+      writeFileSync(temp, `${certificates.join("\n")}\n`, { mode: 0o644, flag: "wx" });
+      renameSync(temp, files.companyCa);
+    } finally {
+      rmSync(temp, { force: true });
+    }
+  }
+  prepareContainerCa({ files, trust: false, ...(o.env ? { env: o.env } : {}), ...(o.systemBundle ? { systemBundle: o.systemBundle } : {}) });
+  return certificates.length;
+}
+
+/** Standard input as text, refused past `max` bytes. */
+export async function readInput(input: Readable = process.stdin, max = CA_INPUT_MAX): Promise<string> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of input) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    size += buffer.length;
+    if (size > max) fail("CA_INPUT", "회사 인증서 입력이 너무 큽니다.");
+    chunks.push(buffer);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+// ---- claude login ----
+
+/** The `claude setup-token` the login drives: its terminal output and input, and a way to end it. */
+export type SetupTokenProcess = {
+  stdout: Readable;
+  stdin: Writable;
+  stop: () => void;
+  exited: Promise<void>;
+};
+
+/** A long-lived claude token as `claude setup-token` shows it. */
+const TOKEN = /sk-ant-[A-Za-z0-9_-]{30,}/;
+/** Anything that could be a token or a piece of one, hidden from what is shown. */
+const TOKENS = /sk-ant-[A-Za-z0-9_-]*/g;
+/** The authorize address the setup page shows, in its link or its text. */
+const AUTHORIZE_URL = /https:\/\/[A-Za-z0-9.-]+\/[^\s\x07\x1b"'<>]*oauth\/authorize\?[^\s\x07\x1b"'<>]+/;
+const OUTPUT_MAX = 1024 * 1024;
+
+/** A terminal screen as plain text: links, colours and cursor moves dropped (a move right is a space). */
+export function plainText(screen: string): string {
+  return screen
+    .replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, "")
+    .replace(/\x1b\[([0-9]*)C/g, (_, n: string) => " ".repeat(Math.min(Number(n) || 1, 1000)))
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
+    .replace(/\x1b[@-Z\\-_]/g, "")
+    .replace(/\r/g, "");
+}
+
+/** Text of claude's screen that can be shown: any token in it hidden. */
+const hideTokens = (text: string) => text.replace(TOKENS, "[토큰 가림]");
+
+/**
+ * Drives `claude setup-token` for a person at the terminal without its screen: shows the authorize address, asks for
+ * the code the browser gives, types it into claude and takes the token claude then shows. The token never reaches the
+ * terminal. Null when claude ended or the time ran out without one; what claude said then is shown, tokens hidden.
+ */
+export async function runSetupToken(
+  child: SetupTokenProcess,
+  d: { ask: (question: string) => Promise<string | null>; say: (line: string) => void; urlMs?: number; tokenMs?: number },
+): Promise<string | null> {
+  let raw = "";
+  let ended = false;
+  const changed: Array<() => void> = [];
+  const wake = () => changed.splice(0).forEach((f) => f());
+  child.stdout.setEncoding?.("utf8");
+  child.stdout.on("data", (chunk: string | Buffer) => {
+    if (raw.length < OUTPUT_MAX) raw += String(chunk);
+    wake();
+  });
+  child.stdin.on?.("error", () => {});
+  void child.exited.then(() => {
+    ended = true;
+    wake();
+  });
+  /** Waits until `found` gives a value, claude ends or `ms` passes. */
+  const until = async <T>(found: () => T | null, ms: number): Promise<T | null> => {
+    const deadline = Date.now() + ms;
+    for (;;) {
+      const value = found();
+      if (value !== null || ended) return value;
+      const left = deadline - Date.now();
+      if (left <= 0) return null;
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, left);
+        changed.push(() => (clearTimeout(timer), resolve()));
+      });
+    }
+  };
+  const tell = (from: number) => {
+    const said = hideTokens(plainText(raw.slice(from)))
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .slice(-8)
+      .join("\n");
+    if (said) d.say(`claude가 남긴 말:\n${said}`);
+  };
+  try {
+    const url = await until(() => AUTHORIZE_URL.exec(raw)?.[0] ?? null, d.urlMs ?? 60000);
+    if (!url) {
+      d.say("claude 로그인 화면을 받지 못했습니다.");
+      tell(0);
+      return null;
+    }
+    d.say("브라우저에서 아래 주소를 열고 Claude 계정으로 승인하세요(이 Office가 쓸 구독 계정입니다).");
+    d.say(url);
+    d.say("승인하면 브라우저에 코드가 나옵니다. 그 코드를 아래에 붙여넣고 Enter를 누르세요.");
+    const code = (await d.ask("코드: "))?.trim();
+    if (!code) {
+      d.say("코드를 받지 못해 Claude 로그인을 멈춥니다.");
+      return null;
+    }
+    const mark = raw.length;
+    child.stdin.write(`${code}\r`);
+    // The token is whole once something follows it on claude's screen, or claude ended.
+    const token = await until(() => {
+      const text = plainText(raw.slice(mark));
+      const match = TOKEN.exec(text);
+      return match && (ended || match.index + match[0].length < text.length) ? match[0] : null;
+    }, d.tokenMs ?? 120000);
+    if (!token) {
+      d.say("claude가 토큰을 주지 않았습니다. 코드가 맞는지 확인하세요.");
+      tell(mark);
+    }
+    return token;
+  } finally {
+    child.stop();
+  }
+}
+
+/** `claude setup-token` in a terminal of its own (util-linux `script`), wide enough that the token is on one line. */
+export function spawnSetupToken(binary: string, home: string): SetupTokenProcess {
+  if (!/^\/[A-Za-z0-9._/-]+$/.test(binary)) fail("CLAUDE_NOT_READY", "Office 이미지의 claude 경로를 쓸 수 없습니다.");
+  const child = spawn("/usr/bin/script", ["-q", "-e", "-c", `stty cols 1000 rows 50 2>/dev/null; exec ${binary} setup-token`, "/dev/null"], {
+    cwd: home,
+    detached: true,
+    stdio: ["pipe", "pipe", "ignore"],
+    // Never the member's token: setup-token makes a new one. The company certificate reaches its code exchange.
+    env: { ...runnerEnv(home), TERM: "xterm-256color", DISABLE_AUTOUPDATER: "1", ...claudeContainerEnv({ auth: false }) },
+  });
+  const exited = new Promise<void>((resolve) => {
+    child.once("exit", () => resolve());
+    child.once("error", () => resolve());
+  });
+  return {
+    stdout: child.stdout!,
+    stdin: child.stdin!,
+    exited,
+    stop: () => {
+      if (child.exitCode !== null || child.signalCode !== null || !child.pid) return;
+      try {
+        process.kill(-child.pid, "SIGTERM");
+      } catch {
+        // already gone
+      }
+    },
+  };
+}
+
+/** Writes the member's token where the Office reads it (D5): mode 600, through a temp file. */
+export function writeClaudeToken(token: string, files: Pick<ContainerFiles, "claudeToken"> = CONTAINER_FILES): void {
+  const dir = join(files.claudeToken, "..");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const temp = join(dir, `.claude-oauth-token.${randomUUID()}.tmp`);
+  try {
+    writeFileSync(temp, `${token}\n`, { mode: 0o600, flag: "wx" });
+    renameSync(temp, files.claudeToken);
+  } finally {
+    rmSync(temp, { force: true });
+  }
+}
+
+export type ClaudeLoginDeps = {
+  files?: ContainerFiles;
+  home?: string;
+  /** The image's claude; null when it has none. */
+  claude?: () => Promise<string | null>;
+  probe?: (binary: string, home: string) => Promise<ClaudeReach>;
+  setupToken?: (binary: string, home: string) => SetupTokenProcess;
+  /** A person at the terminal: asks one line. Null without a terminal. */
+  ask?: ((question: string) => Promise<string | null>) | null;
+  say?: (line: string) => void;
+};
+
+/** Why a turn did not reach the API, for a person who can do something about it. */
+const UNREACHED: Partial<Record<ClaudeReach, [string, string]>> = {
+  ca: ["CLAUDE_CA", "회사 인증서가 없어 Claude에 연결하지 못합니다. 이 Mac의 시스템 키체인에 회사 인증서가 있는지 확인한 뒤 설치 명령을 다시 실행하세요."],
+  network: ["CLAUDE_NETWORK", "Claude에 닿지 않습니다. 네트워크와 VPN을 확인한 뒤 설치 명령을 다시 실행하세요."],
+  not_ready: ["CLAUDE_NOT_READY", "Office 이미지의 claude가 답하지 않습니다. 설치 명령을 다시 실행하세요."],
+};
+
+/**
+ * `container claude-login`: makes sure the Office's claude runs on the member's own token (H1). A token that is there
+ * is tried with one short turn (D9) and kept when the API answers it; a missing one, or one the API refused (expired or
+ * revoked), is replaced through `claude setup-token` at the terminal, and the new one is tried the same way. A file is
+ * never taken as a login on its own (D8).
+ */
+export async function claudeLogin(d: ClaudeLoginDeps = {}): Promise<{ claude: "kept" | "logged-in"; note?: string }> {
+  const files = d.files ?? CONTAINER_FILES;
+  const home = d.home ?? homedir();
+  const say = d.say ?? ((line: string) => console.error(line));
+  const probe = d.probe ?? ((binary: string, at: string) => probeClaudeLogin(binary, at));
+  const binary = await (d.claude ?? imageClaude)(home);
+  if (!binary) fail("CLAUDE_NOT_READY", "Office 이미지에서 claude를 찾지 못했습니다. 설치 명령을 다시 실행하세요.");
+  const verdict = (reach: ClaudeReach): { claude: "kept" | "logged-in"; note?: string } | "login" => {
+    if (reach === "ok") return { claude: "kept" };
+    if (reach === "limit" || reach === "billing") {
+      const note = `claude 로그인은 되어 있습니다. 다만 이 계정은 지금 ${reach === "limit" ? "사용 한도에 걸려" : "결제 문제로"} Claude를 쓸 수 없습니다.`;
+      say(note);
+      return { claude: "kept", note };
+    }
+    if (reach === "login") return "login";
+    const [code, message] = UNREACHED[reach] ?? UNREACHED.not_ready!;
+    return fail(code, message);
+  };
+  if (readClaudeToken(files) !== null) {
+    say("claude 토큰을 확인합니다(가장 작은 모델로 짧게 한 번 묻습니다)");
+    const first = verdict(await probe(binary, home));
+    if (first !== "login") {
+      if (!first.note) say("Claude 로그인이 이미 되어 있습니다");
+      return first;
+    }
+    say("claude 토큰이 만료되었거나 해지되었습니다 — 새로 로그인합니다");
+  }
+  const ask = d.ask === undefined ? terminalAsk() : d.ask;
+  if (!ask) fail("CLAUDE_LOGIN_TTY", "Claude 로그인은 터미널에서 해야 합니다. Mac 터미널에서 설치 명령을 다시 실행하세요.");
+  const token = await runSetupToken((d.setupToken ?? spawnSetupToken)(binary, home), { ask, say });
+  if (!token) fail("CLAUDE_LOGIN_FAILED", "Claude 로그인을 마치지 못했습니다. 설치 명령을 다시 실행하세요.");
+  writeClaudeToken(token, files);
+  say("토큰은 화면에 보이지 않게 Office 데이터에만 두었습니다. 받은 토큰을 확인합니다");
+  const after = verdict(await probe(binary, home));
+  if (after === "login") fail("CLAUDE_LOGIN_FAILED", "새로 받은 claude 토큰을 Claude가 받아들이지 않았습니다. 설치 명령을 다시 실행하세요.");
+  if (!after.note) say("Claude 로그인을 마쳤습니다");
+  return { ...after, claude: "logged-in" };
+}
+
+/** The image's own claude (only it counts in the image, E8), logged in or not. */
+async function imageClaude(home: string): Promise<string | null> {
+  const install = await discoverRunner("claude", { pathEnv: CONTAINER_PATH, home });
+  return install.path ?? null;
+}
+
+/** One line from the terminal, or null without one (or once it is closed). */
+function terminalAsk(): ((question: string) => Promise<string | null>) | null {
+  if (!process.stdin.isTTY) return null;
+  return async (question) => {
+    const terminal = createInterface({ input: process.stdin, output: process.stderr });
+    try {
+      return await terminal.question(question);
+    } catch {
+      return null;
+    } finally {
+      terminal.close();
+    }
+  };
+}
+
+// ---- GitHub login ----
+
+/** A Git host as gh takes it: a lower-case DNS name. */
+export const GIT_HOST = /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/;
+
+export type GhLoginDeps = {
+  status?: (host: string) => Promise<boolean>;
+  /** gh's own browser-code login at the terminal; null without a terminal. */
+  login?: ((host: string) => Promise<void>) | null;
+  say?: (line: string) => void;
+};
+
+/**
+ * `container gh-login --host <host>`: gh in the Office container logged in to the company's Git host (H2), through
+ * gh's browser code. A login gh already has is kept. gh keeps its token in the data volume and never shows it.
+ */
+export async function ghLogin(host: string, d: GhLoginDeps = {}): Promise<{ github: string; login: "kept" | "logged-in" }> {
+  if (!GIT_HOST.test(host)) fail("ARGUMENT", "--host must be a Git host name such as github.example.com.");
+  const say = d.say ?? ((line: string) => console.error(line));
+  const status =
+    d.status ?? (async (h: string) => (await ghStatus(h, { pathEnv: CONTAINER_PATH, home: homedir() })).ok);
+  if (await status(host)) {
+    say(`GitHub(${host}) 로그인이 이미 되어 있습니다`);
+    return { github: host, login: "kept" };
+  }
+  const login = d.login === undefined ? ttyGhLogin() : d.login;
+  if (!login) fail("GH_LOGIN_TTY", `GitHub(${host}) 로그인은 터미널에서 해야 합니다. Mac 터미널에서 설치 명령을 다시 실행하세요.`);
+  say(`GitHub(${host})에 로그인합니다. 아래에 나오는 한 번용 코드를 복사해, 브라우저에서 https://${host}/login/device 를 열고 입력하세요.`);
+  say("이 Office는 브라우저를 열 수 없어 브라우저를 열지 못했다는 말이 나올 수 있습니다. 주소를 직접 여세요.");
+  await login(host);
+  if (!(await status(host)))
+    fail("GH_LOGIN_FAILED", `GitHub(${host}) 로그인을 마치지 못했습니다. 설치 명령을 다시 실행하세요.`);
+  say(`GitHub(${host}) 로그인을 마쳤습니다`);
+  return { github: host, login: "logged-in" };
+}
+
+/** `container ca|claude-login|gh-login` in the Office image. */
+export async function containerSetupCommand(action: string, o: { host?: string }): Promise<unknown> {
+  assertOfficeContainer();
+  mkdirSync(CONTAINER_SECRETS, { recursive: true, mode: 0o700 });
+  if (action === "ca") {
+    const certificates = writeCompanyCa(await readInput());
+    console.error(certificates ? `회사 인증서 ${certificates}개를 Office에 두었습니다` : "회사 인증서 없음: 공개 루트 인증서만 씁니다");
+    return { companyCertificates: certificates };
+  }
+  if (action === "claude-login") return claudeLogin();
+  if (action === "gh-login") return ghLogin(o.host ?? fail("ARGUMENT", "--host is required."));
+  return fail("ARGUMENT", "container needs an action: run, ca, claude-login or gh-login.");
+}

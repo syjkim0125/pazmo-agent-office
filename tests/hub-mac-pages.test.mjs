@@ -6,7 +6,6 @@ import { HubStore, MAC_CODE_TTL } from "../src/hub/store.ts";
 import { StoryBoard } from "../src/hub/story-store.ts";
 import { startHubServer } from "../src/hub/server.ts";
 import { linkApi } from "../src/hub/link-api.ts";
-import { DEFAULT_OFFICE_REF, DEFAULT_OFFICE_REPO } from "../src/hub/installer.ts";
 import { createRateLimit } from "../src/hub/rate-limit.ts";
 import { FIXTURE_PASSWORD, linkForm, startTestHub } from "./hub-fixture.mjs";
 
@@ -14,7 +13,7 @@ const PUBLIC = "https://pazmo-hub.apps.example.com";
 const HOST = "pazmo-hub.apps.example.com";
 const FORM = { "content-type": "application/x-www-form-urlencoded" };
 const EVIL = "https://evil.example.com";
-const INSTALLER = { officeRepo: DEFAULT_OFFICE_REPO, officeRef: DEFAULT_OFFICE_REF };
+const INSTALLER = { officeCommit: "0123456789abcdef0123456789abcdef01234567" };
 // U40: the header's Mac chip carries a dot (its color class is checked in hub-board-page) before the same words.
 const PILL = (label) => `href="/mac"><span class="dot" aria-hidden="true"></span><span class="long">내 Mac: ${label}</span></a>`;
 

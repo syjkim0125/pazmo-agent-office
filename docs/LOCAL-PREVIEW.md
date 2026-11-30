@@ -130,13 +130,14 @@ security add-trusted-cert -r trustRoot -p ssl -k ~/Library/Keychains/login.keych
 curl -fsSL https://<허브 주소>/install.sh | sh
 ```
 
-설치기는 단계마다 이름을 보이고, 이미 된 것은 건너뛴다. 멈출 때 나오는 말은 이렇다. Apple Silicon Mac이 아니면 그 사실만 말하고 멈춘다(단계 이름도 다시 실행할 명령도 없다). Homebrew가 없으면 Homebrew 설치 명령과 다시 실행할 명령을 보이고 멈춘다(단계 이름은 없다). 그 밖의 단계(프로그램 설치, Claude Code 설치, Office 받기와 준비, Claude 로그인, 내 Mac 연결)에서 멈추면 그 단계 이름과 다시 실행할 같은 명령이 나온다. 하는 일은 이 순서다.
+설치기는 단계마다 이름을 보이고, 이미 된 것은 건너뛴다. 멈출 때 나오는 말은 이렇다. Apple Silicon Mac이 아니면 그 사실만 말하고 멈춘다(단계 이름도 다시 실행할 명령도 없다). 허브가 Office 버전(커밋)을 알리지 않으면 그 사실을 말하고 멈춘다. Homebrew가 없으면 Homebrew 설치 명령과 다시 실행할 명령을 보이고 멈춘다(단계 이름은 없다). 그 밖의 단계에서 멈추면 그 단계 이름과 다시 실행할 같은 명령이 나온다. Office와 claude·git·gh는 Mac이 아니라 Office 전용 VM의 Office 컨테이너 안에서 돈다([Story](stories/office-in-container.md)). 하는 일은 이 순서다.
 
 1. Apple Silicon Mac인지, Homebrew가 있는지 본다. Rosetta로 연 터미널도 Apple Silicon Mac이면 받는다(Homebrew는 `arch -arm64`로 부른다). Intel Mac은 거절한다.
-2. `node@24`, `git`, `gh`, `colima`, `docker` 중 없는 것을 `brew install`로 설치하고, `claude`가 없으면 Claude Code를 설치한다.
-3. Office를 `~/.pazmo/office`에 받고(이미 있으면 새 버전으로) 의존성을 설치한다.
-4. Claude 로그인이 없으면 로그인한다. GitHub에는 여기서 로그인하지 않는다. 5번의 `mac connect`가 담당 레포가 있는 Git 호스트마다(회사 GitHub Enterprise 포함) gh 로그인을 확인하고, 없으면 그 호스트로 로그인을 띄운다. 그래서 레포가 회사 GitHub에만 있는 사람은 github.com 로그인을 보지 않는다.
-5. `mac connect --hub <허브 주소>`를 실행한다.
+2. **필요한 프로그램 설치**: `colima`와 `docker` 중 없는 것만 `brew install`로 설치한다. node·git·gh·Claude Code는 Mac에 깔지 않는다.
+3. **Office 준비**: Office 전용 Colima 프로필 `pazmo-office`를 켜고(호스트 폴더 공유 없음), 이 Mac의 시스템 키체인(`/Library/Keychains/System.keychain`)에 있는 인증서를 회사 인증서로 읽어 VM의 docker(`/etc/docker/certs.d/<registry>/ca.crt`)와 Office 데이터 볼륨에 넘긴다(없으면 지운다). 허브가 알린 커밋의 이미지(`ghcr.io/syjkim0125/pazmo-office:<커밋>`)가 VM에 없으면 받고, 그 이미지가 그 커밋으로 만든 것인지 라벨로 확인한다. 그 이미지로 Office 컨테이너 `pazmo-office`를 켠다(데이터 볼륨 `pazmo-office-data`를 `/home/node`에, VM의 docker 소켓을 `/run/docker.sock`에). 같은 이미지로 이미 켜져 있으면 그대로 두고, 다른 버전이 켜져 있으면 일하는 중이 아닐 때만 바꾼다. docker는 Mac의 `~/.docker` 대신 `~/.pazmo/docker` 설정을 쓴다.
+4. **Claude 로그인**: 컨테이너 안에서 한다. 토큰이 있으면 가장 작은 모델로 짧게 한 번 물어 확인하고, 없거나 만료·해지됐으면 `claude setup-token`을 띄운다. 터미널에 나온 주소를 브라우저에서 열어 승인하고, 브라우저에 나온 코드를 붙여넣는다. 토큰은 화면에 나오지 않고 데이터 볼륨(`~/.pazmo-office/claude-oauth-token`, 600)에만 남는다.
+5. **GitHub 로그인**: 허브에 등록된 레포의 Git 호스트마다 컨테이너 안의 gh로 로그인한다(브라우저 코드, https). 이미 로그인돼 있으면 건너뛴다. 허브에 레포가 아직 없으면 이 단계는 이름만 보이고 넘어간다.
+6. **내 Mac 연결**: 컨테이너 안에서 `mac connect --hub <허브 주소> --name <이 Mac의 이름>`을 실행한다.
 
 **허용 화면에서 확인할 것**
 
@@ -150,7 +151,7 @@ curl -fsSL https://<허브 주소>/install.sh | sh
 
 **연결 뒤**
 
-`mac connect`는 세 단계를 보이고 끝난다: 허브와 짝짓기, 담당 repo 맞추기, 로그인할 때 Office 자동 실행 등록. Office가 켜지기를 기다리지 않는다. 처음 켜기는 VM과 이미지를 준비하느라 몇 분 걸리므로, 몇 분 뒤 허브의 **내 Mac**에서 상태를 본다. 같은 명령을 다시 실행해도 된다. 허브가 이 Mac의 연결을 해제했다고 답할 때만 다시 짝짓고, 그 밖에는 담당 repo와 자동 실행만 다시 맞춘다. 허브에 닿지 않으면 아무것도 바꾸지 않고 다시 할 명령을 말한다.
+`mac connect`는 세 단계를 보이고 끝난다: 허브와 짝짓기, 담당 repo 맞추기, 그리고 Office 컨테이너가 팀 Office를 켜 둔다는 안내(컨테이너에는 브라우저가 없어 허용 주소는 직접 연다). Office가 켜지기를 기다리지 않는다. 몇 분 뒤 허브의 **내 Mac**에서 상태를 본다. 같은 명령을 다시 실행해도 된다. 허브가 이 Mac의 연결을 해제했다고 답할 때만 다시 짝짓고, 그 밖에는 담당 repo와 자동 실행만 다시 맞춘다. 허브에 닿지 않으면 아무것도 바꾸지 않고 다시 할 명령을 말한다.
 
 **한 사람에 Mac 하나**
 
@@ -222,7 +223,7 @@ pazmo-office mac restart       # 팀 Office를 멈추고 up --team으로 다시 
 
 **허브 운영자**
 
-- 설치기는 OpenShift 모드의 허브만 준다. 설치기가 받는 Office 저장소와 브랜치는 허브 컨테이너의 환경 변수 `PAZMO_OFFICE_REPO`(기본: 이 Office의 공개 저장소, `https://…` 주소)와 `PAZMO_OFFICE_REF`(기본 `main`, 브랜치나 태그 이름)다. 형식이 틀리면 허브가 시작할 때 멈춘다(`hub --public-url`로 직접 띄운 허브는 기본값만 쓴다). 지금의 OpenShift Template(`deploy/openshift/pazmo-hub.json`)에는 이 두 값의 매개변수가 없다. 바꾸려면 Deployment의 환경 변수에 직접 더한다.
+- 설치기는 OpenShift 모드의 허브만 준다. 설치기가 받는 Office 이미지는 허브가 돌리는 커밋의 것이다: `npm run hub:bundle`이 묶음의 `version.json`에 적은 커밋(묶은 파일이 커밋과 다르면 없음), 또는 허브 컨테이너의 환경 변수 `PAZMO_OFFICE_COMMIT`(40자 커밋, 형식이 틀리면 허브가 시작할 때 멈춘다). 둘 다 없으면(체크아웃에서 직접 띄운 허브) 설치기는 Office를 설치하지 않고 멈춘다. 예전의 `PAZMO_OFFICE_REPO`·`PAZMO_OFFICE_REF`는 쓰지 않는다. 설치기에는 허브에 등록된 레포의 Git 호스트 이름(GitHub 로그인용)이 들어가고, 설치기는 로그인 없이 받을 수 있다.
 - 기기 코드를 받는 `POST /api/mac/start`는 로그인 없이 부를 수 있어서, 클라이언트마다 10분에 10번으로 제한한다. 클라이언트는 OpenShift 라우터가 덧붙인 `x-forwarded-for`의 **마지막** 값으로 구분한다. 라우터 앞에 회사 로드밸런서가 더 있으면 모두가 같은 값으로 보여 팀 전체가 10분에 10번을 나눠 쓴다. 배포 전에 확인한다.
 - 개발·시험용으로 LAN(자체 인증서) 허브에 `mac connect --hub`를 직접 부르는 방법은 [검증 기록](verification/2026-11-04-mac-connect.md)의 "실제 확인 계획"에 있다(아직 해 보지 않았다). 자체 CA는 `NODE_EXTRA_CA_CERTS`(절대 경로)로 주고, 이 값은 자동 실행과 팀 Office, 스스로 다시 켜기의 환경에도 넘어간다. 팀원이 쓰는 흐름이 아니다.
 

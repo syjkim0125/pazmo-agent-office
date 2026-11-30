@@ -7,14 +7,13 @@ import { StoryBoard } from "../src/hub/story-store.ts";
 import { PlanBoard } from "../src/hub/plan-store.ts";
 import { startHubServer } from "../src/hub/server.ts";
 import { linkApi } from "../src/hub/link-api.ts";
-import { DEFAULT_OFFICE_REF, DEFAULT_OFFICE_REPO } from "../src/hub/installer.ts";
 import { setupRows, runnerReason } from "../src/hub/setup.ts";
 import { FIXTURE_PASSWORD, linkForm, startTestHub } from "./hub-fixture.mjs";
 
 // hub-setup-first: a member who has not passed the setup check sees only /mac and their sign-ins (E1–E12).
 const PUBLIC = "https://pazmo-hub.apps.example.com";
 const HOST = "pazmo-hub.apps.example.com";
-const INSTALLER = { officeRepo: DEFAULT_OFFICE_REPO, officeRef: DEFAULT_OFFICE_REF };
+const INSTALLER = { officeCommit: "0123456789abcdef0123456789abcdef01234567" };
 const GATE_LINE = "설치가 확인되면 허브를 쓸 수 있습니다.";
 const UUID = "00000000-0000-4000-8000-000000000000";
 

@@ -1,48 +1,54 @@
 import { fail } from "../cli/project.ts";
+import { OFFICE_IMAGE_REPOSITORY } from "../team/office-image.ts";
 
-/** The public Office the installer clones when the operator names no other. */
-export const DEFAULT_OFFICE_REPO = "https://github.com/syjkim0125/pazmo-agent-office.git";
-export const DEFAULT_OFFICE_REF = "main";
-
-export type InstallerConfig = { officeRepo: string; officeRef: string };
+/** What a hub's install line installs: the Office image of the commit this hub runs (null: it names none). */
+export type InstallerConfig = { officeCommit: string | null };
 
 // Every value below goes into the script inside single quotes, so each must be unable to hold a quote, a space,
 // a backslash or any shell syntax. These patterns are the only gate; nothing else in the hub vets them.
-const REPO = /^https:\/\/[A-Za-z0-9.-]+(\/[A-Za-z0-9._-]+)+$/;
-const REF = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/;
 // The hub's own origin: https, a plain host name, at most a port. (parsePublicUrl alone lets a quote through a host.)
 const HUB = /^https:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?$/;
-
-/** Checks the Office repository and ref the installer will fetch; no value means the default. */
-export function installerConfig(o: { officeRepo?: string; officeRef?: string }): InstallerConfig {
-  const officeRepo = o.officeRepo ?? DEFAULT_OFFICE_REPO;
-  const officeRef = o.officeRef ?? DEFAULT_OFFICE_REF;
-  if (!REPO.test(officeRepo) || officeRepo.includes(".."))
-    fail("ARGUMENT", "The Office repository must be an https URL such as https://github.com/<owner>/<repo>.git (PAZMO_OFFICE_REPO).");
-  if (!REF.test(officeRef) || officeRef.includes(".."))
-    fail("ARGUMENT", "The Office ref must be a branch or tag name of letters, digits and . _ / - (at most 100, no ..) (PAZMO_OFFICE_REF).");
-  return { officeRepo, officeRef };
-}
+const COMMIT = /^[0-9a-f]{40}$/;
+/** A Git host as gh takes it; the hub keeps its repos' remotes as `<host>/<path>` in lower case. */
+const GIT_HOST = /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/;
 
 // POSIX sh. A person runs it as `curl -fsSL '<hub>/install.sh' | sh`, so the script is the shell's standard input:
 // everything is one function called on the last line (a download that stops early defines nothing runnable), and every
-// command that could read input gets /dev/null or the terminal instead of the script. It never asks for administrator rights.
+// command that could read input gets /dev/null, a file or the terminal instead of the script. It never asks for
+// administrator rights.
+//
+// docs/stories/office-in-container.md (E1, T4): the Mac gets Colima and docker only. Office, claude, git and gh run in
+// the Office image on the Office's own Colima VM, with everything of the member's in one data volume (D5).
 const SCRIPT = `#!/bin/sh
-# Installs the Pazmo Office on an Apple Silicon Mac and connects it to the team hub.
+# Installs the Pazmo team Office on an Apple Silicon Mac and connects it to the team hub.
 #   curl -fsSL '@HUB@/install.sh' | sh
 # It needs no administrator rights. Everything is inside main, which is called on the last line.
 set -eu
 
 main() {
   HUB='@HUB@'
-  REPO='@REPO@'
-  REF='@REF@'
+  # The Office image of the commit this hub runs (empty: the hub names none), and the Git hosts of the hub's repos.
+  COMMIT='@COMMIT@'
+  IMAGE='@IMAGE@'
+  GIT_HOSTS='@HOSTS@'
   RERUN="curl -fsSL '$HUB/install.sh' | sh"
-  OFFICE="$HOME/.pazmo/office"
   BREW="\${PAZMO_BREW_PREFIX:-/opt/homebrew}"
+  # The Office's own VM, container and data volume. Its docker reads a configuration of its own, never ~/.docker (E8).
+  PROFILE=pazmo-office
+  CONTAINER=pazmo-office
+  VOLUME=pazmo-office-data
+  COLIMA_HOME="$HOME/.colima"
+  DOCKER_CONFIG="$HOME/.pazmo/docker"
+  export COLIMA_HOME DOCKER_CONFIG
+  unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+  SOCKET="unix://$COLIMA_HOME/$PROFILE/docker.sock"
+  CA="$HOME/.pazmo/company-ca.pem"
   # Dialogs read the terminal, because standard input is this script. With no terminal they read nothing.
   TTY=/dev/tty
   (exec </dev/tty) 2>/dev/null || TTY=/dev/null
+  # A dialog in the container gets a terminal only when there is one to give.
+  TERMINAL=-i
+  if [ "$TTY" = /dev/tty ]; then TERMINAL=-it; fi
 
   # One named step. When it fails, say which step and how to start over, and stop.
   run_step() {
@@ -57,9 +63,91 @@ main() {
     fi
   }
 
+  # The Office VM's docker.
+  office_docker() {
+    "$BREW/bin/docker" --host "$SOCKET" "$@"
+  }
+
+  # A command in the Office VM, from / (the VM has no folder of this Mac to start in).
+  in_vm() {
+    (cd / && "$BREW/bin/colima" ssh --profile "$PROFILE" -- "$@")
+  }
+
   # Chained with && on purpose: inside run_step the shell ignores set -e.
-  install_office() {
-    cd "$OFFICE" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+  start_vm() {
+    "$BREW/bin/colima" start "$PROFILE" --vm-type vz --cpu 2 --memory 4 --disk 20 --mount none --activate=false \\
+      --ssh-config=false --ssh-agent=false --port-forwarder none </dev/null
+  }
+
+  # The company certificates an administrator or MDM put in this Mac's System keychain (D1), read again on every run.
+  # None is no error: a network that inspects no TLS needs none.
+  read_company_ca() {
+    mkdir -p "$HOME/.pazmo" && {
+      security find-certificate -a -p /Library/Keychains/System.keychain >"$CA" 2>/dev/null </dev/null || : >"$CA"
+    }
+  }
+
+  # The VM's docker trusts them when it pulls the Office image and the sandbox image (D1); none removes them.
+  vm_ca() {
+    in_vm sudo sh -c 'set -e; t=$(mktemp); cat >"$t"; for r in ghcr.io docker.io registry-1.docker.io; do d=/etc/docker/certs.d/$r; if [ -s "$t" ]; then mkdir -p "$d"; install -m 0644 "$t" "$d/ca.crt"; else rm -f "$d/ca.crt"; fi; done; rm -f "$t"' <"$CA"
+  }
+
+  # The image of the hub's commit, pulled when the VM does not have it. Its tag is never replaced (D4) and the image
+  # names the commit it was built from (D3): an image under that tag that names another is refused.
+  get_image() {
+    if ! office_docker image inspect "$IMAGE" >/dev/null 2>&1 </dev/null; then
+      office_docker pull "$IMAGE" </dev/null || return 1
+    fi
+    BUILT="$(office_docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE" </dev/null)" || return 1
+    if [ "$BUILT" != "$COMMIT" ]; then
+      echo "Office 이미지가 허브의 Office 버전(\${COMMIT})으로 만든 이미지가 아닙니다." >&2
+      return 1
+    fi
+  }
+
+  # The certificates also go into the Office's data, for claude, git and gh in the container (D1, D5).
+  office_data_ca() {
+    office_docker volume create "$VOLUME" >/dev/null </dev/null &&
+      office_docker run --rm -i -v "$VOLUME:/home/node" "$IMAGE" pazmo-office container ca <"$CA"
+  }
+
+  # The Office container on this image: kept when it already runs it. Another version is replaced, but never under a
+  # Task (stop --team refuses while one runs).
+  office_on() {
+    NOW="$(office_docker container inspect --format '{{.Config.Image}} {{.State.Running}}' "$CONTAINER" 2>/dev/null </dev/null || true)"
+    case "$NOW" in
+      "$IMAGE true")
+        echo "Office가 이 버전으로 이미 켜져 있습니다."
+        return 0 ;;
+      *" true")
+        if ! office_docker exec "$CONTAINER" pazmo-office stop --team >/dev/null </dev/null; then
+          echo "Office가 일하는 중이라 새 버전으로 바꾸지 않았습니다. 일이 끝난 뒤 설치 명령을 다시 실행하세요." >&2
+          return 1
+        fi
+        office_docker stop "$CONTAINER" >/dev/null </dev/null && office_docker rm "$CONTAINER" >/dev/null </dev/null || return 1 ;;
+      ?*)
+        office_docker rm "$CONTAINER" >/dev/null </dev/null || return 1 ;;
+    esac
+    # The VM's docker socket for the sandbox of each Task, with its group so the container's user can use it.
+    GID="$(in_vm stat -c %g /var/run/docker.sock </dev/null)" || return 1
+    case "$GID" in
+      "" | *[!0-9]*)
+        echo "Office VM의 docker 소켓을 확인하지 못했습니다." >&2
+        return 1 ;;
+    esac
+    office_docker run -d --name "$CONTAINER" --init --stop-timeout 30 --log-opt max-size=10m --log-opt max-file=3 \\
+      -v "$VOLUME:/home/node" -v /var/run/docker.sock:/run/docker.sock --group-add "$GID" "$IMAGE" >/dev/null </dev/null
+  }
+
+  prepare_office() {
+    start_vm && read_company_ca && vm_ca && get_image && office_data_ca && office_on
+  }
+
+  # gh in the container, logged in to each Git host of the hub's repos (H2). gh keeps its token in the data volume.
+  github_login() {
+    for H in $GIT_HOSTS; do
+      office_docker exec $TERMINAL "$CONTAINER" pazmo-office container gh-login --host "$H" <"$TTY" || return 1
+    done
   }
 
   echo "Pazmo Office를 설치하고 이 Mac을 팀 허브에 연결합니다. 몇 분 걸릴 수 있습니다."
@@ -78,6 +166,11 @@ main() {
     exit 1
   fi
 
+  if [ -z "$IMAGE" ]; then
+    echo "이 허브는 Office 버전을 알리지 않아 Office를 설치할 수 없습니다. 허브 관리자에게 알리세요." >&2
+    exit 1
+  fi
+
   if [ ! -x "$BREW/bin/brew" ]; then
     echo "Homebrew가 아직 없습니다. 아래 명령을 터미널에 붙여넣어 Homebrew를 먼저 설치하세요." >&2
     # Under Rosetta the plain installer would put Intel Homebrew in /usr/local, and the next run would still find none here.
@@ -91,11 +184,14 @@ main() {
     exit 1
   fi
 
-  PATH="$BREW/opt/node@24/bin:$BREW/bin:$PATH"
+  # colima finds lima's limactl and docker here.
+  PATH="$BREW/bin:$PATH"
   export PATH
+  mkdir -p "$DOCKER_CONFIG"
 
+  # Colima and docker only: node, git, gh and Claude Code are the image's (E1, E8).
   MISSING=""
-  for f in node@24 git gh colima docker; do
+  for f in colima docker; do
     if ! $NATIVE "$BREW/bin/brew" list --versions "$f" >/dev/null 2>&1 </dev/null; then
       MISSING="$MISSING $f"
     fi
@@ -106,35 +202,40 @@ main() {
     echo "필요한 프로그램이 이미 설치되어 있습니다."
   fi
 
-  if ! command -v claude >/dev/null 2>&1; then
-    run_step "Claude Code 설치" $NATIVE "$BREW/bin/brew" install --cask claude-code </dev/null
-  fi
+  run_step "Office 준비" prepare_office
 
-  # An existing Office fetches the served repository by URL, not its stored origin, so a moved PAZMO_OFFICE_REPO reaches it.
-  if [ -e "$OFFICE/.git" ]; then
-    run_step "Office 새 버전 받기" env GIT_TERMINAL_PROMPT=0 git -C "$OFFICE" fetch --depth 1 "$REPO" "$REF" </dev/null
-    run_step "Office 새 버전 받기" git -C "$OFFICE" checkout --detach FETCH_HEAD </dev/null
+  # The member's own claude token, made in the container through the browser and kept only in the data volume (H1).
+  run_step "Claude 로그인" office_docker exec $TERMINAL "$CONTAINER" pazmo-office container claude-login <"$TTY"
+
+  if [ -n "$GIT_HOSTS" ]; then
+    run_step "GitHub 로그인" github_login
   else
-    run_step "Office 내려받기" env GIT_TERMINAL_PROMPT=0 git clone --depth 1 --branch "$REF" "$REPO" "$OFFICE" </dev/null
-  fi
-  run_step "Office 준비" install_office </dev/null
-
-  # No GitHub login here: mac connect asks gh for the host of each repo the person owns (a company GitHub Enterprise
-  # included) and logs in there, so a person whose repos live on a company host is never sent to github.com.
-  if ! claude auth status 2>/dev/null </dev/null | grep -Eq '"loggedIn"[[:space:]]*:[[:space:]]*true'; then
-    run_step "Claude 로그인" claude auth login <"$TTY"
+    echo "==> GitHub 로그인"
+    echo "허브에 등록된 레포가 아직 없어 GitHub 로그인은 담당 레포를 받을 때 합니다."
   fi
 
-  run_step "내 Mac 연결" "$BREW/opt/node@24/bin/node" "$OFFICE/bin/pazmo-office.mjs" mac connect --hub "$HUB" <"$TTY"
+  # The container's own host name is no name for this Mac: the Hub shows the Mac's, as before.
+  MAC_NAME="$(hostname 2>/dev/null </dev/null || true)"
+  MAC_NAME="\${MAC_NAME%.local}"
+  run_step "내 Mac 연결" office_docker exec $TERMINAL "$CONTAINER" pazmo-office mac connect --hub "$HUB" --name "\${MAC_NAME:-Mac}" <"$TTY"
 }
 
 main "$@"
 `;
 
-/** The installer for one hub. Its three values are checked again here, so the script never carries an unvetted one. */
-export function installScript(o: { hub: string; officeRepo: string; officeRef: string }): string {
-  const { officeRepo, officeRef } = installerConfig(o);
+/**
+ * The installer for one hub. Its values are checked again here, so the script never carries an unvetted one: the
+ * hub's origin, the Office commit it runs (none: the script says so and installs nothing) and the Git hosts of its
+ * repos (one that gh could not take is left out).
+ */
+export function installScript(o: { hub: string; officeCommit: string | null; gitHosts?: readonly string[] }): string {
   if (!HUB.test(o.hub)) fail("ARGUMENT", "The hub origin cannot go into the installer: it must be https://<host>[:<port>] with letters, digits, . and - only.");
+  const commit = o.officeCommit !== null && COMMIT.test(o.officeCommit) ? o.officeCommit : "";
+  const image = commit ? `${OFFICE_IMAGE_REPOSITORY}:${commit}` : "";
+  const hosts = [...new Set((o.gitHosts ?? []).filter((h) => GIT_HOST.test(h)))].sort().join(" ");
   // Function replacers: a value is never read as a replacement pattern.
-  return SCRIPT.replaceAll("@HUB@", () => o.hub).replaceAll("@REPO@", () => officeRepo).replaceAll("@REF@", () => officeRef);
+  return SCRIPT.replaceAll("@HUB@", () => o.hub)
+    .replaceAll("@COMMIT@", () => commit)
+    .replaceAll("@IMAGE@", () => image)
+    .replaceAll("@HOSTS@", () => hosts);
 }

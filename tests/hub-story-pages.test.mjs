@@ -8,7 +8,6 @@ import { StoryBoard } from "../src/hub/story-store.ts";
 import { HELD_AFTER_MS } from "../src/hub/story-protocol.ts";
 import { startHubServer } from "../src/hub/server.ts";
 import { linkApi } from "../src/hub/link-api.ts";
-import { DEFAULT_OFFICE_REF, DEFAULT_OFFICE_REPO } from "../src/hub/installer.ts";
 import { inTime, plainFailure, storyStateLabel, taskStateLabel, waitText } from "../src/hub/story-pages.ts";
 import { startTestHub } from "./hub-fixture.mjs";
 /** U49: a page with its one-sentence-per-line marks taken off, for tests that compare words (the U49 tests pin the marks). */
@@ -79,7 +78,7 @@ async function proxied(t, { withBoard = true, installer = false } = {}) {
       store,
       ...(withBoard ? { board } : {}),
       listen: { kind: "proxy", publicUrl: PUBLIC, host: "127.0.0.1", port: 0 },
-      ...(installer ? { installer: { officeRepo: DEFAULT_OFFICE_REPO, officeRef: DEFAULT_OFFICE_REF } } : {}),
+      ...(installer ? { installer: { officeCommit: "0123456789abcdef0123456789abcdef01234567" } } : {}),
     },
     linkApi(store, board),
   );
