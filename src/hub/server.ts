@@ -433,7 +433,7 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
         return html(res, 200, page.members(me, s.csrf, c.store.members(), chrome(), c.store.repos(me.id).map((r) => ({ id: r.id, name: r.name }))));
       if (path === "/mac") {
         // The setup check is shown only where it gates: a hub that can install a Mac in one line.
-        const setup = install === null ? null : c.store.setupCheck(me.id);
+        const setup = install === null ? null : c.store.setupCheck(me.id, install);
         return html(res, 200, page.mac(me, s.csrf, { macs: c.store.macs(me.id), install, approved: url.searchParams.get("approved") === "1", setup }, live()));
       }
       if (path === "/mac/approve") {

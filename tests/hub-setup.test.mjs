@@ -8,7 +8,7 @@ import { PlanBoard } from "../src/hub/plan-store.ts";
 import { startHubServer } from "../src/hub/server.ts";
 import { linkApi } from "../src/hub/link-api.ts";
 import { DEFAULT_OFFICE_REF, DEFAULT_OFFICE_REPO } from "../src/hub/installer.ts";
-import { setupRows, runnerReason, PLUGIN_REVIEW_COMMAND } from "../src/hub/setup.ts";
+import { setupRows, runnerReason } from "../src/hub/setup.ts";
 import { FIXTURE_PASSWORD, linkForm, startTestHub } from "./hub-fixture.mjs";
 
 // hub-setup-first: a member who has not passed the setup check sees only /mac and their sign-ins (E1–E12).
@@ -248,26 +248,39 @@ test("E11: an invite refuses a repo that is not registered, and skips a chosen r
   assert.deepEqual(h.store.repos(b.id).filter((r) => r.isOwner).map((r) => r.name), ["app-be"]);
 });
 
-test("E4/E7: a Mac whose runners or company plugins are not ready shows why on 실행기 준비됨 and stays held; once ready it passes", async (t) => {
+test("E4/E7: a Mac whose runners are not ready shows why on 실행기 준비됨 and the install line that fixes it, and stays held; once ready it passes", async (t) => {
   const h = await hubWithInstaller(t);
   const b = await h.enter(h.store.createInvite(h.admin.member, "B", "b@example.com"));
   const mac = h.pair(b.member);
+  const install = `curl -fsSL ${PUBLIC}/install.sh | sh`;
   const runners = async () => row((await h.get("/mac", b)).text, "실행기 준비됨");
-  h.store.macHeartbeat(mac.auth, "limited", "claude: not_ready");
-  assert.deepEqual(await runners(), { tone: "need", state: "아직", text: "아직: claude 로그인이 필요합니다. Mac 터미널에서 claude를 실행해 설치와 로그인을 확인하세요." });
+  const again = "Mac 터미널에서 아래 설치 명령을 다시 실행하세요.";
+  // office-in-container E5: what the team Office in its image says, each with the install line under it.
+  for (const [detail, why] of [
+    ["claude: login", "claude 토큰이 없거나 만료됐습니다."],
+    ["claude: ca", "회사 인증서가 없어 Claude에 연결하지 못합니다."],
+    ["claude: image", "Office 이미지가 없습니다."],
+    ["claude: not_ready", "claude 실행기가 준비되지 않았습니다."],
+  ]) {
+    h.store.macHeartbeat(mac.auth, "limited", detail);
+    const page = (await h.get("/mac", b)).text;
+    assert.deepEqual(row(page, "실행기 준비됨"), { tone: "need", state: "아직", text: `아직: ${why} ${again}` }, detail);
+    assert.ok(page.includes(`<pre class="mono">${install}</pre>`), `${detail}: the install line is the command`);
+  }
   assert.equal((await h.get("/board", b)).headers.location, "/mac", "E4: the other pages stay closed");
-
-  h.store.macHeartbeat(mac.auth, "limited", "claude: plugin-unlisted example-plugin@example-market");
-  const page = (await h.get("/mac", b)).text;
-  assert.equal(row(page, "실행기 준비됨").text, "아직: 회사 플러그인 example-plugin이 허용되지 않았습니다. Mac 터미널에서 아래 명령으로 허용하세요.");
-  assert.ok(page.includes(`<pre class="mono">${PLUGIN_REVIEW_COMMAND}</pre>`), "the allow command is shown");
-  assert.equal(PLUGIN_REVIEW_COMMAND, "pazmo-office runner plugins --review");
   assert.equal((await h.get("/", b)).status, 303);
 
-  h.store.macHeartbeat(mac.auth, "limited", "claude: plugin-refused example-plugin@example-market");
-  const refused = (await h.get("/mac", b)).text;
-  assert.equal(row(refused, "실행기 준비됨").text, "아직: 회사 플러그인 example-plugin은 허용할 수 없습니다. 조직 관리자에게 문의하세요.");
-  assert.doesNotMatch(refused, /runner plugins --review/, "no command that cannot help");
+  // A company plugin an Office installed the earlier way still reports: the install line moves that Mac (E4).
+  h.store.macHeartbeat(mac.auth, "limited", "claude: plugin-unlisted example-plugin@example-market");
+  const earlier = (await h.get("/mac", b)).text;
+  assert.equal(row(earlier, "실행기 준비됨").text, `아직: 실행기가 준비되지 않았습니다(claude: plugin-unlisted example-plugin@example-market). ${again}`);
+  assert.doesNotMatch(earlier, /runner plugins --review/, "the Mac's plugin review is gone");
+
+  // No command where running it cannot help.
+  h.store.macHeartbeat(mac.auth, "limited", "claude: network");
+  const offline = (await h.get("/mac", b)).text;
+  assert.equal(row(offline, "실행기 준비됨").text, "아직: Claude에 연결하지 못합니다. Mac의 네트워크가 연결되면 통과합니다.");
+  assert.ok(!offline.includes(`<pre class="mono">`), "no command under the row");
 
   h.store.macHeartbeat(mac.auth, "locked", null);
   assert.equal((await runners()).text, "아직: Office가 일을 받지 않는 상태로 켜져 있습니다. Mac 터미널에서 설치 명령을 다시 실행하세요.");
@@ -436,15 +449,24 @@ test("setupRows: each row's state and words, from no Mac to every reason a resti
   assert.deepEqual(texts({ mac: mac("off", null, null), repos: [], starting: false })[1], ["wait", "Office가 꺼져 있습니다. Mac 터미널에서 설치 명령을 다시 실행하세요."]);
   assert.deepEqual(texts({ mac: mac("idle"), repos: [{ name: "a", linked: true }, { name: "b", linked: false }], starting: false })[3], ["wait", "아직 연결되지 않은 레포: b. Office가 레포를 내려받는 중이면 곧 바뀝니다."]);
   assert.deepEqual(texts({ mac: mac("working"), repos: [{ name: "a", linked: true }, { name: "b", linked: true }], starting: false })[3], ["pass", "담당 레포 연결됨(a, b)"]);
-  assert.deepEqual(runnerReason("limited", "claude, codex: not_ready"), { text: "claude, codex 로그인이 필요합니다. Mac 터미널에서 claude를 실행해 설치와 로그인을 확인하세요." });
-  assert.deepEqual(runnerReason("limited", "not_ready"), { text: "claude 로그인이 필요합니다. Mac 터미널에서 claude를 실행해 설치와 로그인을 확인하세요." });
-  assert.deepEqual(runnerReason("limited", "codex: login"), { text: "codex 로그인이 필요합니다. Mac 터미널에서 codex를 실행해 설치와 로그인을 확인하세요." });
-  assert.deepEqual(runnerReason("limited", "claude: limit"), { text: "claude 사용 한도에 걸렸습니다. 한도가 풀리면 통과합니다." });
-  assert.deepEqual(runnerReason("limited", "claude: billing"), { text: "claude 결제나 요금제 확인이 필요합니다." });
-  assert.deepEqual(runnerReason("limited", "something else"), { text: "실행기가 준비되지 않았습니다: something else" });
-  assert.deepEqual(runnerReason("limited", null), { text: "실행기가 준비되지 않았습니다." });
-  assert.deepEqual(runnerReason("limited", "claude: plugin-unlisted solo-plugin"), {
-    text: "회사 플러그인 solo-plugin이 허용되지 않았습니다. Mac 터미널에서 아래 명령으로 허용하세요.",
-    command: PLUGIN_REVIEW_COMMAND,
-  });
+  const line = "curl -fsSL https://hub.example.test/install.sh | sh";
+  const fix = (text) => ({ text: `${text} Mac 터미널에서 아래 설치 명령을 다시 실행하세요.`, command: line });
+  assert.deepEqual(runnerReason("limited", "claude: login", line), fix("claude 토큰이 없거나 만료됐습니다."));
+  assert.deepEqual(runnerReason("limited", "claude: ca", line), fix("회사 인증서가 없어 Claude에 연결하지 못합니다."));
+  assert.deepEqual(runnerReason("limited", "claude: image", line), fix("Office 이미지가 없습니다."));
+  assert.deepEqual(runnerReason("limited", "claude: not_ready", line), fix("claude 실행기가 준비되지 않았습니다."));
+  // What an Office installed the earlier way may say: running the install line again moves that Mac (E4).
+  assert.deepEqual(runnerReason("limited", "claude, codex: not_ready", line), fix("claude, codex 실행기가 준비되지 않았습니다."));
+  assert.deepEqual(runnerReason("limited", "not_ready", line), fix("claude 실행기가 준비되지 않았습니다."));
+  assert.deepEqual(runnerReason("limited", "codex: login", line), fix("codex 로그인이 필요합니다."));
+  assert.deepEqual(runnerReason("limited", "something else", line), fix("실행기가 준비되지 않았습니다(something else)."));
+  assert.deepEqual(runnerReason("limited", null, line), fix("실행기가 준비되지 않았습니다."));
+  // Time or the network fixes these, not the install line.
+  assert.deepEqual(runnerReason("limited", "claude: limit", line), { text: "claude 사용 한도에 걸렸습니다. 한도가 풀리면 통과합니다." });
+  assert.deepEqual(runnerReason("limited", "claude: billing", line), { text: "claude 결제나 요금제 확인이 필요합니다." });
+  assert.deepEqual(runnerReason("limited", "claude: network", line), { text: "Claude에 연결하지 못합니다. Mac의 네트워크가 연결되면 통과합니다." });
+  // Without an install line the row names it without a command.
+  assert.deepEqual(runnerReason("limited", "claude: login"), { text: "claude 토큰이 없거나 만료됐습니다. Mac 터미널에서 설치 명령을 다시 실행하세요." });
+  const rows = setupRows({ mac: mac("limited", "claude: login"), repos: [], starting: false, install: line });
+  assert.deepEqual(rows[2], { key: "runners", label: "실행기 준비됨", state: "wait", text: fix("claude 토큰이 없거나 만료됐습니다.").text, command: line });
 });

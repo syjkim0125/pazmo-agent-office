@@ -1303,8 +1303,9 @@ export class HubStore {
    * The member's setup check (hub-setup-first): the four rows as they stand now, and whether the member may use the hub.
    * A member passes when an admin exempted them, when they passed with the Mac they have now (H2: that Mac going off
    * keeps it; revoking it or pairing a new one does not), or when the rows pass now, which records that Mac (S3a).
+   * `install` is the hub's install line, the command a row that waits on the runners gives to run (E5).
    */
-  setupCheck(memberId: string): SetupView {
+  setupCheck(memberId: string, install: string | null = null): SetupView {
     const m = this.#get<{ setup_exempt: number; setup_mac_id: string | null }>(
       "SELECT setup_exempt,setup_mac_id FROM hub_members WHERE id=? AND revoked_at IS NULL", memberId,
     );
@@ -1320,7 +1321,7 @@ export class HubStore {
       mac?.id ?? null, memberId,
     ).map((r) => ({ name: r.name, linked: r.linked === 1 }));
     const starting = !!mac && mac.lastSeen === null && this.#now() - mac.createdAt <= MAC_OFFLINE_MS;
-    const rows = setupRows({ mac: mac ?? null, repos, starting });
+    const rows = setupRows({ mac: mac ?? null, repos, starting, install });
     const ready = rows.every((r) => r.state === "pass");
     const exempt = m?.setup_exempt === 1;
     let verified = !!m && !!mac && m.setup_mac_id === mac.id;

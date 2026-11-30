@@ -18,6 +18,8 @@ export type SetupFacts = {
   repos: { name: string; linked: boolean }[];
   /** The newest Mac paired within this long and not heard from yet is still starting its Office. */
   starting: boolean;
+  /** The hub's install line: what the 실행기 준비됨 row gives to run when that fixes it. */
+  install?: string | null;
 };
 export type SetupRowState = "pass" | "wait" | "checking";
 export type SetupRow = { key: "mac" | "office" | "runners" | "repos"; label: string; state: SetupRowState; text: string; command?: string };
@@ -33,32 +35,29 @@ export type SetupView = {
   passed: boolean;
 };
 
-/** The command that allows a company plugin on the Mac. */
-export const PLUGIN_REVIEW_COMMAND = "pazmo-office runner plugins --review";
-const RUNNER_DETAIL = /^([a-z0-9_.-]+(?:, [a-z0-9_.-]+)*): (limit|billing|login|not_ready)$/;
-const PLUGIN_DETAIL = /^claude: plugin-(unlisted|refused) (.+)$/;
+/** A limited heartbeat's detail: the runners and why (docs/stories/office-in-container.md D8). The team Office in its
+ * image says `claude: image|login|ca|network|not_ready` (and `limit`, `billing`); an Office installed the earlier way
+ * may still say `codex: …`, `not_ready` or anything else until its Mac runs the install line again (E4). */
+const RUNNER_DETAIL = /^([a-z0-9_.-]+(?:, [a-z0-9_.-]+)*): (limit|billing|login|not_ready|image|ca|network)$/;
 
-/** A plugin source names its marketplace after "@"; the row names the plugin. */
-const pluginName = (source: string) => (source.includes("@") && !source.startsWith("@") ? source.slice(0, source.indexOf("@")) : source);
-
-/** Why a resting Mac's runners are not ready, in the row's words, from its heartbeat detail. */
-export function runnerReason(state: "limited" | "locked", detail: string | null): { text: string; command?: string } {
+/** Why a resting Mac's runners are not ready, in the row's words, from its heartbeat detail; `command` is the install
+ * line wherever running it again fixes that (E5): it gets the Office image again, logs in to Claude again, and hands
+ * the Mac's company certificate to the Office again. */
+export function runnerReason(state: "limited" | "locked", detail: string | null, install?: string | null): { text: string; command?: string } {
   if (state === "locked") return { text: "Office가 일을 받지 않는 상태로 켜져 있습니다. Mac 터미널에서 설치 명령을 다시 실행하세요." };
-  const plugin = detail === null ? null : PLUGIN_DETAIL.exec(detail);
-  if (plugin) {
-    const name = pluginName(plugin[2]);
-    return plugin[1] === "unlisted"
-      ? { text: `회사 플러그인 ${name}이 허용되지 않았습니다. Mac 터미널에서 아래 명령으로 허용하세요.`, command: PLUGIN_REVIEW_COMMAND }
-      : { text: `회사 플러그인 ${name}은 허용할 수 없습니다. 조직 관리자에게 문의하세요.` };
-  }
+  const fix = (text: string) => (install ? { text: `${text} Mac 터미널에서 아래 설치 명령을 다시 실행하세요.`, command: install } : { text: `${text} Mac 터미널에서 설치 명령을 다시 실행하세요.` });
   const hit = detail === null ? null : RUNNER_DETAIL.exec(detail);
   const runners = hit ? hit[1] : detail === "not_ready" ? "claude" : null;
   const kind = hit ? hit[2] : detail === "not_ready" ? "not_ready" : null;
-  if (runners && (kind === "not_ready" || kind === "login"))
-    return { text: `${runners} 로그인이 필요합니다. Mac 터미널에서 ${runners.split(", ")[0]}를 실행해 설치와 로그인을 확인하세요.` };
   if (runners && kind === "limit") return { text: `${runners} 사용 한도에 걸렸습니다. 한도가 풀리면 통과합니다.` };
   if (runners && kind === "billing") return { text: `${runners} 결제나 요금제 확인이 필요합니다.` };
-  return { text: detail ? `실행기가 준비되지 않았습니다: ${detail}` : "실행기가 준비되지 않았습니다." };
+  if (runners && kind === "network") return { text: "Claude에 연결하지 못합니다. Mac의 네트워크가 연결되면 통과합니다." };
+  if (kind === "image") return fix("Office 이미지가 없습니다.");
+  if (kind === "ca") return fix("회사 인증서가 없어 Claude에 연결하지 못합니다.");
+  if (runners === "claude" && kind === "login") return fix("claude 토큰이 없거나 만료됐습니다.");
+  if (runners && kind === "login") return fix(`${runners} 로그인이 필요합니다.`);
+  if (runners && kind === "not_ready") return fix(`${runners} 실행기가 준비되지 않았습니다.`);
+  return fix(detail ? `실행기가 준비되지 않았습니다(${detail}).` : "실행기가 준비되지 않았습니다.");
 }
 
 /** The four rows, each passing only when the one before it does (a later row says what it waits for). */
@@ -83,7 +82,7 @@ export function setupRows(f: SetupFacts): SetupRow[] {
   if (!mac || mac.state === "off") runnersRow = earlier("runners", "실행기 준비됨");
   else if (mac.state === "idle" || mac.state === "working") runnersRow = { key: "runners", label: "실행기 준비됨", state: "pass", text: "실행기 준비됨" };
   else {
-    const why = runnerReason(mac.state, mac.detail);
+    const why = runnerReason(mac.state, mac.detail, f.install);
     runnersRow = { key: "runners", label: "실행기 준비됨", state: "wait", text: why.text, ...(why.command ? { command: why.command } : {}) };
   }
   const names = (list: { name: string }[]) => list.map((r) => r.name).join(", ");

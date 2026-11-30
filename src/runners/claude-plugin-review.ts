@@ -30,6 +30,34 @@ export async function readClaudeInit(
   trapSignals = true,
   abort?: AbortSignal,
 ): Promise<unknown | null> {
+  return readClaudeUntil(binary, home, (event) => (isInit(event) ? event : undefined), {
+    timeoutMs,
+    stopMs,
+    trapSignals,
+    abort,
+    model: "default",
+  });
+}
+
+const isInit = (event: unknown) => {
+  const e = event as { type?: unknown; subtype?: unknown } | null;
+  return e?.type === "system" && e.subtype === "init";
+};
+
+/**
+ * `readClaudeInit`'s claude, read event by event until `pick` gives a value (not undefined), which this returns once
+ * the claude is stopped; null when the claude ends, the time is up or `abort` fires first. `model` is the one the
+ * claude is started with.
+ */
+export async function readClaudeUntil<T>(
+  binary: string,
+  home: string,
+  pick: (event: unknown) => T | undefined,
+  o: { timeoutMs: number; stopMs?: { term: number; kill: number }; trapSignals?: boolean; abort?: AbortSignal; model: string },
+): Promise<T | null> {
+  const { timeoutMs, abort } = o;
+  const stopMs = o.stopMs ?? CLAUDE_STOP_MS;
+  const trapSignals = o.trapSignals ?? true;
   if (abort?.aborted) return null;
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "pazmo-plugin-review-")));
   const mcpConfig = join(dir, "mcp.json");
@@ -37,7 +65,7 @@ export async function readClaudeInit(
     mode: 0o600,
     flag: "wx",
   });
-  const profile = claudeProfile({ home, mcpConfig, model: "default" });
+  const profile = claudeProfile({ home, mcpConfig, model: o.model });
   const child = spawn(binary, profile.args, { cwd: dir, env: profile.env, detached: true, stdio: ["pipe", "pipe", "ignore"] });
   const exited = new Promise<void>((resolve) => {
     child.once("exit", () => resolve());
@@ -74,29 +102,34 @@ export async function readClaudeInit(
   const signals = trapSignals ? (["SIGINT", "SIGTERM", "SIGHUP"] as const) : [];
   for (const s of signals) process.once(s, interrupted);
   try {
-    const event = await new Promise<unknown | null>((resolve) => {
+    const event = await new Promise<T | null>((resolve) => {
       let buffer = "";
       const timer = setTimeout(() => resolve(null), timeoutMs);
       const aborted = () => settle(null);
-      const settle = (value: unknown | null) => {
+      const settle = (value: T | null) => {
         clearTimeout(timer);
         abort?.removeEventListener("abort", aborted);
         resolve(value);
       };
       abort?.addEventListener("abort", aborted, { once: true });
-      exited.then(() => settle(null));
+      // Its last lines may still be on their way when it exits: the read ends once its output has closed too.
+      const closed = new Promise<void>((done) => child.stdout.once("close", () => done()));
+      Promise.all([exited, closed]).then(() => settle(null));
+      child.once("error", () => settle(null));
       child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
         buffer += chunk;
         let i;
         while ((i = buffer.indexOf("\n")) >= 0) {
           const line = buffer.slice(0, i);
           buffer = buffer.slice(i + 1);
+          let parsed: unknown;
           try {
-            const parsed = JSON.parse(line);
-            if (parsed?.type === "system" && parsed.subtype === "init") return settle(parsed);
+            parsed = JSON.parse(line);
           } catch {
-            // Not a JSON line.
+            continue; // Not a JSON line.
           }
+          const value = pick(parsed);
+          if (value !== undefined) return settle(value);
         }
       });
       child.stdin.on("error", () => {});

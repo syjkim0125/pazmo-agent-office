@@ -8,6 +8,9 @@ import { openLeanDb } from "../lean/schema.ts";
 import { printable, readLinkConfig } from "../runtime/hub-link.ts";
 import type { LiveConfig } from "../runtime/live.ts";
 import { keptClaudeBlock, loadRunnerCatalog } from "../runtime/runner-settings.ts";
+import { inOfficeContainer } from "../runtime/container.ts";
+import { createContainerRunnerCheck } from "../runtime/container-runner.ts";
+import type { ContainerRunnerKind } from "../runtime/container-runner.ts";
 import type { RunnerCatalog } from "../runtime/runner-settings.ts";
 import { STORY_CHECKOUT, checkoutStoryBase, prepareStoryMerge, pushDevBranch, revertDevMerge, storyBaseTip } from "./branch.ts";
 import { branchOps, createExecutor, prOps } from "./executor.ts";
@@ -52,6 +55,16 @@ const CHECKOUT_DIR = STORY_CHECKOUT;
 const STORY_DIR = "story";
 /** How long one runner discovery serves every repo engine, as one engine reuses its own. */
 const DISCOVERY_TTL_MS = 5000;
+/** The Office log's words for why its claude cannot run in the image (the Hub's 실행기 준비됨 row says it in Korean). */
+const CONTAINER_RUNNER_NOTES: Record<ContainerRunnerKind, string> = {
+  image: "the Office image this container runs from is no longer on the Office VM; run the install line again",
+  login: "the claude token is missing, expired or revoked; run the install line again to log in to Claude",
+  ca: "claude could not reach its API: no company certificate trusts this network; run the install line again",
+  network: "claude could not reach its API; check the network",
+  limit: "the claude account hit its usage limit",
+  billing: "the claude account needs its billing checked",
+  not_ready: "the image's claude or the Office VM's docker is not ready; run the install line again",
+};
 
 export type TeamStatus = {
   repos: { project: string; remote: string; state: RepoLane["state"]; gh: GhResult | null }[];
@@ -136,6 +149,9 @@ export type TeamConfig = {
   /** The repo check of a connected Mac: what only a full sync can do (registry changes). Default: the `pending` of a
    * links-only `syncMacRepos` (repo links are fixed in place), each of its lines said once while it repeats. */
   macSync?: (file: MacLinkFile, client: Pick<MacClient, "repos" | "link">) => Promise<{ add: string[]; remove: string[] }>;
+  /** In the Office image, what keeps its claude from running Office roles besides the repos' runner check (E5); default
+   * `createContainerRunnerCheck` there and none elsewhere. Tests give their own. */
+  containerRunner?: () => Promise<ContainerRunnerKind | null>;
   /** Restarts this Office apart from it; default `spawnMacRestart(root, host)`. */
   restartSelf?: () => void;
   claimMs?: number;
@@ -347,8 +363,11 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
   /** Whether the first drive after a live start has settled (a locked Office drives nothing). */
   let firstDriven = !live;
 
+  /** Ends a runner check's claude that is still under way when the Office stops. */
+  const checksStop = new AbortController();
   function stopTimers() {
     stopped = true;
+    checksStop.abort();
     for (const timer of timers) clearInterval(timer);
     timers.length = 0;
   }
@@ -518,9 +537,25 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
   let runnersNote: string | null = null;
   /** The runners of the engines that were not ready at the last check, each once: what `limited` names. */
   let runnersWaiting: string[] = [];
-  /** Asks every engine whether its agent's runners pass today's discovery (one discovery serves them all). One
-   * line each time the answer changes, naming the runners that are not ready. */
-  async function checkRunners(): Promise<void> {
+  /** In the Office image, why its claude could not run at the last check (`limited` names it), or null. */
+  let runnersKind: ContainerRunnerKind | null = null;
+  const containerRunner =
+    c.containerRunner ??
+    (live && inOfficeContainer()
+      ? createContainerRunnerCheck({ catalog: () => discovery.load(), now: clock, abort: checksStop.signal })
+      : undefined);
+  /** The runner check under way: a second ask waits for it rather than start its CLIs again. */
+  let checking: Promise<void> | null = null;
+  function checkRunners(): Promise<void> {
+    checking ??= runnersCheck().finally(() => {
+      checking = null;
+    });
+    return checking;
+  }
+  /** Asks every engine whether its agent's runners pass today's discovery (one discovery serves them all), and in the
+   * Office image whether its claude can run (`containerRunner`). One line each time the answer changes, naming the
+   * runners that are not ready, or why its claude cannot run. */
+  async function runnersCheck(): Promise<void> {
     const waiting: string[] = [];
     const names: string[] = [];
     for (const engine of engines) {
@@ -536,12 +571,23 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
       waiting.push(agent ? `${engine.project} (work ${agent.work.runner}, review ${agent.review.runner})` : engine.project);
       for (const runner of agent ? [agent.work.runner, agent.review.runner] : []) if (!names.includes(runner)) names.push(runner);
     }
-    runnersReady = waiting.length === 0;
+    let kind: ContainerRunnerKind | null = null;
+    if (containerRunner)
+      try {
+        kind = await containerRunner();
+      } catch (error) {
+        log(`team: claude in this Office could not be checked (${describe(error)})`);
+        kind = "not_ready";
+      }
+    runnersReady = waiting.length === 0 && kind === null;
     runnersWaiting = names;
+    runnersKind = kind;
     runnersCheckedAt = clock();
     const note = runnersReady
       ? "team: every repo's runners are ready; claiming again"
-      : `team: not claiming: the runners of ${waiting.join(", ")} are not ready; log in to those CLIs on this Mac`;
+      : kind
+        ? `team: not claiming: claude: ${kind}: ${CONTAINER_RUNNER_NOTES[kind]}`
+        : `team: not claiming: the runners of ${waiting.join(", ")} are not ready; log in to those CLIs on this Mac`;
     // The first ready answer says nothing: claiming is what a live Office does.
     if (note !== runnersNote && !(runnersNote === null && runnersReady)) log(note);
     runnersNote = note;
@@ -557,7 +603,7 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
     if (!runnersReady)
       return {
         state: "limited",
-        detail: runnersWaiting.length ? `${runnersWaiting.join(", ")}: not_ready` : "not_ready",
+        detail: runnersKind ? `claude: ${runnersKind}` : runnersWaiting.length ? `${runnersWaiting.join(", ")}: not_ready` : "not_ready",
         until: null,
       };
     if (gate.busy() || planner?.active() || checker?.active() || finisher?.active() || devWork?.active() || (open !== null && open.phase !== "failed"))
@@ -658,10 +704,11 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
   function planCouldFollow(): boolean {
     return planner !== undefined && !watch.holding() && teamStore.openClaim() === null && !gate.busy() && planLanes().length > 0;
   }
-  /** Before a claim tick: the runners are checked only when a claim or plan work could follow, and then at once
-   * while they were last found not ready, else once every `recheckMs` (a discovery starts the codex and claude CLIs). */
+  /** Before a claim tick: the runners are checked only when a claim or plan work could follow (in the Office image,
+   * always: its Mac's 실행기 준비됨 row follows them, E5), and then at once while they were last found not ready, else
+   * once every `recheckMs` (a discovery starts the codex and claude CLIs). */
   async function runnersBeforeTick(): Promise<void> {
-    if (!live || !(claimCouldFollow() || planCouldFollow())) return;
+    if (!live || !(containerRunner || claimCouldFollow() || planCouldFollow())) return;
     if (runnersReady && runnersCheckedAt !== null && clock() - runnersCheckedAt < recheckMs) return;
     await checkRunners();
   }
@@ -732,9 +779,15 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
     timer.unref();
     timers.push(timer);
   }
-  // The start's own runner check, on the start's one discovery; later checks run their own.
-  if (live) await checkRunners();
-  discovery.hold(false);
+  // The start's own runner check, on the start's one discovery; later checks run their own. In the Office image its
+  // claude check (a turn against the API, E5) may outlast the start's time limit: it goes on after the start, nothing
+  // is claimed until it has answered, and this Mac's presence waits for its answer.
+  let firstCheck: Promise<void> | null = null;
+  if (live && containerRunner) firstCheck = checkRunners().finally(() => discovery.hold(false));
+  else {
+    if (live) await checkRunners();
+    discovery.hold(false);
+  }
 
   /** A locked Office leaves a record that may hold a merged PR (verified, merging) for a live start: a heartbeat
    * answered NOT_YOURS would drop it with nothing pending, and the merge would never be reported. A live
@@ -878,9 +931,18 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
   every(recheckMs, "repo check", recheckLanes);
   if (live) every(c.driveMs ?? DRIVE_MS, "drive", () => ex.drive());
   // A connected Mac: its presence at once and every beat (nothing without a Mac link), its repo set every recheck.
-  every(c.beatMs ?? BEAT_MS, "presence", () => watch.beat());
+  let firstChecked = firstCheck === null;
+  every(c.beatMs ?? BEAT_MS, "presence", async () => {
+    if (firstChecked) await watch.beat();
+  });
   every(recheckMs, "mac repo check", () => watch.check());
-  void watch.beat().catch((error) => log(`team: the presence failed (${describe(error)}); trying again next cycle`));
+  void (firstCheck ?? Promise.resolve())
+    .catch((error) => log(`team: the start's runner check failed (${describe(error)}); trying again next cycle`))
+    .then(() => {
+      firstChecked = true;
+      if (!stopped) return watch.beat();
+    })
+    .catch((error) => log(`team: the presence failed (${describe(error)}); trying again next cycle`));
 
   return {
     status() {

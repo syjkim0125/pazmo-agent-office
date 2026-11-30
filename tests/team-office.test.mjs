@@ -1362,6 +1362,96 @@ test("office-in-container: a live Office whose claude roles are ready claims at 
   assert.equal(f.logs.some((line) => /plugin/.test(line)), false, f.logs.join("\n"));
 });
 
+test("office-in-container E5: in the image, a claude that cannot run holds every claim, goes to the Hub as `claude: <kind>`, is said once in the log, and is checked each claim tick until it can", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const f = fixture(t);
+  f.link(await f.repo("alpha"), "a").claimReply = claimed("t1");
+  const mac = fakeMac();
+  let kind = "login";
+  await f.open(f.live({ ...mac.config, runnerCatalog: async () => claudeOnlyCatalog(), containerRunner: async () => kind, driveMs: 1e9 }));
+  await flush();
+  assert.deepEqual(mac.beats, [["limited", "claude: login"]]);
+  for (let i = 0; i < 2; i++) {
+    t.mock.timers.tick(30000);
+    await flush();
+  }
+  assert.equal(claims(f), 0, "nothing is claimed");
+  assert.deepEqual(mac.beats.at(-1), ["limited", "claude: login"]);
+  const said = f.logs.filter((line) => line.includes("not claiming"));
+  assert.deepEqual(said, ["team: not claiming: claude: login: the claude token is missing, expired or revoked; run the install line again to log in to Claude"]);
+  kind = "ca";
+  t.mock.timers.tick(30000);
+  await flush();
+  t.mock.timers.tick(30000);
+  await flush();
+  assert.deepEqual(mac.beats.at(-1), ["limited", "claude: ca"]);
+  assert.equal(claims(f), 0);
+  // Fixed: the next claim tick finds it ready and claims.
+  kind = null;
+  t.mock.timers.tick(30000);
+  await flush();
+  assert.equal(claims(f), 1);
+  assert.ok(f.logs.includes("team: every repo's runners are ready; claiming again"), f.logs.join("\n"));
+
+  // A check that fails is taken as not ready.
+  const broken = fixture(t);
+  broken.link(await broken.repo("alpha"), "a");
+  const brokenMac = fakeMac();
+  await broken.open(broken.live({ ...brokenMac.config, runnerCatalog: async () => claudeOnlyCatalog(), containerRunner: async () => { throw new Error("docker went away"); }, driveMs: 1e9 }));
+  await flush();
+  assert.deepEqual(brokenMac.beats, [["limited", "claude: not_ready"]]);
+  assert.ok(broken.logs.some((line) => line.includes("docker went away")), broken.logs.join("\n"));
+});
+
+test("office-in-container E5: the start does not wait for the image's claude check (it may outlast the start's limit); nothing is claimed and no presence goes out until it answers, and a check under way is not started twice", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const f = fixture(t);
+  f.link(await f.repo("alpha"), "a").claimReply = claimed("t1");
+  const mac = fakeMac();
+  let release;
+  let checks = 0;
+  const answer = new Promise((resolve) => (release = resolve));
+  const office = await f.open(
+    f.live({ ...mac.config, runnerCatalog: async () => claudeOnlyCatalog(), containerRunner: () => (checks++, answer), driveMs: 1e9 }),
+  );
+  assert.equal(office.status().execution, "live", "the start is done");
+  for (let i = 0; i < 2; i++) {
+    t.mock.timers.tick(30000);
+    await flush();
+  }
+  assert.deepEqual(mac.beats, [], "no presence before the answer");
+  assert.equal(claims(f), 0);
+  assert.equal(checks, 1, "the claim ticks waited for the check under way");
+  release(null);
+  await flush();
+  assert.deepEqual(mac.beats, [["idle", null]]);
+  t.mock.timers.tick(30000);
+  await flush();
+  assert.equal(claims(f), 1);
+});
+
+test("office-in-container E5: in the image, the runners are checked each claim tick while they are not ready even when no repo could be claimed (its Mac's row follows them)", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const f = fixture(t);
+  await f.repo("alpha"); // no link: nothing could be claimed
+  const mac = fakeMac();
+  let checks = 0;
+  let kind = "image";
+  await f.open(f.live({ ...mac.config, runnerCatalog: async () => claudeOnlyCatalog(), containerRunner: async () => (checks++, kind), driveMs: 1e9 }));
+  await flush();
+  assert.deepEqual(mac.beats, [["limited", "claude: image"]]);
+  const before = checks;
+  t.mock.timers.tick(30000);
+  await flush();
+  assert.equal(checks, before + 1);
+  kind = null;
+  for (let i = 0; i < 3; i++) {
+    t.mock.timers.tick(30000);
+    await flush();
+  }
+  assert.deepEqual(mac.beats.at(-1), ["idle", null], "the next presence after the check");
+});
+
 test("a live Office whose runners are not ready is not restarted for a changed repo set, until they are; a locked one is", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval"] });
   const f = fixture(t);
