@@ -62,9 +62,11 @@
         "E8",
         "E9"
       ],
-      "status": "todo",
-      "commits": [],
-      "note": null
+      "status": "built",
+      "commits": [
+        "2b4c540"
+      ],
+      "note": "실제 시험 1회: 이미지 안 claude가 볼륨 토큰으로 로그인해 샌드박스로 Office 역할 1턴 완료. 허브 기획 전체는 안 해 봄. mac connect의 컨테이너 실행은 T4. 지운 시험 파일을 가리키는 옛 qa/ 스크립트(installer-org-plugins, plugin-markers)는 최종 리뷰에서 다룸."
     },
     {
       "id": "T3",
