@@ -44,4 +44,4 @@ Script: qa/office-in-container.sh
 - 시험용 팀 계정의 claude 구독 사용량을 보는 화면과 그 로그인(Q16).
 
 ---
-Status: Draft
+Status: Approved
