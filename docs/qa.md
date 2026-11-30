@@ -77,6 +77,11 @@ running ones.
     owner; owners are added with `POST /repos/<repoId>/owners` (field `member`).
   - Plans: ids come from the board page or `POST /projects/<projectId>/plans`. For a redirect check any `/plans/<id>` of
     the copy, or a made-up id, works: the setup check answers before the route is looked up.
+  - Office in a container (office-in-container): the Hub is a router-mode copy started so that a Mac can pair with it,
+    and the version the Hub announces is changed with a test setting. "A Mac without Office" and "a Mac installed the
+    current way" are made in a separate user home and a separate Colima profile, so this Mac's real Office and its
+    login auto-start are never touched. The claude login uses a test team account's token; an expired token is made by
+    revoking a test token. The install and the move on a real teammate Mac are checked by a person at the final review.
 - External services:
   - GitHub test repos `syjkim0125/pazmo-story-test-be` and `syjkim0125/pazmo-story-test-fe` through the person's `gh`
     login. Writing to them (merging into `main`, making or merging into `dev`) needs the person's allowance each time.
