@@ -415,7 +415,9 @@ req admin POST "/members/$Q1MID/password-reset" --data-urlencode csrf="$C"
 RST=$(grep -o '/invite/[A-Za-z0-9_-]\{43\}' "$T/body" | head -1)
 for p in "$INV" "$RST"; do
   req - GET "$p"; not_mac Q20 "GET /invite/<token>"
-  for f in password again label; do seen Q20 "GET ${p:0:16}…" "name=\"$f\""; done
+  for f in password password2 label; do seen Q20 "GET ${p:0:16}…" "name=\"$f\""; done
+  seen Q20 "GET ${p:0:16}… password2 label" "비밀번호 확인"
+  if grep -qF '<label>메일' "$T/body"; then seen Q20 "GET ${p:0:16}… asks the mail" 'name="email"'; else echo "INFO Q20 GET ${p:0:16}…: does not ask the mail"; fi
 done
 echo "SKIP Q20 /account/setup: needs a member of the copy who has a session but no password; no such session can be made from outside the app"
 
