@@ -1,0 +1,77 @@
+# Publishes the team Office image for every commit on main (D2): arm64, ghcr.io/syjkim0125/pazmo-office:<40-hex commit>.
+# A Hub deployed from a main commit names that commit, and Macs pull the image with that tag.
+# A tag, once pushed, is never pushed again, so the digest a Mac checks for a commit never changes.
+name: Office image
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: office-image-${{ github.sha }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/syjkim0125/pazmo-office
+
+jobs:
+  image:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+
+      - name: Log in to ghcr.io
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      - name: Skip a commit already published
+        id: published
+        run: |
+          if out="$(docker buildx imagetools inspect "$IMAGE:$GITHUB_SHA" 2>&1)"; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "$IMAGE:$GITHUB_SHA is already published; it is not replaced." >> "$GITHUB_STEP_SUMMARY"
+          elif printf '%s' "$out" | grep -qiE 'not found|manifest unknown|name unknown'; then
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          else
+            # Any other answer (registry down, no access) must not lead to a second push of the same tag.
+            printf '%s\n' "$out" >&2
+            exit 1
+          fi
+
+      - name: Build
+        if: steps.published.outputs.exists == 'false'
+        run: >-
+          docker buildx build --platform linux/arm64 --load
+          --file deploy/office/Dockerfile
+          --build-arg OFFICE_COMMIT="$GITHUB_SHA"
+          --tag "$IMAGE:$GITHUB_SHA"
+          .
+
+      - name: Check the image
+        if: steps.published.outputs.exists == 'false'
+        run: node scripts/check-office-image.mjs "$IMAGE:$GITHUB_SHA" --commit "$GITHUB_SHA"
+
+      - name: Push
+        if: steps.published.outputs.exists == 'false'
+        run: |
+          docker push "$IMAGE:$GITHUB_SHA"
+          digest="$(docker buildx imagetools inspect "$IMAGE:$GITHUB_SHA" | awk '/^Digest:/ { print $2; exit }')"
+          echo "Published $IMAGE:$GITHUB_SHA ($digest)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Log out
+        if: always()
+        run: docker logout ghcr.io
