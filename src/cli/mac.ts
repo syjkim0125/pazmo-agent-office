@@ -38,7 +38,7 @@ import { LINKED_ELSEWHERE_PROBLEM, reposDir, SYNC_BUSY, syncMacRepos } from "../
 import type { MacRepoResult } from "../team/mac-sync.ts";
 import { macRestartPath } from "../team/mac-watch.ts";
 import { readTeam, teamRunning as registryTeamRunning } from "../team/registry.ts";
-import { inOfficeContainer } from "../runtime/container.ts";
+import { forgetContainerLogins, inOfficeContainer } from "../runtime/container.ts";
 import type { TeamRepo } from "../team/registry.ts";
 
 export const MAC_ACTIONS: readonly string[] = ["connect", "status", "disconnect", "restart"];
@@ -65,6 +65,9 @@ export type MacCliDeps = {
   preflight?: () => Promise<unknown>;
   /** Whether this runs in the Office image; default `inOfficeContainer()`. */
   container?: boolean;
+  /** `mac disconnect` in the Office image: removes the member's claude and GitHub logins from the data volume;
+   * default `forgetContainerLogins()`. */
+  forgetLogins?: () => unknown;
 };
 
 type HubState = "ok" | "revoked" | "unreachable";
@@ -535,8 +538,20 @@ async function macStatus(e: Env, d: MacCliDeps) {
  * Stops the team Office (a running Task refuses it and nothing changes), takes the LaunchAgent down, revokes this
  * Mac on the Hub, and deletes the link files this Mac wrote and mac-link.json. The registry and the clones stay.
  * A Hub that cannot be reached is no reason to keep the Mac connected here: the person revokes it on /mac.
+ *
+ * In the Office image (docs/stories/office-in-container.md, T8) there is no LaunchAgent: the Mac's own
+ * `~/.pazmo/bin/pazmo-office mac disconnect` runs this in a container of its own on the data volume, then removes the
+ * Office container and the Mac's login-time start. Here the member's claude and GitHub logins also leave the volume
+ * (Personal data), connected or not.
  */
 async function disconnect(e: Env, d: MacCliDeps) {
+  const container = d.container ?? inOfficeContainer();
+  const forget = () => {
+    if (!container) return {};
+    (d.forgetLogins ?? (() => forgetContainerLogins()))();
+    e.say("Office 데이터에서 claude와 GitHub 로그인을 지웠습니다");
+    return { loginsRemoved: true as const };
+  };
   let file: MacLinkFile | null = null;
   let unreadable = false;
   try {
@@ -550,6 +565,7 @@ async function disconnect(e: Env, d: MacCliDeps) {
   /** Takes the agent down; when launchd keeps it (a bootout it did not take), says so with what to do, and returns
    * that line: until logout the job would run `up --team` every half hour. */
   const dropAgent = async (): Promise<string | null> => {
+    if (container) return null;
     if ((await removeLaunchAgent({ home: e.home, uid: e.uid, run: e.launch, sleep: d.sleep })) === "removed") return null;
     const line = `로그인할 때 Office 자동 실행 파일은 지웠지만 launchd가 아직 붙들고 있어, 로그아웃할 때까지 30분마다 Office를 켤 수 있습니다 — 로그아웃했다가 다시 로그인하거나 터미널에서 실행하세요: ${bootoutCommand(e.uid)}`;
     e.say(line);
@@ -559,12 +575,17 @@ async function disconnect(e: Env, d: MacCliDeps) {
     // Not connected: only an agent and a guard an earlier run may have left go.
     const agentLeft = await dropAgent();
     dropGuard();
-    return { disconnected: true, hubRevoked: false, ...(agentLeft ? { launchAgent: "still-loaded", note: agentLeft } : {}) };
+    return {
+      disconnected: true,
+      hubRevoked: false,
+      ...forget(),
+      ...(agentLeft ? { launchAgent: "still-loaded", note: agentLeft } : {}),
+    };
   }
 
   e.say("팀 Office를 멈춥니다");
   await (d.stopTeam ?? lifecycleStopTeam)(e.root);
-  e.say("로그인할 때 Office 자동 실행을 지웁니다");
+  if (!container) e.say("로그인할 때 Office 자동 실행을 지웁니다");
   const agentLeft = await dropAgent();
   let hubRevoked = false;
   if (file)
@@ -596,16 +617,29 @@ async function disconnect(e: Env, d: MacCliDeps) {
   }
   removeMacLink(e.root);
   dropGuard();
+  const forgotten = forget();
 
-  const result: { disconnected: true; hubRevoked: boolean; clonesKept: string; launchAgent?: "still-loaded"; note?: string } = {
+  const result: {
+    disconnected: true;
+    hubRevoked: boolean;
+    clonesKept: string;
+    loginsRemoved?: true;
+    launchAgent?: "still-loaded";
+    note?: string;
+  } = {
     disconnected: true,
     hubRevoked,
     clonesKept: reposDir(e.root),
+    ...forgotten,
   };
   const notes: string[] = [];
   if (!hubRevoked) {
     const page = file ? `${file.hub}/mac` : "허브의 /mac";
-    const removed = agentLeft ? "이 Mac의 연결 파일은 지웠습니다." : "이 Mac의 연결 파일과 자동 실행은 지웠습니다.";
+    const removed = container
+      ? "Office의 연결 파일과 로그인은 지웠습니다."
+      : agentLeft
+        ? "이 Mac의 연결 파일은 지웠습니다."
+        : "이 Mac의 연결 파일과 자동 실행은 지웠습니다.";
     const line = file
       ? `허브에 닿지 않아 허브에서는 이 Mac을 해제하지 못했습니다. ${removed} ${page} 화면에서 이 Mac을 해제하세요.`
       : `Mac 연결 파일을 읽을 수 없어 허브에서는 이 Mac을 해제하지 못했습니다. ${removed} ${page} 화면에서 이 Mac을 해제하세요.`;

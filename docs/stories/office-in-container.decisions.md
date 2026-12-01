@@ -146,6 +146,14 @@ D17. 로그인 때 자동 시작(E6)은 설치 한 줄이 `Office 준비` 끝에
 - To reverse: cheap (설치된 Mac마다 plist와 스크립트 두 파일)
 - Kept true by: tests/hub-installer.test.mjs(E6 시험들)
 
+D18. 컨테이너 Office의 해제와 되돌리기는 설치 한 줄이 `Office 준비` 맨 앞에 두는 Mac 쪽 sh 명령 `~/.pazmo/bin/pazmo-office`로 한다: `mac disconnect`(허브에서 이 Mac 해제)와 `uninstall`(되돌리기, 허브 연결은 남김). 둘 다 `stop --team`(Task가 돌면 거절, 아무것도 안 바꿈) → 컨테이너 정지 → LaunchAgent `com.pazmo.office.container` bootout과 `~/.pazmo/office-start.sh` 삭제 → 멈춘 컨테이너의 이미지로 볼륨만 붙인 일회용 컨테이너에서 `container disconnect|uninstall` → 컨테이너 삭제 순이다. 둘 다 볼륨의 claude 토큰과 gh 로그인(`~/.config/gh/hosts.yml`)을 지우고, Office VM·데이터 볼륨(clone)·이미지는 남긴다      Status: proposed
+- Chosen: 위 명령 둘. 컨테이너 안 `mac disconnect`도 로그인을 지우고 launchd는 건드리지 않음. 일회용 컨테이너 명령은 pid 1일 때만 돈다(켜진 Office 안의 `docker exec`는 `CONTAINER_ONE_OFF`로 거절)
+- Instead of: 허브가 주는 해제 스크립트(되돌릴 때의 이전 허브는 컨테이너를 모름); 켜진 컨테이너 안에서 `docker exec mac disconnect`(그 사이 `container run`이 Office를 다시 켬, 멈춘 컨테이너에는 못 씀); 되돌리기 때 토큰을 남기기(쓰지 않는 1년 토큰이 VM에 남음); 볼륨·VM까지 지우기(아직 올리지 않은 작업이 clone에 있을 수 있어 되돌릴 수 없고, 옛 Office가 같은 VM에서 샌드박스를 띄움)
+- Because: Personal data(토큰은 `mac disconnect`가 지움), Operability(되돌리기 전에 컨테이너 Office를 멈추고 지우는 명령, 둘이 함께 돌면 같은 일을 두 번 가져감), D14(옛 데이터·Mac 연결은 되돌리기용으로 남김), D17(해제·되돌리기가 그 LaunchAgent와 스크립트를 지움), E9
+- You would notice it is wrong if: 해제나 되돌리기 뒤 로그인할 때 Office 컨테이너가 다시 켜지거나, 볼륨에 `claude-oauth-token`·`hosts.yml`이 남거나, Task가 도는 중에 명령이 그 Task를 끊거나, 되돌린 뒤 옛 설치 한 줄이 켠 Office와 컨테이너 Office가 함께 보임
+- To reverse: cheap (설치 한 줄을 다시 실행하면 Claude·GitHub 로그인을 다시 하고 컨테이너를 다시 켬)
+- Kept true by: tests/hub-installer.test.mjs(T8 시험들), tests/team-mac-cli.test.mjs, tests/container-setup.test.mjs
+
 ## Flags
 - F1. Task 화면의 "쉬는 중" 문구(`src/hub/story-pages.ts` `waitText`, `src/hub/store.ts` `WAIT_DETAIL`)는 계획이 그대로 두는 화면인데, 이번 변경으로 틀리거나 날것이 된다. `claude: login`·`not_ready`는 여전히 "Mac 터미널에서 claude를 실행해 로그인…"이라고 하고, 새 `image`·`ca`·`network`는 "쉬는 중입니다(claude: ca)"처럼 나온다.
   - Options: (a) 그 문구가 `/mac`과 설치 한 줄을 가리키게 고치고 새 종류를 `WAIT_DETAIL`에 더함 / (b) 그대로 둠

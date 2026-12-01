@@ -221,6 +221,22 @@ pazmo-office mac restart       # 팀 Office를 멈추고 up --team으로 다시 
 - `mac restart`는 `TASK_ACTIVE`이면 멈추지 않고 다시 켜지도 않는다. 담당 repo가 바뀌어 스스로 다시 켤 때도 같은 명령을 쓴다.
 - 비밀: Mac 토큰은 `<데이터 루트>/team/mac-link.json`(0600)에만 있다. 허브에는 해시만 있고, 토큰은 로그·명령줄·출력에 나오지 않는다. 허용 주소에는 코드만 들어 있다.
 
+**컨테이너 Office의 연결 끊기와 되돌리기**
+
+설치 명령으로 둔 Office는 컨테이너 안에서 돌고 Mac에는 Office와 node가 없다. 그래서 Mac에서 부르는 명령은 설치 명령이 `Office 준비` 맨 앞에 두는 sh 스크립트 `~/.pazmo/bin/pazmo-office` 하나다([Story](stories/office-in-container.md) T8).
+
+```sh
+~/.pazmo/bin/pazmo-office mac disconnect   # 이 Mac 연결 끊기
+~/.pazmo/bin/pazmo-office uninstall        # 되돌리기: 컨테이너 Office를 멈추고 지움, 허브 연결은 남김
+```
+
+- 둘 다 설치 명령처럼 Office 안의 `stop --team`으로 먼저 멈춘다. Task가 실행 중이면 거절하고 아무것도 바꾸지 않는다(종료 코드 1). Office가 새 버전으로 바뀌는 중(`pazmo-office-update`)이어도 바꾸지 않는다.
+- 그다음 로그인 때 자동 실행(`com.pazmo.office.container`와 `~/.pazmo/office-start.sh`)을 지우고, 멈춘 Office의 이미지로 데이터 볼륨만 붙인 일회용 컨테이너를 띄워 `container disconnect`(= 컨테이너 안 `mac disconnect`: 허브에서 이 Mac 해제, 연결 파일 삭제) 또는 `container uninstall`을 실행한다. 둘 다 볼륨의 claude 토큰(`~/.pazmo-office/claude-oauth-token`)과 gh 로그인(`~/.config/gh/hosts.yml`)을 지운다. 마지막으로 Office 컨테이너를 지운다.
+- Office VM(`pazmo-office`), 데이터 볼륨(`pazmo-office-data`, clone 포함), Office 이미지와 Mac의 옛 Office 데이터는 남는다. 옛 Office도 같은 VM에서 샌드박스를 띄우기 때문이다.
+- Office VM이 꺼져 있으면 켜서 한다(컨테이너는 켜지 않는다). Office VM이 없으면 자동 실행만 지운다.
+- 되돌리기(Operability): 허브를 이전 버전으로 다시 배포한 뒤, 팀원은 `uninstall`을 실행하고 그 허브 `/mac`의 설치 명령을 실행한다. 컨테이너 Office를 먼저 지우지 않으면 이전 설치 명령이 켠 Office와 함께 돌아 같은 일을 두 번 가져갈 수 있다. 옮겨 온 Mac(E4)은 Mac에 남은 옛 `mac-link.json`으로 같은 Mac 연결을 쓴다.
+- 일회용 컨테이너의 `container disconnect|uninstall`은 그 컨테이너의 첫 프로세스일 때만 돈다. 켜진 Office 컨테이너 안에서(`docker exec`) 부르면 `CONTAINER_ONE_OFF`로 거절한다.
+
 **허브 운영자**
 
 - 설치기는 OpenShift 모드의 허브만 준다. 설치기가 받는 Office 이미지는 허브가 돌리는 커밋의 것이다: `npm run hub:bundle`이 묶음의 `version.json`에 적은 커밋(묶은 파일이 커밋과 다르면 없음), 또는 허브 컨테이너의 환경 변수 `PAZMO_OFFICE_COMMIT`(40자 커밋, 형식이 틀리면 허브가 시작할 때 멈춘다). 둘 다 없으면(체크아웃에서 직접 띄운 허브) 설치기는 Office를 설치하지 않고 멈춘다. 예전의 `PAZMO_OFFICE_REPO`·`PAZMO_OFFICE_REF`는 쓰지 않는다. 설치기에는 허브에 등록된 레포의 Git 호스트 이름(GitHub 로그인용)이 들어가고, 설치기는 로그인 없이 받을 수 있다.

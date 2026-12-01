@@ -696,6 +696,68 @@ test("mac disconnect stops the team Office, removes the agent, revokes on the Hu
   assert.equal(existsSync(macRestartPath(m.root)), false);
 });
 
+test("mac disconnect in the Office image (T8) revokes and removes the link files as on a Mac, touches no launchd, and removes the member's claude and GitHub logins last; a Task under way keeps them", async (t) => {
+  const m = await world(t, ["app-be"]);
+  await m.connect({ container: true });
+  const be = m.cloneOf("app-be");
+  const link = readMacLink(m.root);
+  m.lines.length = 0;
+  m.order.length = 0;
+  const forgetLogins = () => {
+    assert.equal(existsSync(macLinkPath(m.root)), false, "the logins go after the Mac connection");
+    m.order.push("forget");
+  };
+  const stopTeam = async () => (m.order.push("stopTeam"), { status: "stopped" });
+  const result = await macCommand("disconnect", { dataDir: m.root }, m.deps({ container: true, forgetLogins, stopTeam }));
+  assert.deepEqual(result, { disconnected: true, hubRevoked: true, clonesKept: reposDir(m.root), loginsRemoved: true });
+  assert.deepEqual(m.order, ["stopTeam", "revoke", "forget"]);
+  assert.deepEqual(m.launches, [], "no launchctl in the image: the Mac's own command removes the container Office's start");
+  assert.equal(m.ctx.store.mac(link.macToken), null);
+  assert.equal(existsSync(m.linkFile(be)), false);
+  assert.ok(existsSync(join(be, "README.md")), "the clone stays");
+  assert.ok(m.lines.includes("Office 데이터에서 claude와 GitHub 로그인을 지웠습니다"), m.lines.join("\n"));
+  assert.doesNotMatch(m.lines.join("\n"), /자동 실행/);
+  m.noSecret(JSON.stringify(result) + m.lines.join("\n"), "disconnect");
+
+  // Not connected any more: the logins still go.
+  let forgot = 0;
+  const again = await macCommand("disconnect", { dataDir: m.root }, m.deps({ container: true, forgetLogins: () => forgot++, stopTeam }));
+  assert.deepEqual(again, { disconnected: true, hubRevoked: false, loginsRemoved: true });
+  assert.equal(forgot, 1);
+
+  // The Hub down: said with what was removed here.
+  const n = await world(t, ["app-be"]);
+  await n.connect({ container: true });
+  const down = await macCommand("disconnect", { dataDir: n.root }, n.deps({
+    container: true,
+    forgetLogins: () => {},
+    stopTeam,
+    call: async () => {
+      throw netError("ECONNREFUSED");
+    },
+  }));
+  assert.equal(down.hubRevoked, false);
+  assert.equal(down.loginsRemoved, true);
+  assert.match(down.note, /Office의 연결 파일과 로그인은 지웠습니다\. .*\/mac 화면에서 이 Mac을 해제하세요/);
+
+  // A Task under way: nothing changes, the logins stay.
+  const busy = await world(t, ["app-be"]);
+  await busy.connect({ container: true });
+  let kept = true;
+  await assert.rejects(
+    macCommand("disconnect", { dataDir: busy.root }, busy.deps({
+      container: true,
+      forgetLogins: () => (kept = false),
+      stopTeam: async () => {
+        throw new OfficeError("TASK_ACTIVE", "Cancel active tasks and wait for cleanup before stopping Office.");
+      },
+    })),
+    { code: "TASK_ACTIVE" },
+  );
+  assert.equal(kept, true);
+  assert.ok(existsSync(macLinkPath(busy.root)));
+});
+
 test("mac disconnect whose bootout launchd does not take says so with what to do, and does not call the agent gone", async (t) => {
   const m = await world(t, ["app-be"]);
   await m.connect();

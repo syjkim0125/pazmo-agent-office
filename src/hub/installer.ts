@@ -47,6 +47,8 @@ main() {
   AGENT_LABEL=com.pazmo.office.container
   AGENT="$HOME/Library/LaunchAgents/$AGENT_LABEL.plist"
   START="$HOME/.pazmo/office-start.sh"
+  # The Mac's own command for this Office: disconnect, and remove it to roll back (T8).
+  MAC_COMMAND="$HOME/.pazmo/bin/pazmo-office"
   # Dialogs read the terminal, because standard input is this script. With no terminal they read nothing.
   TTY=/dev/tty
   (exec </dev/tty) 2>/dev/null || TTY=/dev/null
@@ -251,8 +253,146 @@ PLIST_EOF
     echo "이 Mac에 로그인할 때마다 Office가 저절로 켜집니다."
   }
 
+  # This Mac has no Office of its own, nor node: what a person runs here to disconnect the Office or remove it is a sh
+  # script (docs/stories/office-in-container.md, T8, Personal data, Operability). Both stop the Office the way the
+  # install line does (a Task under way refuses it, and nothing changes), stop its starting at login, take the member's
+  # claude and GitHub logins out of its data and remove the Office container. disconnect also ends this Mac's hub
+  # connection; uninstall keeps it, for the Office an earlier hub's install line set up (roll back). The Office VM, the
+  # data volume (the clones) and the image stay: the earlier Office runs its sandboxes on the same VM. Written first,
+  # so that an install that stops half way can be undone.
+  mac_command() {
+    mkdir -p "$HOME/.pazmo/bin" || return 1
+    T="$MAC_COMMAND.$$.tmp"
+    cat >"$T" <<'COMMAND_EOF'
+#!/bin/sh
+# Pazmo Office on this Mac. The hub's install line put this here: the Office runs in a container on its own Colima VM
+# (pazmo-office), and this is how a person reaches it from the Mac.
+#   ~/.pazmo/bin/pazmo-office mac disconnect
+#     Ends this Mac's connection to the hub, removes the member's claude and GitHub logins from the Office's data,
+#     removes the Office container and stops the Office starting at login. The hub's install line connects it again.
+#   ~/.pazmo/bin/pazmo-office uninstall
+#     The same, but this Mac stays connected to the hub: to go back to the Office an earlier hub's install line set up.
+# A Task under way refuses both, and then nothing changes. The Office VM and the Office's data (the repos it cloned)
+# stay.
+BREW="\${PAZMO_BREW_PREFIX:-/opt/homebrew}"
+PROFILE=pazmo-office
+CONTAINER=pazmo-office
+VOLUME=pazmo-office-data
+COLIMA_HOME="$HOME/.colima"
+DOCKER_CONFIG="$HOME/.pazmo/docker"
+PATH="$BREW/bin:$PATH"
+export COLIMA_HOME DOCKER_CONFIG PATH
+unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+SOCKET="unix://$COLIMA_HOME/$PROFILE/docker.sock"
+AGENT_LABEL=com.pazmo.office.container
+AGENT="$HOME/Library/LaunchAgents/$AGENT_LABEL.plist"
+START="$HOME/.pazmo/office-start.sh"
+
+case "$*" in
+  "mac disconnect") WHAT=disconnect ;;
+  uninstall) WHAT=uninstall ;;
+  *)
+    echo "사용법: ~/.pazmo/bin/pazmo-office mac disconnect | uninstall" >&2
+    exit 2 ;;
+esac
+
+# The Office VM's docker, never ~/.docker.
+office_docker() {
+  "$BREW/bin/docker" --host "$SOCKET" "$@" </dev/null
+}
+
+# true or false for a container that is there, nothing for one that is not.
+state() {
+  office_docker container inspect --format '{{.State.Running}}' "$1" 2>/dev/null
+}
+
+# The Office no more at login. A job launchd still holds has no script left to run.
+drop_autostart() {
+  launchctl bootout "gui/$(id -u </dev/null)/$AGENT_LABEL" >/dev/null 2>&1 </dev/null || :
+  rm -f "$AGENT" "$START" "$HOME/.pazmo/office-start.log"
+}
+
+if ! office_docker version --format '{{.Server.Version}}' >/dev/null 2>&1; then
+  if [ ! -d "$COLIMA_HOME/$PROFILE" ]; then
+    drop_autostart
+    echo "이 Mac에는 Office VM이 없어 지울 Office가 없습니다. 로그인할 때 Office 자동 실행은 지웠습니다."
+    if [ "$WHAT" = disconnect ]; then echo "허브의 /mac 화면에서 이 Mac을 해제하세요."; fi
+    exit 0
+  fi
+  # The Office's data is on the VM: it is started (the Office container does not start with it).
+  echo "Office VM을 켭니다"
+  if ! "$BREW/bin/colima" start "$PROFILE" --vm-type vz --cpu 2 --memory 4 --disk 20 --mount none --activate=false \\
+    --ssh-config=false --ssh-agent=false --port-forwarder none </dev/null; then
+    echo "Office VM을 켜지 못해 아무것도 바꾸지 않았습니다. 위의 메시지를 확인한 뒤 다시 실행하세요." >&2
+    exit 1
+  fi
+fi
+
+# An Office changing to the hub's version (T6) is left to the container doing it.
+if [ "$(state pazmo-office-update)" = true ] || [ "$(state pazmo-office-previous)" = true ]; then
+  echo "Office가 새 버전으로 바뀌는 중이라 아무것도 바꾸지 않았습니다. 몇 분 뒤 다시 실행하세요." >&2
+  exit 1
+fi
+
+# The image the Office ran: what is done in its data runs in a container of its own from it.
+IMAGE=""
+for C in "$CONTAINER" pazmo-office-previous; do
+  IMAGE="$(office_docker container inspect --format '{{.Config.Image}}' "$C" 2>/dev/null)" || IMAGE=""
+  if [ -n "$IMAGE" ]; then break; fi
+done
+if [ -z "$IMAGE" ]; then
+  drop_autostart
+  echo "Office 컨테이너가 없어 Office 데이터에서는 아무것도 지우지 못했습니다. 로그인할 때 Office 자동 실행은 지웠습니다. 허브 /mac의 설치 명령을 실행한 뒤 이 명령을 다시 실행하세요." >&2
+  exit 1
+fi
+
+# Stopped the way the install line stops it: a Task under way refuses, and then nothing has changed.
+if [ "$(state "$CONTAINER")" = true ]; then
+  if ! OUT="$(office_docker exec "$CONTAINER" pazmo-office stop --team 2>&1 >/dev/null)"; then
+    case "$OUT" in
+      *'"code":"TASK_ACTIVE"'*)
+        echo "Office가 일하는 중이라 아무것도 바꾸지 않았습니다. 일이 끝난 뒤 다시 실행하세요." >&2 ;;
+      *)
+        echo "Office를 멈추지 못해 아무것도 바꾸지 않았습니다: $OUT" >&2 ;;
+    esac
+    exit 1
+  fi
+  echo "Office를 멈춥니다"
+  if ! office_docker stop "$CONTAINER" >/dev/null; then
+    echo "Office 컨테이너를 멈추지 못했습니다. 다시 실행하세요." >&2
+    exit 1
+  fi
+fi
+drop_autostart
+echo "로그인할 때 Office 자동 실행을 지웠습니다"
+
+# On the Office's data, in a container of its own where no Office runs: disconnect ends the hub connection, and the
+# member's claude and GitHub logins go. It says what it did; its result says whether the hub took the disconnect.
+if ! RESULT="$(office_docker run --rm -v "$VOLUME:/home/node" "$IMAGE" pazmo-office container "$WHAT")"; then
+  echo "Office 데이터에서 마치지 못했습니다. 위의 메시지를 확인한 뒤 다시 실행하세요: ~/.pazmo/bin/pazmo-office $*" >&2
+  exit 1
+fi
+
+for C in "$CONTAINER" pazmo-office-previous; do
+  if [ -n "$(state "$C")" ] && ! office_docker rm "$C" >/dev/null; then
+    echo "Office 컨테이너($C)를 지우지 못했습니다. 다시 실행하세요: ~/.pazmo/bin/pazmo-office $*" >&2
+    exit 1
+  fi
+done
+if [ "$WHAT" = disconnect ]; then
+  case "$RESULT" in
+    *'"hubRevoked":true'*) echo "이 Mac의 허브 연결을 끊고 Office를 지웠습니다. Office가 받은 repo는 Office 데이터에 남아 있습니다. 다시 연결하려면 허브 /mac의 설치 명령을 실행하세요." ;;
+    *) echo "Office를 지웠습니다. 허브에서는 이 Mac을 해제하지 못했으니 위의 안내대로 허브의 /mac 화면에서 해제하세요. Office가 받은 repo는 Office 데이터에 남아 있습니다." ;;
+  esac
+else
+  echo "Office를 지웠습니다. 이 Mac의 허브 연결은 지우지 않았습니다. 이전 방식으로 되돌리려면 그 허브 /mac의 설치 명령을 실행하세요."
+fi
+COMMAND_EOF
+    chmod 0755 "$T" && mv -f "$T" "$MAC_COMMAND" || { rm -f "$T"; return 1; }
+  }
+
   prepare_office() {
-    start_vm && read_company_ca && vm_ca && get_image && office_data_ca && office_on && autostart
+    mac_command && start_vm && read_company_ca && vm_ca && get_image && office_data_ca && office_on && autostart
   }
 
   # An Office the earlier install line set up on this Mac (E4, T5) runs on the Mac itself, from its own code with

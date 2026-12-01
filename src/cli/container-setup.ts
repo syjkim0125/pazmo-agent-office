@@ -7,7 +7,8 @@ import { createInterface } from "node:readline/promises";
 import type { Readable, Writable } from "node:stream";
 import { dataRoot, fail, OfficeError } from "./project.ts";
 import { assertOfficeContainer } from "./container.ts";
-import { ttyGhLogin } from "./mac.ts";
+import { forgetEarlierContainer } from "./lifecycle.ts";
+import { macCommand, ttyGhLogin } from "./mac.ts";
 import { probeClaudeLogin } from "../runners/claude-login-probe.ts";
 import type { ClaudeReach } from "../runners/claude-login-probe.ts";
 import { discoverRunner, runnerEnv } from "../runners/runner-discovery.ts";
@@ -19,6 +20,7 @@ import {
   CONTAINER_PATH,
   CONTAINER_SECRETS,
   claudeContainerEnv,
+  forgetContainerLogins,
   prepareContainerCa,
   readClaudeToken,
 } from "../runtime/container.ts";
@@ -426,7 +428,50 @@ export function importMacLink(
   return { macLink: "moved" };
 }
 
-/** `container ca|claude-login|gh-login|mac-link` in the Office image. */
+// ---- the Mac's pazmo-office: mac disconnect and uninstall ----
+
+export type VolumeRemoveDeps = {
+  /** This process's pid; default `process.pid`. */
+  pid?: number;
+  /** The data root; default `dataRoot()`. */
+  root?: string;
+  forgetEarlier?: (root: string) => void;
+  /** Has this process trust the company certificate for its Hub call; default `prepareContainerCa()`. */
+  trustCa?: () => unknown;
+  /** `mac disconnect` in the image (it removes the logins too); default `macCommand("disconnect")`. */
+  disconnect?: (root: string) => Promise<unknown>;
+  forgetLogins?: () => unknown;
+  say?: (line: string) => void;
+};
+
+/**
+ * `container disconnect|uninstall` (docs/stories/office-in-container.md, T8): the data volume's part of the Mac's
+ * `~/.pazmo/bin/pazmo-office mac disconnect` and `uninstall` (src/hub/installer.ts). The Mac runs it once the Office
+ * container stopped, as the first process of a container of its own on the data volume: pid 1, so no Office runs
+ * beside it, and the stopped Office's saved state goes first (its pids name nothing here). `disconnect` is `mac
+ * disconnect`: the Hub forgets this Mac, and its link files and the member's claude and GitHub logins leave the volume.
+ * `uninstall` removes the logins alone and keeps the Mac connection, for the Office an earlier install line set up on
+ * this Mac (roll back). The clones and the rest of the Office's data stay.
+ */
+export async function removeFromVolume(action: "disconnect" | "uninstall", d: VolumeRemoveDeps = {}): Promise<unknown> {
+  if ((d.pid ?? process.pid) !== 1)
+    fail(
+      "CONTAINER_ONE_OFF",
+      "이 명령은 Office 컨테이너 안에서 실행하지 않습니다. Mac 터미널에서 ~/.pazmo/bin/pazmo-office로 실행하세요.",
+    );
+  const root = d.root ?? dataRoot();
+  (d.forgetEarlier ?? forgetEarlierContainer)(root);
+  if (action === "disconnect") {
+    // The Hub is called through the company certificate, as the Office calls it (D1).
+    (d.trustCa ?? (() => prepareContainerCa()))();
+    return (d.disconnect ?? ((dataDir: string) => macCommand("disconnect", { dataDir }, { container: true })))(root);
+  }
+  (d.forgetLogins ?? (() => forgetContainerLogins()))();
+  (d.say ?? ((line: string) => console.error(line)))("Office 데이터에서 claude와 GitHub 로그인을 지웠습니다");
+  return { uninstalled: true, loginsRemoved: true };
+}
+
+/** `container ca|claude-login|gh-login|mac-link|disconnect|uninstall` in the Office image. */
 export async function containerSetupCommand(action: string, o: { host?: string; hub?: string }): Promise<unknown> {
   assertOfficeContainer();
   mkdirSync(CONTAINER_SECRETS, { recursive: true, mode: 0o700 });
@@ -442,5 +487,6 @@ export async function containerSetupCommand(action: string, o: { host?: string; 
       await readInput(process.stdin, LINK_INPUT_MAX, "Mac 연결 파일 입력이 너무 큽니다."),
       o.hub ?? fail("ARGUMENT", "--hub is required."),
     );
-  return fail("ARGUMENT", "container needs an action: run, ca, claude-login, gh-login or mac-link.");
+  if (action === "disconnect" || action === "uninstall") return removeFromVolume(action);
+  return fail("ARGUMENT", "container needs an action: run, ca, claude-login, gh-login, mac-link, disconnect or uninstall.");
 }

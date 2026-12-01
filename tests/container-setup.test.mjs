@@ -3,12 +3,12 @@
 // E9), and gh's login to the company's Git host.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { ensureHubTls } from "../src/hub/tls.ts";
-import { CONTAINER_MARKER, readClaudeToken } from "../src/runtime/container.ts";
+import { CONTAINER_MARKER, forgetContainerLogins, readClaudeToken } from "../src/runtime/container.ts";
 import { macLinkPath, readMacLink, writeMacLink } from "../src/team/mac.ts";
 import {
   certificatesOf,
@@ -17,6 +17,7 @@ import {
   importMacLink,
   plainText,
   readInput,
+  removeFromVolume,
   runSetupToken,
   writeClaudeToken,
   writeCompanyCa,
@@ -297,4 +298,59 @@ test("mac-link: the earlier Office's connection to this hub goes into the volume
   assert.match(said[0], /다른 허브\(https:\/\/other-hub\.example\.com\)/);
 
   assert.throws(() => importMacLink(JSON.stringify(link), "http://pazmo-hub.example.com", { root: other, say }), { code: "ARGUMENT" });
+});
+
+// ---- T8: the Mac's ~/.pazmo/bin/pazmo-office mac disconnect | uninstall, on the data volume ----
+
+test("forgetContainerLogins removes the claude token and gh's login, a link as a link, and says which were there", (t) => {
+  const { root, files } = scratch(t);
+  const ghHosts = join(root, ".config", "gh", "hosts.yml");
+  mkdirSync(join(ghHosts, ".."), { recursive: true });
+  mkdirSync(join(files.claudeToken, ".."), { recursive: true });
+  writeFileSync(files.claudeToken, `${TOKEN}\n`, { mode: 0o600 });
+  writeFileSync(ghHosts, "github.example.com:\n    oauth_token: test-only\n");
+  const config = join(root, ".config", "gh", "config.yml");
+  writeFileSync(config, "git_protocol: https\n");
+  writeFileSync(files.companyCa, "certificates stay\n");
+  assert.deepEqual(forgetContainerLogins({ files, ghHosts }), { claude: true, github: true });
+  assert.equal(existsSync(files.claudeToken), false);
+  assert.equal(existsSync(ghHosts), false);
+  assert.ok(existsSync(config), "gh's settings stay");
+  assert.ok(existsSync(files.companyCa), "the company certificate stays");
+  assert.deepEqual(forgetContainerLogins({ files, ghHosts }), { claude: false, github: false });
+
+  const target = join(root, "elsewhere");
+  writeFileSync(target, "not ours\n");
+  symlinkSync(target, files.claudeToken);
+  assert.deepEqual(forgetContainerLogins({ files, ghHosts }), { claude: true, github: false });
+  assert.equal(readFileSync(target, "utf8"), "not ours\n", "a link is never followed");
+});
+
+test("container disconnect|uninstall run only as the first process of a container of their own; the stopped Office's state goes first", async () => {
+  const order = [];
+  const deps = {
+    pid: 1,
+    root: "/home/node/.local/share/pazmo-agent-office",
+    forgetEarlier: (root) => order.push(`forgetEarlier ${root}`),
+    trustCa: () => order.push("trustCa"),
+    disconnect: async (root) => (order.push(`disconnect ${root}`), { disconnected: true, hubRevoked: true, loginsRemoved: true }),
+    forgetLogins: () => order.push("forgetLogins"),
+    say: (line) => order.push(`say ${line}`),
+  };
+  assert.deepEqual(await removeFromVolume("disconnect", deps), { disconnected: true, hubRevoked: true, loginsRemoved: true });
+  assert.deepEqual(order, [`forgetEarlier ${deps.root}`, "trustCa", `disconnect ${deps.root}`], "mac disconnect removes the logins itself");
+
+  order.length = 0;
+  assert.deepEqual(await removeFromVolume("uninstall", deps), { uninstalled: true, loginsRemoved: true });
+  assert.deepEqual(order, [`forgetEarlier ${deps.root}`, "forgetLogins", "say Office 데이터에서 claude와 GitHub 로그인을 지웠습니다"]);
+
+  // In the running Office container (docker exec) it would take the live Office's state away: refused, nothing done.
+  order.length = 0;
+  for (const action of ["disconnect", "uninstall"])
+    await assert.rejects(removeFromVolume(action, { ...deps, pid: 42 }), (error) => {
+      assert.equal(error.code, "CONTAINER_ONE_OFF");
+      assert.match(error.message, /~\/\.pazmo\/bin\/pazmo-office/);
+      return true;
+    });
+  assert.deepEqual(order, []);
 });

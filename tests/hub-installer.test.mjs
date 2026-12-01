@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
@@ -120,11 +120,25 @@ case "$name" in
         if [ -n "\${FAKE_STATES+set}" ]; then
           for a in "$@"; do last="$a"; done
           for s in $FAKE_STATES; do
-            case "$s" in "$last="*) echo "\${s#*=}"; exit 0 ;; esac
+            case "$s" in
+              "$last="*)
+                # Asked for its image: FAKE_RUN_IMAGE, the image it was started from.
+                if [ "$4" = "{{.Config.Image}}" ]; then echo "\${FAKE_RUN_IMAGE:-}"; else echo "\${s#*=}"; fi
+                exit 0 ;;
+            esac
           done
           echo "No such container" >&2; exit 1
         fi
         if [ -n "\${FAKE_CONTAINER:-}" ]; then echo "$FAKE_CONTAINER"; else echo "No such container" >&2; exit 1; fi ;;
+      "run --rm")
+        # A container of its own: what its command printed (its JSON result).
+        if [ -n "\${FAKE_RUN_OUT:-}" ]; then echo "$FAKE_RUN_OUT"; fi ;;
+      "exec pazmo-office")
+        # The Office in the container refuses stop --team while FAKE_TASK says a Task runs, as the real one does.
+        case "$*" in
+          *" stop --team")
+            if [ -n "\${FAKE_TASK:-}" ]; then echo '{"code":"TASK_ACTIVE","error":"A Task is running."}' >&2; exit 1; fi ;;
+        esac ;;
     esac ;;
 esac
 exit 0
@@ -669,6 +683,193 @@ test("E6: at login the start script makes nothing new: without the Office VM or 
   assert.deepEqual(w.calls().filter((c) => c.startsWith("sleep ")), ["sleep 60", "sleep 60", "sleep 60", "sleep 60"]);
   assert.equal(w.docker().some((c) => c.startsWith("docker start")), false);
   assert.match(down.log, /Office를 켜지 못했습니다/);
+});
+
+// ---- T8: the Mac's own command, to disconnect the Office or remove it (roll back) ----
+
+const ONE_OFF = (what) => `docker run --rm -v pazmo-office-data:/home/node ${IMAGE} pazmo-office container ${what}`;
+const commandPath = (w) => join(w.home, ".pazmo", "bin", "pazmo-office");
+const startFiles = (w) => [join(w.home, "Library", "LaunchAgents", `${START_LABEL}.plist`), join(w.home, ".pazmo", "office-start.sh")];
+
+/** What a person types in a Mac terminal: `~/.pazmo/bin/pazmo-office <args>`, run as itself (its #!/bin/sh), with the
+ * fake tools. Only this run's calls are kept. */
+function command(w, args, env = {}) {
+  writeFileSync(w.log, "");
+  return new Promise((resolve, reject) => {
+    const child = spawn(commandPath(w), args, {
+      cwd: "/",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 30_000,
+      env: { PATH: `${join(w.root, "fakebin")}:/usr/bin:/bin`, HOME: w.home, PAZMO_BREW_PREFIX: w.prefix, FAKE_LOG: w.log, ...env },
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (c) => (stdout += c));
+    child.stderr.setEncoding("utf8").on("data", (c) => (stderr += c));
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code, stdout, stderr, text: stdout + stderr }));
+  });
+}
+/** The Office on, started from the hub's image. */
+const ON = { FAKE_STATES: "pazmo-office=true", FAKE_RUN_IMAGE: IMAGE, FAKE_RUN_OUT: '{"disconnected":true,"hubRevoked":true,"loginsRemoved":true}' };
+
+test("T8: Office 준비 first puts the Mac's own command in ~/.pazmo/bin, also when a later part of the step fails; a run again writes the same", async (t) => {
+  const w = world(t);
+  const r = await w.run(script(), { env: READY });
+  assert.equal(r.code, 0, r.text);
+  const file = commandPath(w);
+  const text = readFileSync(file, "utf8");
+  assert.equal(statSync(file).mode & 0o777, 0o755);
+  assert.match(text, /^#!\/bin\/sh\n/);
+  const lint = spawnSync("/bin/sh", ["-n", file]);
+  assert.equal(lint.status, 0, String(lint.stderr));
+  assert.doesNotMatch(r.stdout, /pazmo-office mac disconnect|uninstall/, "the install's own lines are as before (E1)");
+  const again = await w.run(script(), { env: READY });
+  assert.equal(again.code, 0, again.text);
+  assert.equal(readFileSync(file, "utf8"), text);
+  assert.deepEqual(readdirSync(join(w.home, ".pazmo", "bin")), ["pazmo-office"], "no temporary file left");
+
+  const failed = world(t);
+  const f = await failed.run(script(), { env: { ...READY, FAKE_FAIL: "colima start" } });
+  assert.equal(f.code, 1);
+  assert.equal(readFileSync(commandPath(failed), "utf8"), text, "an install that stopped half way can be undone");
+
+  const usage = await command(w, []);
+  assert.equal(usage.code, 2);
+  assert.match(usage.stderr, /사용법: ~\/\.pazmo\/bin\/pazmo-office mac disconnect \| uninstall/);
+  for (const args of [["mac"], ["mac", "status"], ["disconnect"], ["uninstall", "--now"]]) {
+    const other = await command(w, args);
+    assert.equal(other.code, 2, args.join(" "));
+  }
+  assert.deepEqual(w.calls(), [], "a command it does not know touches nothing");
+});
+
+test("T8: mac disconnect stops the Office as the install line does, stops its start at login, ends the hub connection and removes the logins on the Office's data in a container of its own, then removes the Office container", async (t) => {
+  const w = await installed(t);
+  for (const f of startFiles(w)) assert.ok(existsSync(f));
+  writeFileSync(join(w.home, ".pazmo", "office-start.log"), "Office를 켰습니다.\n");
+  const r = await command(w, ["mac", "disconnect"], ON);
+  assert.equal(r.code, 0, r.text);
+  assert.deepEqual(w.docker(), [
+    "docker version --format {{.Server.Version}}",
+    "docker container inspect --format {{.State.Running}} pazmo-office-update",
+    "docker container inspect --format {{.State.Running}} pazmo-office-previous",
+    "docker container inspect --format {{.Config.Image}} pazmo-office",
+    "docker container inspect --format {{.State.Running}} pazmo-office",
+    "docker exec pazmo-office pazmo-office stop --team",
+    "docker stop pazmo-office",
+    ONE_OFF("disconnect"),
+    "docker container inspect --format {{.State.Running}} pazmo-office",
+    "docker rm pazmo-office",
+    "docker container inspect --format {{.State.Running}} pazmo-office-previous",
+  ]);
+  // The Office VM's own docker, never ~/.docker (E8).
+  assert.ok(w.calls().filter((c) => c.startsWith("docker ")).every((c) => c.startsWith(`docker --host ${w.socket} `)));
+  assert.deepEqual(
+    w.calls().filter((c) => c.startsWith("launchctl ")),
+    [`launchctl bootout gui/${process.getuid()}/${START_LABEL}`],
+    "the container Office's own job only, never the earlier Office's com.pazmo.office",
+  );
+  for (const f of startFiles(w)) assert.equal(existsSync(f), false, f);
+  assert.equal(existsSync(join(w.home, ".pazmo", "office-start.log")), false);
+  // The VM (the earlier Office runs its sandboxes there), the data volume (the clones) and the image stay.
+  assert.equal(w.calls().some((c) => /^colima /.test(c) || / (volume rm|rmi|image rm|system prune)/.test(c)), false, w.calls().join("\n"));
+  assert.ok(existsSync(commandPath(w)), "it can be run again");
+  assert.match(r.stdout, /Office를 멈춥니다\n로그인할 때 Office 자동 실행을 지웠습니다\n이 Mac의 허브 연결을 끊고 Office를 지웠습니다/);
+  assert.doesNotMatch(r.stdout, /hubRevoked/, "the result is read, not shown");
+  // No tool reads anything but /dev/null.
+  assert.deepEqual(w.stdinKinds().slice(-w.calls().length).filter((l) => !l.endsWith(" char")), []);
+
+  // Run again: nothing of the Office is left to stop, and nothing is made.
+  const again = await command(w, ["mac", "disconnect"], { FAKE_STATES: "" });
+  assert.equal(again.code, 1);
+  assert.match(again.stderr, /Office 컨테이너가 없어 Office 데이터에서는 아무것도 지우지 못했습니다/);
+  assert.equal(w.docker().some((c) => /^docker (run|start|exec|rm|stop) /.test(c)), false, w.docker().join("\n"));
+});
+
+test("T8: uninstall (roll back) does the same but keeps this Mac's hub connection, and an Office stopped already is not asked to stop", async (t) => {
+  const w = await installed(t);
+  const r = await command(w, ["uninstall"], ON);
+  assert.equal(r.code, 0, r.text);
+  const docker = w.docker();
+  assert.ok(docker.includes(ONE_OFF("uninstall")), docker.join("\n"));
+  assert.equal(docker.some((c) => c.includes("container disconnect")), false);
+  assert.ok(docker.indexOf("docker stop pazmo-office") < docker.indexOf(ONE_OFF("uninstall")), "no Office runs on the data then");
+  assert.ok(docker.indexOf(ONE_OFF("uninstall")) < docker.indexOf("docker rm pazmo-office"));
+  for (const f of startFiles(w)) assert.equal(existsSync(f), false, f);
+  assert.match(r.stdout, /Office를 지웠습니다\. 이 Mac의 허브 연결은 지우지 않았습니다\. 이전 방식으로 되돌리려면 그 허브 \/mac의 설치 명령을 실행하세요\./);
+
+  // Stopped already (and only the earlier container a cut-off change left): no stop --team, the same removal.
+  const w2 = await installed(t);
+  const stopped = await command(w2, ["uninstall"], { FAKE_STATES: "pazmo-office-previous=false", FAKE_RUN_IMAGE: IMAGE });
+  assert.equal(stopped.code, 0, stopped.text);
+  assert.equal(w2.docker().some((c) => / (exec|stop) /.test(c)), false, w2.docker().join("\n"));
+  assert.ok(w2.docker().includes(ONE_OFF("uninstall")));
+  assert.deepEqual(w2.docker().filter((c) => c.startsWith("docker rm ")), ["docker rm pazmo-office-previous"]);
+});
+
+test("T8: a Task under way, an Office changing version or a stop refused otherwise changes nothing", async (t) => {
+  const w = await installed(t);
+  const busy = await command(w, ["mac", "disconnect"], { ...ON, FAKE_TASK: "1" });
+  assert.equal(busy.code, 1);
+  assert.match(busy.stderr, /Office가 일하는 중이라 아무것도 바꾸지 않았습니다\. 일이 끝난 뒤 다시 실행하세요\./);
+  const changed = () => w.docker().filter((c) => /^docker (stop|run|rm|start) /.test(c));
+  assert.deepEqual(changed(), []);
+  assert.deepEqual(w.calls().filter((c) => c.startsWith("launchctl ")), []);
+  for (const f of startFiles(w)) assert.ok(existsSync(f), f);
+
+  for (const states of ["pazmo-office-update=true pazmo-office=true", "pazmo-office-previous=true"]) {
+    const updating = await command(w, ["uninstall"], { FAKE_STATES: states, FAKE_RUN_IMAGE: IMAGE });
+    assert.equal(updating.code, 1, states);
+    assert.match(updating.stderr, /새 버전으로 바뀌는 중이라 아무것도 바꾸지 않았습니다/);
+    assert.equal(w.docker().some((c) => / (exec|stop|run|rm) /.test(c)), false, w.docker().join("\n"));
+    for (const f of startFiles(w)) assert.ok(existsSync(f), f);
+  }
+
+  const refused = await command(w, ["uninstall"], { ...ON, FAKE_FAIL_IN: "stop --team" });
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /Office를 멈추지 못해 아무것도 바꾸지 않았습니다: fake docker failed/);
+  assert.deepEqual(changed(), []);
+  for (const f of startFiles(w)) assert.ok(existsSync(f), f);
+});
+
+test("T8: with the Office VM off it is started to reach the Office's data; with no Office VM there is nothing but the start at login to remove", async (t) => {
+  const w = await installed(t);
+  const off = await command(w, ["mac", "disconnect"], { FAKE_FAIL_IN: "version --format", FAKE_STATES: "pazmo-office=false", FAKE_RUN_IMAGE: IMAGE });
+  assert.equal(off.code, 0, off.text);
+  assert.ok(w.calls().includes(VM_START), w.calls().join("\n"));
+  assert.equal(w.docker().some((c) => / (exec|stop|start) /.test(c)), false, "the Office container is not started for it");
+  assert.ok(w.docker().includes(ONE_OFF("disconnect")));
+  assert.ok(w.docker().includes("docker rm pazmo-office"));
+  // The hub was not reached (no hubRevoked true): the Office is gone, and the person is sent to /mac.
+  assert.match(off.stdout, /Office를 지웠습니다\. 허브에서는 이 Mac을 해제하지 못했으니 위의 안내대로 허브의 \/mac 화면에서 해제하세요/);
+  assert.doesNotMatch(off.stdout, /허브 연결을 끊고/);
+
+  const down = await installed(t);
+  const fails = await command(down, ["mac", "disconnect"], { FAKE_FAIL_IN: "version --format", FAKE_FAIL: "colima start", FAKE_STATES: "pazmo-office=true" });
+  assert.equal(fails.code, 1);
+  assert.match(fails.stderr, /Office VM을 켜지 못해 아무것도 바꾸지 않았습니다/);
+  for (const f of startFiles(down)) assert.ok(existsSync(f), f);
+
+  const none = await installed(t);
+  rmSync(join(none.home, ".colima", "pazmo-office"), { recursive: true });
+  const r = await command(none, ["mac", "disconnect"], { FAKE_FAIL_IN: "version --format" });
+  assert.equal(r.code, 0, r.text);
+  assert.equal(none.calls().some((c) => c.startsWith("colima ")), false, "colima start would make a new VM");
+  for (const f of startFiles(none)) assert.equal(existsSync(f), false, f);
+  assert.match(r.stdout, /Office VM이 없어 지울 Office가 없습니다[^\n]*\n허브의 \/mac 화면에서 이 Mac을 해제하세요/);
+  const u = await command(none, ["uninstall"], { FAKE_FAIL_IN: "version --format" });
+  assert.equal(u.code, 0);
+  assert.doesNotMatch(u.stdout, /해제하세요/);
+});
+
+test("T8: when the work on the Office's data fails, the Office container stays (stopped) for a run again, and the start at login is gone", async (t) => {
+  const w = await installed(t);
+  const r = await command(w, ["mac", "disconnect"], { ...ON, FAKE_FAIL_IN: "container disconnect" });
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /Office 데이터에서 마치지 못했습니다\. 위의 메시지를 확인한 뒤 다시 실행하세요: ~\/\.pazmo\/bin\/pazmo-office mac disconnect/);
+  assert.equal(w.docker().some((c) => c.startsWith("docker rm ")), false);
+  for (const f of startFiles(w)) assert.equal(existsSync(f), false, "a stopped Office must not come back at the next login");
 });
 
 // ---- E4: a Mac the earlier install line set up ----

@@ -29,6 +29,8 @@ export const CONTAINER_FILES: ContainerFiles = {
   companyCa: join(CONTAINER_SECRETS, "company-ca.pem"),
   caBundle: join(CONTAINER_SECRETS, "ca-bundle.pem"),
 };
+/** Where gh keeps its login in the image: with no keyring there, gh writes the token to this file. */
+export const CONTAINER_GH_HOSTS = join(CONTAINER_HOME, ".config", "gh", "hosts.yml");
 /** The public roots the image ships (Debian ca-certificates). */
 export const SYSTEM_CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt";
 /** The Office VM's docker daemon, as the container gets it: the sandbox of every Task runs there (Unchanged). */
@@ -137,4 +139,19 @@ export function prepareContainerCa(
     setDefaultCACertificates([...getCACertificates("default"), ...certificates]);
   }
   return certificates.length;
+}
+
+/**
+ * Removes the member's logins from the data volume (docs/stories/office-in-container.md, Personal data): the claude
+ * token and gh's login. A link is removed as a link, never followed. Says which were there; nothing of them is read.
+ */
+export function forgetContainerLogins(
+  o: { files?: Pick<ContainerFiles, "claudeToken">; ghHosts?: string } = {},
+): { claude: boolean; github: boolean } {
+  const gone = (path: string): boolean => {
+    const there = lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+    rmSync(path, { force: true });
+    return there;
+  };
+  return { claude: gone((o.files ?? CONTAINER_FILES).claudeToken), github: gone(o.ghHosts ?? CONTAINER_GH_HOSTS) };
 }
