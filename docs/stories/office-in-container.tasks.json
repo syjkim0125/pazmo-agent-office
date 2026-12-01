@@ -165,9 +165,11 @@
       "serves": [
         "Unchanged"
       ],
-      "status": "todo",
-      "commits": [],
-      "note": null
+      "status": "built",
+      "commits": [
+        "5ad29e5"
+      ],
+      "note": "PAZMO_QA_ 설정들(D21). 가짜 도구 시험으로만 확인, 실제 VM에서는 아직 안 해 봄."
     }
   ]
 }
