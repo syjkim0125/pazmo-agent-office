@@ -127,9 +127,11 @@
       "serves": [
         "E6"
       ],
-      "status": "todo",
-      "commits": [],
-      "note": "T6에서: /mac 화면의 '이 명령이 하는 일' 목록(src/hub/pages.ts mac())이 아직 Node·git·GitHub CLI·Claude Code 설치와 로그인 때 Office 시작을 말한다. E1의 다섯 단계와 이 작업의 자동 시작에 맞게 고친다(계획의 Unchanged는 설치 한 줄 명령과 [복사] 버튼만 그대로 둠)."
+      "status": "built",
+      "commits": [
+        "972ee23"
+      ],
+      "note": "새 LaunchAgent com.pazmo.office.container와 ~/.pazmo/office-start.sh(다음 로그인부터). /mac '이 명령이 하는 일' 목록을 E1에 맞춤(D17)."
     },
     {
       "id": "T8",
@@ -140,7 +142,7 @@
       ],
       "status": "todo",
       "commits": [],
-      "note": null
+      "note": "T7(D17)에서: mac disconnect는 컨테이너 안에서 돌아 Mac 쪽 ~/Library/LaunchAgents/com.pazmo.office.container.plist와 ~/.pazmo/office-start.sh를 지울 수 없다. 해제·되돌리기 경로가 이 둘을 지워야 한다(launchctl bootout 포함)."
     },
     {
       "id": "T9",
