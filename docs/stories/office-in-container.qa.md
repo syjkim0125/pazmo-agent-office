@@ -17,7 +17,7 @@ Script: qa/office-in-container.sh
 - Q8 [E6] (person). 허브 사본 `/mac` · Q1처럼 설치를 마치고 허브 사본에 연결된 실제 Mac(최종 리뷰에서 사람이) · 그 Mac을 재부팅하고 로그인 → 몇 분 안에 Office가 저절로 다시 켜지고 `/mac`의 `Office 켜짐` 칸이 통과.
 - Q9 [E7] (script). 허브 사본의 "자세한 이유" · Q1을 마친 Office에서 멈춤을 만듦(만드는 법은 Gaps): (a) 기획 단계, (b) Task · 멈춘 화면에서 "자세한 이유"를 엶 → 그 마지막 줄이 `Office <짧은 커밋>`이고, 그 커밋은 `/mac` Mac 줄의 `Office <짧은 커밋>`과 같음. 두 경우 각각.
 - Q10 [E8] (script). 별도 홈의 터미널, 허브 사본 `/mac`과 `/plans/<id>` · 공통 준비에 더해 별도 홈에: `~/.claude/settings.json`에 모든 이벤트에서 `$HOME/host-hook-ran`을 만드는 hook, `~/.claude/plugins/`에 켜진 비내장 플러그인과 그 캐시 파일; `~/.docker/config.json`에 옛 Docker 설정(`"credsStore": "desktop"`, `"currentContext": "desktop-linux"`); PATH 맨 앞에 `node`·`gh`·`claude`·`git` shim(불리면 `$HOME/host-tool-ran`에 제 이름을 적고 1로 끝남) · Q1의 설치 한 줄, 이어서 Q2의 기획 시작 → 네 칸이 모두 통과하고 기획이 `AI 질문`에 이름; `$HOME/host-hook-ran`과 `$HOME/host-tool-ran`이 없음.
-- Q11 [E9] (script). 터미널 출력, Office 기록, 허브 사본 화면과 데이터 폴더, 프로세스 명령줄 · Q1과 Q2를 하는 동안, 시험 claude 토큰과 GitHub 토큰 문자열을 알고 있음 · 두 토큰(전체와 앞 12자)을 찾음: 설치 한 줄의 터미널 출력 전체, Office 기록 전체, 허브 사본의 `/mac`·`/team`·`/plans/<id>` 응답, 허브 사본 데이터 폴더의 모든 파일(`grep -a`), 설치와 기획 동안 1초마다 모은 Mac·Colima VM·Office 컨테이너의 `ps` 명령줄 → 어디에서도 나오지 않음.
+- Q11 [E9] (script). 터미널 출력, Office 기록, 허브 사본 화면과 데이터 폴더, 프로세스 명령줄 · Q1과 Q2를 하는 동안, 시험 claude 토큰과 GitHub 토큰 문자열을 알고 있음 · 두 토큰(전체와 앞 12자)을 찾음: 설치 한 줄의 터미널 출력 전체, Office 기록 전체, 허브 사본의 `/mac`·`/team`·`/plans/<id>` 응답, 허브 사본 데이터 폴더의 모든 파일(`grep -a`), 설치와 기획 동안 1초마다 모은 Mac·Colima VM·Office 컨테이너의 `ps` 명령줄 → 어디에서도 나오지 않음. Q20을 하는 동안에도 같은 곳(그때의 Mac claude 출력 포함)에서 찾음.
 - Q12 [Unchanged] (script). 허브 사본 `/mac` · 시험 팀원 로그인, 그 팀원의 Mac 없음 · `GET /mac` → 설치 한 줄 `curl -fsSL https://hub.example.test/install.sh | sh`와 `복사` 버튼이 보임.
 - Q13 [Unchanged] (script). 허브 사본 `/mac` · 시험 팀원, docs/qa.md의 API로 시험 Mac을 짝짓고 heartbeat와 `/api/mac/link`를 보냄 · 단계마다 `/mac`을 읽음 → 네 칸 이름 `Mac 연결됨`, `Office 켜짐`, `실행기 준비됨`, `담당 레포 연결됨`이 보임; `Mac 연결됨`은 짝짓기 전 통과하지 않고 뒤에 통과; `Office 켜짐`은 180초 안의 heartbeat로 통과하고 180초 넘게 없으면 통과하지 않음; `담당 레포 연결됨`은 link 전 통과하지 않고 뒤에 통과.
 - Q14 [Unchanged] (agent). 허브 사본의 Task 화면 · Q1을 마친 Office, 그 팀원 repo의 Task 하나(AI가 `curl -sS https://example.com`과 repo 밖 `/tmp/qa-sandbox-write` 쓰기를 해 보게 하는 Task; Gaps) · Office가 Task를 가져가 실행 → Task 기록에서 두 명령이 네트워크 없음과 읽기 전용으로 실패함; Mac·Colima VM·Office 컨테이너 어디에도 `/tmp/qa-sandbox-write`가 없음.
@@ -26,9 +26,10 @@ Script: qa/office-in-container.sh
 - Q17 [quality: a11y-scan] (script). 허브 사본 `/mac`: 네 칸 모두 통과, `실행기 준비됨` 확인 중, `아직: claude 토큰이 없거나 만료됐습니다`(Q7 b); `/team`: Mac 줄 `Office <짧은 커밋> · 허브와 같음`, `Office <옛 커밋> · 일이 끝나면 새 버전으로 바뀜`(Q3·Q4) · 각 상태에서 규칙 검사 → WCAG 2.2 A·AA 위반 0.
 - Q18 [quality: narrow] (agent). Q17과 같은 `/mac`과 `/team` 상태들, 고치는 명령이 보이는 Q7 (a)~(d) 칸 포함 · 320px 폭, 글자 200% → 설치 확인 칸과 Mac 줄의 글자가 잘리지 않고 가로 스크롤이 생기지 않음.
 - Q19 [quality: states] (agent). 허브 사본 `/mac`과 `/team` · Q1(Office가 막 켜진 때와 통과 뒤), Q7 (b), Q3, Q4의 상태 · 각 상태에서 화면을 봄 → `실행기 준비됨` 칸의 확인 중·통과·로그인 필요(`아직: claude 토큰이 없거나 만료됐습니다`와 고치는 명령) 세 상태와, Mac 줄의 `허브와 같음`·`일이 끝나면 새 버전으로 바뀜` 두 상태가 각각 보임.
+- Q20 [Unchanged] (script). 별도 홈의 터미널(그 홈의 Mac claude), 허브 사본 · Q1을 마친 PL 시험 팀원(컨테이너 방식 설치, 그 홈에 Mac Office 없음), 그 PL의 담당 repo 작업 폴더; (a) 허브에 아직 없는 Story 하나, (b) 결과 승인을 기다리는 일 하나(둘 다 만드는 법은 Gaps) · 그 작업 폴더에서 Mac의 claude로 (a) `허브에 올려줘`, (b) `결과 승인해줘` → (a) claude가 올리기를 마쳤다고 답하고, 그 Story가 허브 사본의 기획·Story 화면에 보임; (b) claude가 승인을 마쳤다고 답하고, 그 일이 허브 사본에서 승인된 것으로 보임. 둘 다 오류나 "Office가 없다"는 말 없이 끝남. 두 경우 각각.
 
 ## Gaps
-- 허브 사본에 Mac을 짝짓는 방식: 라우터 모드 사본은 127.0.0.1에서 평문 HTTP로 듣고 공개 URL이 `https://hub.example.test`라서, `curl -fsSL https://<허브>/install.sh | sh`와 별도 Colima 프로필의 VM 안 Office가 사본에 닿는 주소·인증서·공개 URL을 docs/qa.md가 말하지 않음(Q1~Q11, Q14~Q19).
+- 허브 사본에 Mac을 짝짓는 방식: 라우터 모드 사본은 127.0.0.1에서 평문 HTTP로 듣고 공개 URL이 `https://hub.example.test`라서, `curl -fsSL https://<허브>/install.sh | sh`와 별도 Colima 프로필의 VM 안 Office가 사본에 닿는 주소·인증서·공개 URL을 docs/qa.md가 말하지 않음(Q1~Q11, Q14~Q20).
 - 허브가 알리는 버전을 바꾸는 시험용 설정의 이름과 방법, 그리고 그 시험 버전의 Office 이미지를 어디서 받게 하는지(Q3, Q4, Q17~Q19).
 - E3의 "1시간 안에" 확인 주기를 사본에서 줄일 수 있는지; 없으면 Q3·Q4는 한 번에 최대 1시간을 기다림.
 - Office 이미지를 어디서 받는지(레지스트리 또는 로컬 빌드)와, 별도 Colima 프로필에서 그것을 지우는 방법(Q1, Q7 a).
@@ -42,6 +43,8 @@ Script: qa/office-in-container.sh
 - Office 이미지가 없을 때 `실행기 준비됨` 칸의 정확한 문구(계획은 토큰과 인증서의 예만 줌)(Q7 a).
 - 네트워크 접근과 repo 밖 쓰기를 해 보게 하는 Task를 사본에서 만들어 돌리는 방법과, 그것이 쓸 수 있는 시험 repo(Q14).
 - 시험용 팀 계정의 claude 구독 사용량을 보는 화면과 그 로그인(Q16).
+- 별도 홈에서 PL이 쓰는 Mac의 claude를 어떻게 두는지(설치 한 줄은 Mac에 claude를 깔지 않으므로, 이미 있는 claude를 시험용 팀 계정 토큰으로 사람 없이 로그인시키는 방법)와, 그것을 대화 없이(`claude -p` 등) 부를 수 있는지(Q20).
+- 허브에 올릴 Story를 PL 작업 폴더에 두는 방법과 올린 뒤 허브의 어느 화면에 어떤 문구로 보이는지, 결과 승인을 기다리는 일을 사본에서 만드는 방법과 승인 뒤 허브가 보이는 정확한 문구(Q20).
 
 ---
 Status: Approved
