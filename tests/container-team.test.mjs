@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { containerTeamCommand, finishFromMac, recordFromInput, splitUploadInput, uploadFromMac } from "../src/cli/container-team.ts";
+import { containerTeamCommand, finishFromMac, readFinishInput, recordFromInput, splitUploadInput, uploadFromMac } from "../src/cli/container-team.ts";
 import { finishRecordPath, runFinish } from "../src/team/finish.ts";
 import { macLinkOf } from "../src/team/upload.ts";
 import { CONTAINER_MARKER } from "../src/runtime/container.ts";
@@ -102,6 +102,17 @@ function fakeLink(view = viewOf()) {
   return l;
 }
 const MAC_RECORD = "/Users/pl/.pazmo/approvals/story-7-g4.json";
+
+test("the record the Mac sends is read up to its real limit, and one past it is refused naming that limit", async () => {
+  const record = Buffer.concat([Buffer.from("record\n"), Buffer.alloc(1024 * 1024, 0x61)]);
+  assert.deepEqual(await readFinishInput(Readable.from([record])), record);
+  await assert.rejects(readFinishInput(Readable.from([record, Buffer.alloc(16, 0x61)])), (error) => {
+    assert.equal(error.code, "FINISH_RECORD");
+    assert.match(error.message, /1MB를 넘습니다/);
+    assert.doesNotMatch(error.message, /64KB/);
+    return true;
+  });
+});
 
 test("container finish: the record the PL's claude writes is the Mac's; it is here for one run only, and once the hub took it the Mac is told its new name", async (t) => {
   const root = scratch(t);

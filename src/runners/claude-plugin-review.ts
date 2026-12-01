@@ -112,9 +112,24 @@ export async function readClaudeUntil<T>(
         resolve(value);
       };
       abort?.addEventListener("abort", aborted, { once: true });
-      // Its last lines may still be on their way when it exits: the read ends once its output has closed too.
+      /** One line of its output: the value it gives, or undefined. */
+      const read = (line: string): T | undefined => {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(line);
+        } catch {
+          return undefined; // Not a JSON line.
+        }
+        return pick(parsed);
+      };
+      // Its last lines may still be on their way when it exits: the read ends once its output has closed too, and its
+      // last line counts even without a newline after it.
       const closed = new Promise<void>((done) => child.stdout.once("close", () => done()));
-      Promise.all([exited, closed]).then(() => settle(null));
+      Promise.all([exited, closed]).then(() => {
+        const last = buffer.trim() ? read(buffer) : undefined;
+        buffer = "";
+        settle(last === undefined ? null : last);
+      });
       child.once("error", () => settle(null));
       child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
         buffer += chunk;
@@ -122,13 +137,7 @@ export async function readClaudeUntil<T>(
         while ((i = buffer.indexOf("\n")) >= 0) {
           const line = buffer.slice(0, i);
           buffer = buffer.slice(i + 1);
-          let parsed: unknown;
-          try {
-            parsed = JSON.parse(line);
-          } catch {
-            continue; // Not a JSON line.
-          }
-          const value = pick(parsed);
+          const value = read(line);
           if (value !== undefined) return settle(value);
         }
       });

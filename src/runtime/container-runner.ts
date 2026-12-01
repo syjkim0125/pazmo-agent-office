@@ -1,11 +1,10 @@
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { digest } from "../core/candidates.ts";
 import { probeClaudeLogin } from "../runners/claude-login-probe.ts";
 import type { ClaudeReach } from "../runners/claude-login-probe.ts";
 import { dockerClient } from "../runners/container-verifier.ts";
 import type { CommandResult } from "../runners/command.ts";
-import { CONTAINER_DOCKER_SOCKET, CONTAINER_FILES, companyCertificates, readClaudeToken } from "./container.ts";
+import { CONTAINER_DOCKER_SOCKET, CONTAINER_FILES, CONTAINER_HOME, companyCertificates, readClaudeToken } from "./container.ts";
 import type { ContainerFiles } from "./container.ts";
 import { usable } from "./runner-settings.ts";
 import type { RunnerCatalog } from "./runner-settings.ts";
@@ -37,8 +36,9 @@ export function selfContainerId(mountinfo: string): string | null {
 
 /**
  * Whether the image this container was started from is still on the Office VM's docker, under the reference it was
- * started with: `missing` once it is gone (removed or untagged), `unreached` when docker does not answer about this
- * container, `unknown` when this container cannot tell which it is.
+ * started with: `missing` once docker says it has no such image (removed or untagged), `unreached` when docker does
+ * not answer about this container or that image (a timeout, a daemon error), `unknown` when this container cannot
+ * tell which it is.
  */
 export async function officeImageState(run: DockerRun, id: string | null): Promise<"present" | "missing" | "unreached" | "unknown"> {
   if (id === null) return "unknown";
@@ -46,13 +46,16 @@ export async function officeImageState(run: DockerRun, id: string | null): Promi
   const reference = self.stdout.trim();
   if (self.exitCode !== 0 || self.error || !reference) return "unreached";
   const image = await run(["image", "inspect", reference, "--format", "{{.Id}}"], 10000);
-  return image.exitCode === 0 && !image.error ? "present" : "missing";
+  if (image.exitCode === 0 && !image.error) return "present";
+  // Only docker's own answer that the image is not there is a missing image; anything else says nothing about it.
+  return !image.error && !image.timedOut && /no such image/i.test(`${image.stderr}${image.stdout}`) ? "missing" : "unreached";
 }
 
 export type ContainerRunnerDeps = {
   /** Today's runner discovery (the team Office's shared one). */
   catalog: () => Promise<RunnerCatalog>;
   now: () => number;
+  /** Where the probe's claude runs: the image user's home (CONTAINER_HOME), the volume the token and logins are in. */
   home?: string;
   files?: ContainerFiles;
   /** The Office VM's docker; default the image's docker on the mounted socket. */
@@ -72,7 +75,8 @@ export type ContainerRunnerDeps = {
  * `LOGIN_CHECK_TTL_MS` passed (D9).
  */
 export function createContainerRunnerCheck(d: ContainerRunnerDeps): () => Promise<ContainerRunnerKind | null> {
-  const home = d.home ?? homedir();
+  // The image's user's home, as the install line's check has it: the team service's own HOME is its data folder's.
+  const home = d.home ?? CONTAINER_HOME;
   const files = d.files ?? CONTAINER_FILES;
   const docker = d.docker ?? (() => dockerClient(CONTAINER_DOCKER_SOCKET));
   const mountinfo = d.mountinfo ?? (() => readFileSync("/proc/self/mountinfo", "utf8"));

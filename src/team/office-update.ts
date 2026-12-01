@@ -389,7 +389,7 @@ async function containerStatus(run: DockerRun, container: string): Promise<{ sta
 
 /**
  * `container replace --from <id> --to <commit>`, in the replacer: the Office container `from` is stopped (its own
- * `stop --team` first, which refuses while a Task runs, as the install line's change does), kept as OFFICE_PREVIOUS,
+ * `stop --team --hold` first, which refuses while a Task runs, as the install line's change does), kept as OFFICE_PREVIOUS,
  * and the Office container is started on the image of `to` with the D10 options. Once its team Office says it runs `to`,
  * the old container is removed and its image left for the new Office to remove; otherwise the new one is removed and
  * the old one started again. Every outcome but success is recorded for the Office to report and wait out.
@@ -434,7 +434,8 @@ export async function replaceOfficeContainer(o: ReplaceRun): Promise<{ replaced:
     return failed(`지난번에 바꾸다 남은 컨테이너를 지우지 못했습니다(${why(stale)})`, REPLACE_RETRY_MS);
 
   say(`Office를 ${from ? shortCommit(from) : "알 수 없는 버전"}에서 ${short}로 바꿉니다`);
-  const stopped = await run(["exec", OFFICE_CONTAINER, "pazmo-office", "stop", "--team"], 120000);
+  // Held: the container's main process does not start the Office again before `docker stop` (stopTeam).
+  const stopped = await run(["exec", OFFICE_CONTAINER, "pazmo-office", "stop", "--team", "--hold"], 120000);
   if (!good(stopped)) {
     // A Task that started meanwhile refuses the stop: the Office runs on, and changes once it is idle again.
     if (/TASK_ACTIVE/.test(`${stopped.stderr}${stopped.stdout}`)) return failed("Office가 일하는 중이라 바꾸지 않았습니다", 0);

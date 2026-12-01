@@ -203,6 +203,14 @@ D23. "지금 방식으로 설치된 Mac"(T11 `scripts/qa-earlier-office.mjs`)은
 - To reverse: cheap
 - Kept true by: tests/qa-fixtures.test.mjs
 
+D24. 컨테이너를 바꾸거나 지우려고 Office를 멈출 때(교체기, 설치 한 줄, Mac 쪽 `~/.pazmo/bin/pazmo-office mac disconnect|uninstall`)는 `stop --team --hold`로 멈춘다. 그러면 볼륨의 `team/container-hold.json`이 남아 있는 동안 컨테이너의 주 프로세스(`container run`)는 팀 Office를 다시 켜지 않고, 다른 팀 시작(`up --team`, `mac restart`)도 시작 잠금 안에서 `OFFICE_HELD`로 거절된다. 멈추기가 거절되면(`TASK_ACTIVE`) 그 표시는 바로 지워진다. 표시는 그 컨테이너와 함께 끝난다: 새 주 프로세스(새 컨테이너, 되돌리기로 다시 켠 옛 컨테이너)가 지우고, 부른 쪽이 `docker stop`에 실패해 남긴 것은 5분 뒤 효력이 없어져 Office가 다시 켜진다      Status: proposed
+- Chosen: `stop --team`에 `--hold`를 더함(멈추기 전에 쓰고, 멈춘 뒤 다시 써서 5분이 그때부터 셈)
+- Instead of: 컨테이너의 SIGTERM이 `TASK_ACTIVE`를 확인하는 멈추기를 하게 하기(`docker stop`은 거절을 받을 수 없어 30초 뒤 SIGKILL로 Task를 끊음); 표시를 시간 제한 없이 두기(`docker stop`이 실패하면 그 컨테이너의 Office가 다시 켜지지 않음); 컨테이너 안의 모든 `stop --team`이 붙들게 하기(`mac restart`의 멈춤 뒤 다시 켜기가 거절됨)
+- Because: E3("일하는 중인 Office는 그 일이 끝난 뒤 바뀌고"): `stop --team`과 `docker stop` 사이에 주 프로세스가 5초마다 보고 Office를 다시 켜면, 그 Office가 가져간 Task나 기획 단계를 `docker stop`이 끊고 두 번째 교체기를 띄울 수 있음. D10·D15·D18의 멈추는 순서는 그대로
+- You would notice it is wrong if: 교체·설치 한 줄·해제 뒤 Office 기록에 바뀌기 직전 `Office … 켜짐`이 한 번 더 보이거나 하던 Task가 끊김, 또는 `docker stop`이 실패한 뒤 몇 분이 지나도 `/mac`이 꺼짐을 보임
+- To reverse: cheap
+- Kept true by: tests/office-container.test.mjs(hold 시험들), tests/office-update.test.mjs, tests/hub-installer.test.mjs
+
 ## Flags
 - F1. Task 화면의 "쉬는 중" 문구(`src/hub/story-pages.ts` `waitText`, `src/hub/store.ts` `WAIT_DETAIL`)는 계획이 그대로 두는 화면인데, 이번 변경으로 틀리거나 날것이 된다. `claude: login`·`not_ready`는 여전히 "Mac 터미널에서 claude를 실행해 로그인…"이라고 하고, 새 `image`·`ca`·`network`는 "쉬는 중입니다(claude: ca)"처럼 나온다.
   - Options: (a) 그 문구가 `/mac`과 설치 한 줄을 가리키게 고치고 새 종류를 `WAIT_DETAIL`에 더함 / (b) 그대로 둠

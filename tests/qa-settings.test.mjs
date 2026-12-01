@@ -131,7 +131,7 @@ test("D21: the replacer changes the Office under QA's names, starts it with the 
     "container inspect --format {{.Id}} {{.Config.Image}} pazmo-qa",
     `image inspect --format {{index .Config.Labels "org.opencontainers.image.revision"}} ${image}`,
     "rm pazmo-qa-previous",
-    "exec pazmo-qa pazmo-office stop --team",
+    "exec pazmo-qa pazmo-office stop --team --hold",
     "stop pazmo-qa",
     "rename pazmo-qa pazmo-qa-previous",
     officeRunArgs(image, 991, QA).join(" "),

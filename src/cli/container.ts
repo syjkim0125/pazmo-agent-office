@@ -90,6 +90,8 @@ export type ContainerRunDeps = {
   status: () => Promise<{ status: string }>;
   /** Stops the team Office now, a Task under way or not: the container is stopping. */
   stop: () => Promise<void>;
+  /** Whether a stop for replacing or removing this container holds the team Office off (`stop --team --hold`). */
+  held?: () => boolean;
   say?: (line: string) => void;
   sleep?: (ms: number) => Promise<void>;
   /** How often a running Office is looked at, and how long after a start that could not happen one is tried again. */
@@ -102,7 +104,8 @@ export type ContainerRunDeps = {
  * It starts it as `up --team` does; while it runs, it looks every `watchMs` whether it still does, and starts it again
  * when it stopped (a `mac restart` that stops it starts it itself; whichever start comes second finds it running). A
  * start that cannot happen yet (no Hub connection, a VM not ready) is said once per reason and tried again after
- * `retryMs`. `stopping` ends it: the Office is stopped and this resolves.
+ * `retryMs`. While a stop for replacing or removing this container holds the Office off (`held`), it is not started
+ * again: the container is about to stop. `stopping` ends it: the Office is stopped and this resolves.
  */
 export async function runContainerOffice(d: ContainerRunDeps, stopping: AbortSignal): Promise<void> {
   const say = d.say ?? ((line: string) => console.error(line));
@@ -123,19 +126,25 @@ export async function runContainerOffice(d: ContainerRunDeps, stopping: AbortSig
     } catch {
       running = false;
     }
-    if (!running && !stopping.aborted) {
+    const held = !running && (d.held?.() ?? false);
+    if (!running && !held && !stopping.aborted) {
       try {
         await d.up();
         said = null;
         running = true;
       } catch (error) {
+        // A hold that came while the start waited for its lock: the same as one seen before.
+        if (error instanceof OfficeError && error.code === "OFFICE_HELD") {
+          await sleep(watchMs);
+          continue;
+        }
         const line =
           error instanceof OfficeError ? `${error.code}: ${error.message}` : error instanceof Error ? error.message : String(error);
         if (line !== said) say(`팀 Office를 켜지 못했습니다 — ${line} (${Math.round(retryMs / 1000)}초 뒤 다시 시도합니다)`);
         said = line;
       }
     }
-    await sleep(running ? watchMs : retryMs);
+    await sleep(running || held ? watchMs : retryMs);
   }
   await d.stop().catch((error) => say(`팀 Office를 멈추지 못했습니다 — ${error instanceof Error ? error.message : String(error)}`));
 }

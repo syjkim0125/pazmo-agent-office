@@ -215,7 +215,7 @@ main() {
   }
 
   # The Office container on this image: kept when it already runs it. Another version is replaced, but never under a
-  # Task (stop --team refuses while one runs).
+  # Task (stop --team refuses while one runs); --hold keeps the container from starting its Office again before it stops.
   office_on() {
     NOW="$(office_docker container inspect --format '{{.Config.Image}} {{.State.Running}}' "$CONTAINER" 2>/dev/null </dev/null || true)"
     case "$NOW" in
@@ -223,7 +223,7 @@ main() {
         echo "Office가 이 버전으로 이미 켜져 있습니다."
         return 0 ;;
       *" true")
-        if ! office_docker exec "$CONTAINER" pazmo-office stop --team >/dev/null </dev/null; then
+        if ! office_docker exec "$CONTAINER" pazmo-office stop --team --hold >/dev/null </dev/null; then
           echo "Office가 일하는 중이라 새 버전으로 바꾸지 않았습니다. 일이 끝난 뒤 설치 명령을 다시 실행하세요." >&2
           return 1
         fi
@@ -581,9 +581,10 @@ if [ -z "$IMAGE" ]; then
   exit 1
 fi
 
-# Stopped the way the install line stops it: a Task under way refuses, and then nothing has changed.
+# Stopped the way the install line stops it: a Task under way refuses, and then nothing has changed. --hold keeps the
+# container from starting its Office again before it stops.
 if [ "$(state "$CONTAINER")" = true ]; then
-  if ! OUT="$(office_docker exec "$CONTAINER" pazmo-office stop --team 2>&1 >/dev/null)"; then
+  if ! OUT="$(office_docker exec "$CONTAINER" pazmo-office stop --team --hold 2>&1 >/dev/null)"; then
     case "$OUT" in
       *'"code":"TASK_ACTIVE"'*)
         echo "Office가 일하는 중이라 아무것도 바꾸지 않았습니다. 일이 끝난 뒤 다시 실행하세요." >&2 ;;

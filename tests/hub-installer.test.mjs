@@ -137,9 +137,10 @@ case "$name" in
         # A container of its own: what its command printed (its JSON result).
         if [ -n "\${FAKE_RUN_OUT:-}" ]; then echo "$FAKE_RUN_OUT"; fi ;;
       "exec pazmo-office")
-        # The Office in the container refuses stop --team while FAKE_TASK says a Task runs, as the real one does.
+        # The Office in the container refuses stop --team while FAKE_TASK says a Task runs, as the real one does. The
+        # install line and the Mac command stop it held, so that the container does not start it again (--hold).
         case "$*" in
-          *" stop --team")
+          *" stop --team --hold")
             if [ -n "\${FAKE_TASK:-}" ]; then echo '{"code":"TASK_ACTIVE","error":"A Task is running."}' >&2; exit 1; fi ;;
           *" team upload --guide" | *" team finish --guide")
             # The image's guide: FAKE_LOG.guide.<upload|finish> when a test wrote one, else a small one of that name.
@@ -497,8 +498,8 @@ test("a run again keeps the Office container on this image, replaces another ver
   assert.equal(r2.code, 0, r2.text);
   const d = old.docker();
   const at = (c) => d.findIndex((x) => x.startsWith(c));
-  assert.ok(at("docker exec pazmo-office pazmo-office stop --team") >= 0, d.join("\n"));
-  assert.ok(at("docker stop pazmo-office") > at("docker exec pazmo-office pazmo-office stop --team"));
+  assert.ok(at("docker exec pazmo-office pazmo-office stop --team --hold") >= 0, d.join("\n"));
+  assert.ok(at("docker stop pazmo-office") > at("docker exec pazmo-office pazmo-office stop --team --hold"));
   assert.ok(at("docker rm pazmo-office") > at("docker stop pazmo-office"));
   assert.ok(at("docker run -d --name pazmo-office") > at("docker rm pazmo-office"));
 
@@ -771,7 +772,7 @@ test("T8: mac disconnect stops the Office as the install line does, stops its st
     "docker container inspect --format {{.State.Running}} pazmo-office-previous",
     "docker container inspect --format {{.Config.Image}} pazmo-office",
     "docker container inspect --format {{.State.Running}} pazmo-office",
-    "docker exec pazmo-office pazmo-office stop --team",
+    "docker exec pazmo-office pazmo-office stop --team --hold",
     "docker stop pazmo-office",
     ONE_OFF("disconnect"),
     "docker container inspect --format {{.State.Running}} pazmo-office",

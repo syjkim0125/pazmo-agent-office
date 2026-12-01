@@ -8,7 +8,7 @@ import { openLeanDb } from "../lean/schema.ts";
 import { printable, readLinkConfig } from "../runtime/hub-link.ts";
 import type { LiveConfig } from "../runtime/live.ts";
 import { keptClaudeBlock, loadRunnerCatalog } from "../runtime/runner-settings.ts";
-import { inOfficeContainer } from "../runtime/container.ts";
+import { CONTAINER_HOME, inOfficeContainer } from "../runtime/container.ts";
 import { createContainerRunnerCheck } from "../runtime/container-runner.ts";
 import type { ContainerRunnerKind } from "../runtime/container-runner.ts";
 import type { RunnerCatalog } from "../runtime/runner-settings.ts";
@@ -557,7 +557,13 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
   const containerRunner =
     c.containerRunner ??
     (live && inOfficeContainer()
-      ? createContainerRunnerCheck({ catalog: () => discovery.load(), now: clock, abort: checksStop.signal })
+      ? createContainerRunnerCheck({
+          catalog: () => discovery.load(),
+          now: clock,
+          // The image user's home, where the install line probes too: never this service's own HOME (its data folder).
+          home: c.live?.userHome ?? CONTAINER_HOME,
+          abort: checksStop.signal,
+        })
       : undefined);
   /** The runner check under way: a second ask waits for it rather than start its CLIs again. */
   let checking: Promise<void> | null = null;

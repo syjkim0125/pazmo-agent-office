@@ -15,7 +15,7 @@ import {
   readClaudeToken,
   toolContainerEnv,
 } from "../src/runtime/container.ts";
-import { forgetEarlierContainer, serviceEnv } from "../src/cli/lifecycle.ts";
+import { HOLD_MS, forgetEarlierContainer, serviceEnv, start, stopTeam, teamHeld } from "../src/cli/lifecycle.ts";
 import { runContainerOffice } from "../src/cli/container.ts";
 import { initTeam, OfficeError } from "../src/cli/project.ts";
 import { dockerClient } from "../src/runners/container-verifier.ts";
@@ -107,6 +107,21 @@ test("the team service gets the image's marker in the image only; the lean servi
   assert.equal(serviceEnv("lean", "/d", { ...IN })[CONTAINER_MARKER], undefined);
 });
 
+test("in the image the team service gets the QA settings the container was given (D21); outside it, and the lean service, never", () => {
+  const qa = {
+    PAZMO_QA_NAME: "pazmo-qa-a1",
+    PAZMO_QA_IMAGE_REPOSITORY: "localhost:5000/pazmo-office",
+    PAZMO_QA_UPDATE_RETRY_SECONDS: "60",
+    PAZMO_QA_FAILING_CLAUDE: "1",
+  };
+  const env = serviceEnv("team", "/d", { ...IN, ...qa, PAZMO_QA_TOKEN_STDIN: "1" });
+  for (const [name, value] of Object.entries(qa)) assert.equal(env[name], value, name);
+  assert.equal(env.PAZMO_QA_TOKEN_STDIN, undefined, "the token setting stays with its one command");
+  assert.equal(Object.keys(serviceEnv("team", "/d", qa)).some((n) => n.startsWith("PAZMO_QA_")), false);
+  assert.equal(Object.keys(serviceEnv("lean", "/d", { ...IN, ...qa })).some((n) => n.startsWith("PAZMO_QA_")), false);
+  assert.throws(() => serviceEnv("team", "/d", { ...IN, PAZMO_QA_NAME: "pazmo-office" }), { code: "QA_SETTING" });
+});
+
 test("in the image the docker client is the image's docker on the mounted socket, never a Mac's", async () => {
   await inImage(() => {
     assert.throws(() => dockerClient("/Users/u/.colima/pazmo-office/docker.sock"), /dedicated Pazmo VM socket/);
@@ -169,6 +184,62 @@ test("the image's main process starts the team Office, watches it, starts it aga
   assert.equal(said.length, 1, said.join("\n"));
   assert.match(said[0], /NO_REPOS: not connected/);
   assert.equal(stops, 1);
+});
+
+test("while a stop for replacing or removing the container holds the Office off, the main process does not start it again", async () => {
+  const stopping = new AbortController();
+  const said = [];
+  let ups = 0;
+  let held = true;
+  let ticks = 0;
+  const refusals = [new OfficeError("OFFICE_HELD", "held")];
+  await runContainerOffice(
+    {
+      up: async () => {
+        ups++;
+        const refusal = refusals.shift();
+        if (refusal) throw refusal;
+      },
+      status: async () => ({ status: "stopped" }),
+      stop: async () => {},
+      held: () => held,
+      say: (line) => said.push(line),
+      sleep: async (ms) => {
+        ticks++;
+        assert.equal(ms, 5000, "held, it looks again as often as at a running Office");
+        if (ticks === 3) held = false; // the hold ran out: the container did not stop after all
+        if (ticks === 5) stopping.abort();
+      },
+    },
+    stopping.signal,
+  );
+  assert.equal(ups, 2, "none while held; then a start that a hold taken meanwhile refused, and the next");
+  assert.deepEqual(said, [], "a hold is no failure to say");
+});
+
+test("stop --team --hold: no team start runs until the container stops; a refused stop takes its hold back; a new container clears it", async (t) => {
+  const { root } = scratch(t);
+  const clock = Date.now(); // a start reads the real clock
+  assert.equal(teamHeld(root, clock), false);
+  assert.deepEqual(await stopTeam(root, { hold: true, now: () => clock }), { status: "stopped", execution: "locked" });
+  assert.equal(teamHeld(root, clock), true);
+  const p = initTeam(root);
+  await assert.rejects(start(p, 0, undefined, "team", { installed: () => true }), { code: "OFFICE_HELD" });
+  assert.equal(existsSync(join(p.dataDir, "start.lock")), false, "the start lock is let go");
+  assert.equal(teamHeld(root, clock + HOLD_MS - 1), true);
+  assert.equal(teamHeld(root, clock + HOLD_MS), false, "a hold its caller left behind runs out");
+  forgetEarlierContainer(root);
+  assert.equal(teamHeld(root, clock), false, "the container's next main process clears it");
+
+  // A stop that fails (here a start under way holds the start lock) leaves no hold behind.
+  mkdirSync(join(p.dataDir, "start.lock"));
+  writeFileSync(join(p.dataDir, "start.lock", "pid"), String(process.pid));
+  await assert.rejects(stopTeam(root, { hold: true, now: () => clock }), { code: "UNKNOWN" });
+  assert.equal(teamHeld(root, clock), false);
+  // Without --hold nothing is held.
+  rmSync(join(p.dataDir, "start.lock"), { recursive: true });
+  await stopTeam(root);
+  assert.equal(teamHeld(root, clock), false);
 });
 
 test("a new container forgets the team Office state an earlier container left: its pids mean nothing here", (t) => {

@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { claudeReachOf, probeClaudeLogin, PROBE_MODEL } from "../src/runners/claude-login-probe.ts";
 import { LOGIN_CHECK_TTL_MS, createContainerRunnerCheck, officeImageState, selfContainerId } from "../src/runtime/container-runner.ts";
+import { CONTAINER_HOME } from "../src/runtime/container.ts";
 
 const TOKEN = "sk-ant-oat01-test-only-not-a-real-token-0123456789";
 const CERT = "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIUQ29tcGFueVRlc3RPbmx5\n-----END CERTIFICATE-----";
@@ -83,6 +84,37 @@ test("probeClaudeLogin starts claude the way Office does with the cheapest model
   assert.equal(await probeClaudeLogin(fakeClaude(root, [init]), root, { timeoutMs: 10000 }), "network");
   assert.equal(await probeClaudeLogin(fakeClaude(root, [init], "while :; do sleep 1; done"), root, { timeoutMs: 1500 }), "network", "no answer in time");
   assert.equal(await probeClaudeLogin(join(root, "nowhere"), root, { timeoutMs: 5000 }), "not_ready");
+  // Its last line counts even when no newline follows it before it exits.
+  const unterminated = fakeClaude(root, [init], `printf '%s' '${JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "ok" })}'\nexit 0`);
+  assert.equal(await probeClaudeLogin(unterminated, root, { timeoutMs: 10000 }), "ok");
+  const refusedLast = fakeClaude(root, [init], `printf '%s' '${JSON.stringify(refused("authentication_failed"))}'\nexit 0`);
+  assert.equal(await probeClaudeLogin(refusedLast, root, { timeoutMs: 10000 }), "login");
+});
+
+test("createContainerRunnerCheck probes claude in the image user's home by default, never the service's own HOME", async (t) => {
+  const root = scratch(t);
+  const files = { claudeToken: join(root, "claude-oauth-token"), companyCa: join(root, "company-ca.pem"), caBundle: join(root, "ca-bundle.pem") };
+  writeFileSync(files.claudeToken, `${TOKEN}\n`, { mode: 0o600 });
+  const homes = [];
+  const check = createContainerRunnerCheck({
+    catalog: async () => ({
+      installs: {
+        claude: { runner: "claude", status: "ready", path: "/usr/local/bin/claude", version: "2.1.280", sha256: "a".repeat(64), loggedIn: true, hint: "" },
+        codex: { runner: "codex", status: "missing", loggedIn: false, hint: "" },
+      },
+      models: {},
+    }),
+    now: () => 0,
+    files,
+    mountinfo: () => MOUNTINFO,
+    docker: () => ({
+      run: async (args) => ({ exitCode: 0, signal: null, stderr: "", timedOut: false, error: null, stdout: args[0] === "container" ? "pazmo-office:local" : "sha256:abc" }),
+      dispose: () => {},
+    }),
+    probe: async (binary, home) => (homes.push(home), "ok"),
+  });
+  assert.equal(await check(), null);
+  assert.deepEqual(homes, [CONTAINER_HOME]);
 });
 
 test("selfContainerId and officeImageState: the image this container was started from, on the Office VM's docker", async () => {
@@ -100,7 +132,13 @@ test("selfContainerId and officeImageState: the image this container was started
     ["container", "inspect", ID, "--format", "{{.Config.Image}}"],
     ["image", "inspect", ref, "--format", "{{.Id}}"],
   ]);
-  assert.equal(await officeImageState(docker((args) => (args[0] === "container" ? { stdout: ref } : { exitCode: 1, stderr: "No such image" })), ID), "missing");
+  assert.equal(await officeImageState(docker((args) => (args[0] === "container" ? { stdout: ref } : { exitCode: 1, stderr: `Error: No such image: ${ref}` })), ID), "missing");
+  // The image's answer that is not docker's "no such image" says nothing about the image: a daemon error, a timeout.
+  const image = (answer) => docker((args) => (args[0] === "container" ? { stdout: ref } : answer));
+  assert.equal(await officeImageState(image({ exitCode: 1, stderr: "Error response from daemon: i/o timeout" }), ID), "unreached");
+  assert.equal(await officeImageState(image({ exitCode: null, timedOut: true, error: "timed out" }), ID), "unreached");
+  assert.equal(await officeImageState(image({ exitCode: 1, timedOut: true, stderr: "No such image" }), ID), "unreached");
+  assert.equal(await officeImageState(image({ exitCode: null, error: "spawn ENOENT" }), ID), "unreached");
   assert.equal(await officeImageState(docker(() => ({ exitCode: 1, stderr: "Cannot connect to the Docker daemon" })), ID), "unreached");
   assert.equal(await officeImageState(docker(() => ({ exitCode: null, error: "spawn ENOENT" })), ID), "unreached");
   assert.equal(await officeImageState(present, null), "unknown");
@@ -125,7 +163,7 @@ test("createContainerRunnerCheck: the first problem that holds, and the login tu
     docker: () => ({
       run: async (args) => ({
         exitCode: args[0] === "image" && image === "missing" ? 1 : image === "unreached" ? 1 : 0,
-        signal: null, stderr: "", timedOut: false, error: null,
+        signal: null, stderr: args[0] === "image" && image === "missing" ? "Error: No such image: pazmo-office:local" : "", timedOut: false, error: null,
         stdout: args[0] === "container" ? "pazmo-office:local" : "sha256:abc",
       }),
       dispose: () => disposed.push(1),

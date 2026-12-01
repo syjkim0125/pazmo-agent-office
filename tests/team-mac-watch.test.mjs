@@ -518,6 +518,28 @@ test("spawnMacRestart runs mac restart --data-dir <root> detached with the perso
   assert.match(readFileSync(log, "utf8"), /ENOENT/);
 });
 
+test("in the Office image a restart gets the image's marker and the QA settings the container was given (D21), never the token setting", (t) => {
+  const root = tempRoot(t);
+  mkdirSync(teamDir(root), { recursive: true });
+  const envs = [];
+  const fake = (command, args, options) => {
+    envs.push(options.env);
+    return { once() {}, on() {}, unref() {} };
+  };
+  const qa = {
+    PAZMO_QA_NAME: "pazmo-qa",
+    PAZMO_QA_IMAGE_REPOSITORY: "localhost:5000/pazmo-office",
+    PAZMO_QA_UPDATE_RETRY_SECONDS: "60",
+    PAZMO_QA_FAILING_CLAUDE: "1",
+  };
+  const host = { pathEnv: "/usr/local/bin:/usr/bin:/bin", home: "/home/node" };
+  spawnMacRestart(root, host, fake, { env: { PAZMO_OFFICE_CONTAINER: "1", ...qa, PAZMO_QA_TOKEN_STDIN: "1" } });
+  assert.deepEqual(envs[0], { PATH: host.pathEnv, HOME: host.home, LANG: "en_US.UTF-8", PAZMO_OFFICE_CONTAINER: "1", ...qa });
+  // Outside the image none of it, as before.
+  spawnMacRestart(root, host, fake, { env: { ...qa } });
+  assert.deepEqual(Object.keys(envs[1]).sort(), ["HOME", "LANG", "PATH"]);
+});
+
 test("a restart runs on Homebrew's node once an upgrade removed the running one", (t) => {
   const root = tempRoot(t);
   mkdirSync(teamDir(root), { recursive: true });

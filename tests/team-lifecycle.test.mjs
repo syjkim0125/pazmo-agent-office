@@ -271,6 +271,10 @@ test("--team cannot be combined with --project or --lean and is for start, up, s
     ["doctor", "--team"],
     ["hub-link", "--team"],
     ["team", "list", "--team"],
+    // --hold is stop --team's only.
+    ["stop", "--hold"],
+    ["status", "--team", "--hold"],
+    ["up", "--team", "--hold"],
   ]) {
     const result = call(f, ...args);
     assert.equal(result.status, 1, args.join(" "));

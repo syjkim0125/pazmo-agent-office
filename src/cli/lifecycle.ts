@@ -31,6 +31,7 @@ import { assertNotInTeam, assertReposPresent, readTeam } from "../team/registry.
 import type { Project } from "./project.ts";
 import type { LiveConfig } from "../runtime/live.ts";
 import { CONTAINER_MARKER, inOfficeContainer } from "../runtime/container.ts";
+import { qaServiceEnv } from "../runtime/qa-settings.ts";
 
 /** The engines this version starts. */
 const STARTED = ["lean", "team"] as const;
@@ -55,7 +56,8 @@ type Running = {
 /** A service's own environment: Office's HOME and TMPDIR and a short PATH (the native Office reads task diffs with
  * git). The team service also gets the extra CA file of `env` (an absolute path only): its Mac heartbeat and repo
  * check call a Hub that may sit behind it; and, in the Office image, the image's marker (src/runtime/container.ts),
- * so that its runners and tools are the image's. */
+ * so that its runners and tools are the image's, and the QA settings the container was given (D21), so that it runs
+ * under QA's names, registry and waits as the container does. */
 export function serviceEnv(engine: Engine, dataDir: string, env: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const extraCa = engine === "team" ? extraCaCerts(env) : undefined;
   return {
@@ -64,7 +66,7 @@ export function serviceEnv(engine: Engine, dataDir: string, env: NodeJS.ProcessE
     TMPDIR: join(dataDir, "tmp"),
     LANG: "en_US.UTF-8",
     ...(extraCa ? { NODE_EXTRA_CA_CERTS: extraCa } : {}),
-    ...(engine === "team" && inOfficeContainer(env) ? { [CONTAINER_MARKER]: "1" } : {}),
+    ...(engine === "team" && inOfficeContainer(env) ? { [CONTAINER_MARKER]: "1", ...qaServiceEnv(env) } : {}),
   };
 }
 /** The last words of an UNKNOWN: the file whose removal lets Office start again, for a person who knows no Office
@@ -422,6 +424,9 @@ export async function start(
     // Recheck after acquiring the lock; never replace another controller's state.
     if (readState(p))
       fail("BUSY", "Runtime state appeared while acquiring the start lock.");
+    // Under the start lock: a stop for replacing or removing the Office container holds it off (stopTeam).
+    if (engine === "team" && heldAt(p.dataDir, Date.now()))
+      fail("OFFICE_HELD", "Office 컨테이너를 바꾸거나 지우는 중이라 팀 Office를 켜지 않습니다.");
     for (const name of ["home", "tmp"]) {
       noSymlinks(join(p.dataDir, name));
       mkdirSync(join(p.dataDir, name), { recursive: true, mode: 0o700 });
@@ -553,16 +558,82 @@ export async function statusTeam(root: string) {
   if (teamUnset(root)) return { status: "stopped", execution: "locked" };
   return status(teamProject(root));
 }
-export async function stopTeam(root: string) {
-  if (teamUnset(root)) return { status: "stopped", execution: "locked" };
-  return stop(teamProject(root));
+export async function stopTeam(root: string, o: { hold?: boolean; now?: () => number } = {}) {
+  if (!o.hold) {
+    if (teamUnset(root)) return { status: "stopped", execution: "locked" };
+    return stop(teamProject(root));
+  }
+  // Held before the stop, so that no start in between (the container's main process, a `mac restart`) runs; held
+  // again once stopped, so that the hold's time runs from then. A stop refused or failed takes its hold back.
+  const now = o.now ?? Date.now;
+  const p = teamProject(root);
+  noSymlinks(p.dataDir);
+  mkdirSync(p.dataDir, { recursive: true, mode: 0o700 });
+  const id = randomBytes(8).toString("hex");
+  writeHold(p.dataDir, id, now());
+  try {
+    const result = teamUnset(root) ? { status: "stopped", execution: "locked" } : await stop(p);
+    writeHold(p.dataDir, id, now());
+    return result;
+  } catch (error) {
+    releaseHold(p.dataDir, id);
+    throw error;
+  }
+}
+
+/**
+ * In the Office image, a stop for replacing or removing its container (`stop --team --hold`: the replacer of a change
+ * of version, the install line, the Mac's ~/.pazmo/bin/pazmo-office) holds the team Office off. The container's main
+ * process watches the Office and starts it again when it stopped; between that stop and the `docker stop` after it,
+ * such a start would claim work that `docker stop` then cuts. No team start runs while the hold is there: the main
+ * process starts none, and a start (`up --team`, a `mac restart`) is refused under the start lock. The hold ends with
+ * the container: a new main process (`container run`, also the earlier container started again) clears it. One its
+ * caller left behind (a `docker stop` that failed) runs out after HOLD_MS, and the Office is started again.
+ */
+export const HOLD_MS = 5 * 60 * 1000;
+const holdFile = (dataDir: string) => join(dataDir, "container-hold.json");
+function writeHold(dataDir: string, id: string, at: number): void {
+  const file = holdFile(dataDir);
+  noSymlinks(file);
+  const temp = `${file}.${id}.tmp`;
+  writeFileSync(temp, JSON.stringify({ version: 1, id, at }), { mode: 0o600 });
+  renameSync(temp, file);
+}
+function readHold(dataDir: string): { id: string; at: number } | null {
+  const file = holdFile(dataDir);
+  noSymlinks(file);
+  try {
+    const v = JSON.parse(readFileSync(file, "utf8")) as { version?: unknown; id?: unknown; at?: unknown } | null;
+    return v?.version === 1 && typeof v.id === "string" && typeof v.at === "number" && Number.isFinite(v.at)
+      ? { id: v.id, at: v.at }
+      : null;
+  } catch {
+    return null;
+  }
+}
+function releaseHold(dataDir: string, id: string): void {
+  if (readHold(dataDir)?.id === id) rmSync(holdFile(dataDir), { force: true });
+}
+/** Whether a stop for replacing or removing the Office container holds the team Office of `dataDir` off. */
+function heldAt(dataDir: string, now: number): boolean {
+  const hold = readHold(dataDir);
+  return hold !== null && now >= hold.at - HOLD_MS && now < hold.at + HOLD_MS;
+}
+/** Whether a stop for replacing or removing the Office container holds the team Office of `root` off. */
+export function teamHeld(root: string, now: number = Date.now()): boolean {
+  return heldAt(teamProject(root).dataDir, now);
 }
 /** The Office image's main process starting: no process of an earlier container is left (a container's processes all
  * end with it, and its pids start again from 1, so a pid an earlier one recorded may name a live process of this
  * one). The team Office's saved state and start lock from then are removed. Nothing else of the data is touched. */
 export function forgetEarlierContainer(root: string): void {
-  if (teamUnset(root)) return;
   const p = teamProject(root);
+  // A hold an earlier container's stop left: it ended with that container.
+  if (existsSync(p.dataDir)) {
+    noSymlinks(holdFile(p.dataDir));
+    rmSync(holdFile(p.dataDir), { force: true });
+  }
+  if (teamUnset(root)) return;
   const file = join(p.dataDir, "running.json");
   noSymlinks(file);
   let instance: unknown;

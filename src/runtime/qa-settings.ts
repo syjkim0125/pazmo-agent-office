@@ -91,14 +91,24 @@ export function checkQaSettings(env: NodeJS.ProcessEnv = process.env): void {
   qaTokenStdin(env);
 }
 
-/** The `docker run` options that give a container the Office starts on its VM (the Office container again, the
- * replacer) the settings this Office has: empty in production. The token setting stays with its one command. */
-export function qaContainerEnv(env: NodeJS.ProcessEnv = process.env): string[] {
+/** The settings the Office hands on (the token setting stays with its one command), checked: none in production. */
+const FORWARDED = ["PAZMO_QA_NAME", "PAZMO_QA_IMAGE_REPOSITORY", "PAZMO_QA_UPDATE_RETRY_SECONDS", "PAZMO_QA_FAILING_CLAUDE"] as const;
+
+/** The QA settings this Office has, as environment variables for a process it starts in its own container (the team
+ * service, a `mac restart`): those processes get a short environment of their own, and must still run under QA's
+ * names, registry and waits. Empty in production. */
+export function qaServiceEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
   checkQaSettings(env);
-  return (["PAZMO_QA_NAME", "PAZMO_QA_IMAGE_REPOSITORY", "PAZMO_QA_UPDATE_RETRY_SECONDS", "PAZMO_QA_FAILING_CLAUDE"] as const).flatMap(
-    (name) => {
-      const value = setting(env, name);
-      return value === null ? [] : ["-e", `${name}=${value}`];
-    },
-  );
+  const out: Record<string, string> = {};
+  for (const name of FORWARDED) {
+    const value = setting(env, name);
+    if (value !== null) out[name] = value;
+  }
+  return out;
+}
+
+/** The `docker run` options that give a container the Office starts on its VM (the Office container again, the
+ * replacer) the settings this Office has: empty in production. */
+export function qaContainerEnv(env: NodeJS.ProcessEnv = process.env): string[] {
+  return Object.entries(qaServiceEnv(env)).flatMap(([name, value]) => ["-e", `${name}=${value}`]);
 }

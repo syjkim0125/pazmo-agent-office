@@ -275,7 +275,7 @@ test("T6: the replacer stops the Office by its own stop, keeps the old container
     "container inspect --format {{.Id}} {{.Config.Image}} pazmo-office",
     `image inspect --format {{index .Config.Labels "org.opencontainers.image.revision"}} ${image}`,
     "rm pazmo-office-previous",
-    "exec pazmo-office pazmo-office stop --team",
+    "exec pazmo-office pazmo-office stop --team --hold",
     "stop pazmo-office",
     "rename pazmo-office pazmo-office-previous",
     `run -d --name pazmo-office --init --stop-timeout 30 --log-opt max-size=10m --log-opt max-file=3 -v pazmo-office-data:/home/node -v /var/run/docker.sock:/run/docker.sock --group-add 991 ${image}`,

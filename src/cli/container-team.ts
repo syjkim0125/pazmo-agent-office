@@ -136,6 +136,11 @@ export async function containerTeamCommand(
   return finishFromMac({
     story: Number(o.story),
     record: o.record,
-    given: recordFromInput(await readInputBytes(input, FINISH_INPUT_MAX + 16, "승인 기록이 64KB를 넘습니다.", "FINISH_RECORD")),
+    given: recordFromInput(await readFinishInput(input)),
   });
+}
+
+/** What the Mac sends `container finish`: its `none` or `record` line and the record, up to FINISH_INPUT_MAX. */
+export function readFinishInput(input: Readable): Promise<Buffer> {
+  return readInputBytes(input, FINISH_INPUT_MAX + 16, `승인 기록이 ${FINISH_INPUT_MAX / (1024 * 1024)}MB를 넘습니다.`, "FINISH_RECORD");
 }

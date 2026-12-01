@@ -11,6 +11,7 @@ import type { MacClient, MacLinkFile } from "./mac.ts";
 import type { HeartbeatReport } from "./office-version.ts";
 import { teamDir } from "./registry.ts";
 import { CONTAINER_MARKER, inOfficeContainer } from "../runtime/container.ts";
+import { qaServiceEnv } from "../runtime/qa-settings.ts";
 
 /** How long claims stay held for a restart this Office asked for: past it, the restart did not happen (this Office
  * was never stopped), so claims resume; the same set is tried again only after RESTART_RETRY_MS. */
@@ -315,8 +316,9 @@ export function spawnMacRestart(
         LANG: "en_US.UTF-8",
         ...(host.sshAuthSock ? { SSH_AUTH_SOCK: host.sshAuthSock } : {}),
         ...(extraCa ? { NODE_EXTRA_CA_CERTS: extraCa } : {}),
-        // In the Office image the restart is the image's too (src/runtime/container.ts).
-        ...(inOfficeContainer(o.env) ? { [CONTAINER_MARKER]: "1" } : {}),
+        // In the Office image the restart is the image's too (src/runtime/container.ts), with the QA settings the
+        // container was given (D21).
+        ...(inOfficeContainer(o.env) ? { [CONTAINER_MARKER]: "1", ...qaServiceEnv(o.env) } : {}),
       },
     });
     // A child that never started emits `error`: said in the log, never thrown into the Office (the hold runs out).
