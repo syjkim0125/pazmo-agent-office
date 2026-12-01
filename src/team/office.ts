@@ -21,6 +21,10 @@ import { macClient, readMacLink } from "./mac.ts";
 import type { MacClient, MacLinkFile } from "./mac.ts";
 import { syncMacRepos } from "./mac-sync.ts";
 import { createMacWatch, spawnMacRestart } from "./mac-watch.ts";
+import { containerImageOps, createOfficeUpdater } from "./office-update.ts";
+import type { Prepared } from "./office-update.ts";
+import { officeVersion } from "./office-version.ts";
+import type { OfficeVersion } from "./office-version.ts";
 import type { Presence } from "./mac-watch.ts";
 import { newPlanHolder, planLink } from "./plan-link.ts";
 import type { PlanLink } from "./plan-link.ts";
@@ -86,6 +90,11 @@ export type TeamStatus = {
   /** The open Task of this person's that the latest claim reply named as keeping the Hub from giving another. */
   blockedBy: OpenTaskRef | null;
   busy: boolean;
+  /** The code this Office runs (its image's commit, D3) and whether it follows the Hub's version (in its image). */
+  office: OfficeVersion;
+  /** Nothing runs that a stop would cut (no claim tick, Task, plan step, check, merge or dev work): the Mac's own
+   * idle, as its heartbeat says it. */
+  idle: boolean;
 };
 
 /** The status in the lifecycle's own words for execution (`status --team`): a live team Office is `ready`, as
@@ -154,6 +163,10 @@ export type TeamConfig = {
   containerRunner?: () => Promise<ContainerRunnerKind | null>;
   /** Restarts this Office apart from it; default `spawnMacRestart(root, host)`. */
   restartSelf?: () => void;
+  /** Tests only: the version this Office reports; default `officeVersion()`, read once at the start. */
+  version?: OfficeVersion;
+  /** The image work of following the Hub's version (T6); default `containerImageOps` on the Office VM's docker. */
+  officeImages?: { prepare: (target: string) => Promise<Prepared>; replace: (target: string) => Promise<void>; retire: () => Promise<void> };
   claimMs?: number;
   /** How often the open claim's heartbeat and this Mac's presence go out. */
   beatMs?: number;
@@ -276,13 +289,13 @@ function sharedDiscovery(
   };
 }
 
-function defaultLinkOf(dataDir: string): StoryLink | null {
+function defaultLinkOf(dataDir: string, office: string | null): StoryLink | null {
   const config = readLinkConfig(dataDir);
-  return config ? storyLink(config) : null;
+  return config ? storyLink(config, undefined, office) : null;
 }
-function defaultPlanLinkOf(dataDir: string, holder: string): PlanLink | null {
+function defaultPlanLinkOf(dataDir: string, holder: string, office: string | null): PlanLink | null {
   const config = readLinkConfig(dataDir);
-  return config ? planLink(config, undefined, holder) : null;
+  return config ? planLink(config, undefined, holder, office) : null;
 }
 
 const stateOf = (lane: RepoLane): RepoLane["state"] => (!lane.link ? "no-link" : lane.gh?.ok ? "ready" : "gh");
@@ -317,7 +330,9 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
     fail("NO_REPOS", "No repo is registered in the team Office. Add one with `team add --project PATH` first.");
   // Before anything opens: `locate` would fail on a missing folder with a bare ENOENT.
   assertReposPresent(repos);
-  const linkOf = c.linkOf ?? defaultLinkOf;
+  // Read once: the code in memory does not change while this Office runs. A stop reason ends with its commit (E7).
+  const version = c.version ?? officeVersion();
+  const linkOf = c.linkOf ?? ((dataDir: string) => defaultLinkOf(dataDir, version.commit));
   const hostEnv = c.host ?? { home: homedir(), pathEnv: process.env.PATH ?? "" };
   const ghOf = c.ghOf ?? ((gitHost: string) => ghStatus(gitHost, hostEnv));
   const git = c.git ?? branchOps(hostEnv);
@@ -407,7 +422,7 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
       return null;
     }
   }
-  const planLinkOf = c.planLinkOf ?? defaultPlanLinkOf;
+  const planLinkOf = c.planLinkOf ?? ((dataDir: string, holder: string) => defaultPlanLinkOf(dataDir, holder, version.commit));
   /** This Office start's lease holder id, on every plan link: a plan step leased here is this Office's alone, not
    * another Office's of the same person (a Mac and a connection-string Office). */
   const holder = newPlanHolder();
@@ -654,20 +669,44 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
   const macClientFor = c.macClientFor ?? ((file: MacLinkFile) => macClient(file));
   /** A claim tick is under way: a Task the Hub gives in it is not recorded yet. */
   let claimTicking = false;
+  // A stopping Office is not restarted (the stop is the person's), nor one whose claim is under way.
+  const restartIdle = (): boolean =>
+    !stopped &&
+    !claimTicking &&
+    !planner?.active() &&
+    !checker?.active() &&
+    !finisher?.active() &&
+    !devWork?.active() &&
+    teamStore.openClaim() === null &&
+    !gate.busy();
+  /** E3's "일하지 않는": what the Mac's heartbeat calls idle, with no claim tick under way and the drive at rest. A failed
+   * Task's open record waits for its PL and runs nothing, so it does not keep the Office on its old version. */
+  const updateIdle = (): boolean => {
+    if (stopped || claimTicking || ex.busy() || gate.busy()) return false;
+    if (planner?.active() || checker?.active() || finisher?.active() || devWork?.active()) return false;
+    const open = teamStore.openClaim();
+    return open === null || open.phase === "failed";
+  };
+  // The Hub's version, followed only by an Office in its image that knows its own commit (D3, T6).
+  const images = version.auto ? (c.officeImages ?? containerImageOps(c.root, version.commit)) : undefined;
+  const updater = images
+    ? createOfficeUpdater({
+        version,
+        root: c.root,
+        idle: updateIdle,
+        prepare: images.prepare,
+        replace: images.replace,
+        log,
+        now: clock,
+      })
+    : undefined;
   const watch = createMacWatch({
     linkOf: c.macLinkOf ?? readMacLinkOnce,
     clientFor: macClientFor,
     presence: presenceOf,
-    // A stopping Office is not restarted (the stop is the person's), nor one whose claim is under way.
-    idle: () =>
-      !stopped &&
-      !claimTicking &&
-      !planner?.active() &&
-      !checker?.active() &&
-      !finisher?.active() &&
-      !devWork?.active() &&
-      teamStore.openClaim() === null &&
-      !gate.busy(),
+    idle: restartIdle,
+    report: () => ({ office: version, update: updater?.report() ?? null }),
+    onHubCommit: (commit) => updater?.observe(commit),
     // Nor a live one whose runners are not ready (asked afresh, a restart is rare): its `up` would refuse and leave
     // it off, where in place it waits, limited, until the person logs in. A locked Office never checks its runners.
     startable: async () => {
@@ -682,9 +721,13 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
     root: c.root,
   });
 
+  /** New work is held: a restart for the repo set, or a change to the Hub's version (T6), waits for what runs or was
+   * started. */
+  const held = (): boolean => watch.holding() || (updater?.holding() ?? false);
+
   /** Whether the scheduler would ask the Hub for a claim now, the runners aside: the same order of checks. */
   function claimCouldFollow(): boolean {
-    if (watch.holding()) return false;
+    if (held()) return false;
     if (teamStore.openClaim() !== null) return false;
     const { paused, dailyCap } = teamStore.settings();
     if (paused || (dailyCap !== null && teamStore.claimedToday() >= dailyCap)) return false;
@@ -702,7 +745,7 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
   /** Whether the planner would ask the Hub for plan work now, the runners aside: a pause and the daily cap do not
    * hold plan work. */
   function planCouldFollow(): boolean {
-    return planner !== undefined && !watch.holding() && teamStore.openClaim() === null && !gate.busy() && planLanes().length > 0;
+    return planner !== undefined && !held() && teamStore.openClaim() === null && !gate.busy() && planLanes().length > 0;
   }
   /** Before a claim tick: the runners are checked only when a claim or plan work could follow (in the Office image,
    * always: its Mac's 실행기 준비됨 row follows them, E5), and then at once while they were last found not ready, else
@@ -719,7 +762,7 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
     lanes,
     store: teamStore,
     busy: () => gate.busy(),
-    canExecute: () => live && runnersReady && teamStore.openClaim() === null && !watch.holding(),
+    canExecute: () => live && runnersReady && teamStore.openClaim() === null && !held(),
     stageOf: (open) => ex.stageOf(open),
     onDropped: (open, reason) => ex.onDropped(open, reason),
     // Until the start's first drive has settled, a verified or merging record may hold a merged PR whose claim the
@@ -823,7 +866,7 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
       lanes: planLanes,
       engineOf: (project) => engineOf(project).office!,
       canStart: () =>
-        live && runnersReady && teamStore.openClaim() === null && !gate.busy() && !ex.busy() && !watch.holding() && !stopped,
+        live && runnersReady && teamStore.openClaim() === null && !gate.busy() && !ex.busy() && !held() && !stopped,
       git: c.planGit ?? planGitOps(hostEnv),
       beatMs: c.beatMs ?? BEAT_MS,
       recheckMs,
@@ -851,7 +894,7 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
   }
   /** Where a Task could run: live, runners ready, no record open, no run, no restart held, the drive idle, not stopping. */
   const canRunStory = () =>
-    live && runnersReady && teamStore.openClaim() === null && !gate.busy() && !ex.busy() && !watch.holding() && !stopped;
+    live && runnersReady && teamStore.openClaim() === null && !gate.busy() && !ex.busy() && !held() && !stopped;
   // The PL Office's merge of a locally approved Story (D48), only when live: after the PL's own approval, so neither a
   // pause nor 자동으로 일하기 holds it; it runs where a Task could.
   finisher = live
@@ -902,7 +945,7 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
         log,
       })
     : undefined;
-  every(c.claimMs ?? CLAIM_MS, "claim tick", async () => {
+  async function claimTick(): Promise<unknown> {
     await runnersBeforeTick();
     if (stopped) return;
     claimTicking = true;
@@ -923,6 +966,15 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
     } finally {
       claimTicking = false;
     }
+  }
+  every(c.claimMs ?? CLAIM_MS, "claim tick", async () => {
+    try {
+      return await claimTick();
+    } finally {
+      // The change to the Hub's version (T6) is decided right after a claim tick, never during one: a Task the Hub
+      // gives in a tick is open by its end, and an idle Office's ticks would otherwise always overlap its beats.
+      if (!stopped) await updater?.tick();
+    }
   });
   every(c.beatMs ?? BEAT_MS, "heartbeat", async () => {
     if (stopped || holdsForLive()) return;
@@ -936,6 +988,8 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
     if (firstChecked) await watch.beat();
   });
   every(recheckMs, "mac repo check", () => watch.check());
+  // The image the last change left behind, once its replacer has gone.
+  if (images) every(recheckMs, "old Office image removal", () => images.retire());
   void (firstCheck ?? Promise.resolve())
     .catch((error) => log(`team: the start's runner check failed (${describe(error)}); trying again next cycle`))
     .then(() => {
@@ -965,6 +1019,8 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
         },
         blockedBy: scheduler.blockedBy(),
         busy: gate.busy(),
+        office: version,
+        idle: updateIdle(),
       };
     },
     assertIdle() {

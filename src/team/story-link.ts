@@ -1,5 +1,6 @@
 import { hubCall, type HubLinkConfig } from "../runtime/hub-link.ts";
-import { HUB_STORY_PROTOCOL } from "../hub/story-protocol.ts";
+import { HUB_STORY_PROTOCOL, LIMITS } from "../hub/story-protocol.ts";
+import { withOfficeLine } from "./office-version.ts";
 import type { ClaimedTask, DevReport, DevView, FinishReport, FinishView, OpenTaskRef, StoryInbox } from "../hub/story-store.ts";
 
 export type { OpenTaskRef };
@@ -57,7 +58,8 @@ const badResponse = (): never => {
   throw Object.assign(new Error("HUB_BAD_RESPONSE"), { code: "HUB_BAD_RESPONSE" });
 };
 
-export function storyLink(cfg: HubLinkConfig, call: typeof hubCall = hubCall): StoryLink {
+/** `office`: the commit this Office runs; a failed Task's reason ends with it (docs/stories/office-in-container.md E7). */
+export function storyLink(cfg: HubLinkConfig, call: typeof hubCall = hubCall, office: string | null = null): StoryLink {
   const send = (method: "GET" | "POST", path: string, body?: unknown): Promise<unknown> =>
     call(cfg, method, `/api/link/story/${path}`, body, HUB_STORY_PROTOCOL);
   const claimed = (reply: unknown): ClaimedTask =>
@@ -117,7 +119,7 @@ export function storyLink(cfg: HubLinkConfig, call: typeof hubCall = hubCall): S
         : badResponse();
     },
     async failed(taskId, claimId, reason) {
-      await send("POST", "failed", { taskId, claimId, reason });
+      await send("POST", "failed", { taskId, claimId, reason: withOfficeLine(reason, office, LIMITS.failureReasonMax) });
     },
     async rerun(taskId, memo) {
       return claimed(await send("POST", "rerun", { taskId, memo }));

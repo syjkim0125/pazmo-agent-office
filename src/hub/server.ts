@@ -26,7 +26,16 @@ export type HubListen =
  * `board` serves the member's work page at `/` and the Story pages, and lets the Mac approve page name a Task the member's
  * earlier Mac holds; without it `/` is the request board, the Story pages are 404 and the approve page says nothing about Tasks.
  * `plans` is the PL's Story plans, on the same database as `board`. */
-export type HubServerConfig = { store: HubStore; listen: HubListen; installer?: InstallerConfig; board?: StoryBoard; plans?: PlanBoard };
+export type HubServerConfig = {
+  store: HubStore;
+  listen: HubListen;
+  installer?: InstallerConfig;
+  board?: StoryBoard;
+  plans?: PlanBoard;
+  /** The Office commit the Macs follow (office-in-container E3): told in each heartbeat answer and compared on the Mac
+   * rows of /mac and /team. Absent: the installer's; null: none. */
+  officeCommit?: string | null;
+};
 export type HubServer = { url: string; port: number; close(): Promise<void> };
 export const FORM_LIMIT = 64 * 1024;
 export const LINK_LIMIT = 1024 * 1024;
@@ -151,7 +160,8 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
     req.socket.remoteAddress ||
     "unknown";
   // One limiter per hub: two hubs in a process never share a client's count.
-  const mac = macApi(c.store, { base: () => base, clientKey, startLimit: createRateLimit(START_LIMIT, START_WINDOW_MS) });
+  const officeCommit = c.officeCommit !== undefined ? c.officeCommit : (c.installer?.officeCommit ?? null);
+  const mac = macApi(c.store, { base: () => base, clientKey, startLimit: createRateLimit(START_LIMIT, START_WINDOW_MS), officeCommit });
   const decideLimit = createRateLimit(DECIDE_LIMIT, DECIDE_WINDOW_MS);
   const loginMailLimit = createRateLimit(LOGIN_MAIL_LIMIT, LOGIN_WINDOW_MS);
   const loginClientLimit = createRateLimit(LOGIN_CLIENT_LIMIT, LOGIN_WINDOW_MS);
@@ -382,7 +392,7 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
                 task: t ? { taskId: t.taskId, label: `Story #${t.storyNumber} Task #${t.number} ${t.title}` } : null,
               };
             });
-          return html(res, 200, page.teamPage(me, rows, { trust }, live()));
+          return html(res, 200, page.teamPage(me, rows, { trust, officeCommit }, live()));
         }
         if (c.plans) {
           if (path === "/projects/new") return html(res, 200, planPages.newProjectPage(me, s.csrf, projectRepos(), chrome()));
@@ -435,7 +445,7 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
       if (path === "/mac") {
         // The setup check is shown only where it gates: a hub that can install a Mac in one line.
         const setup = install === null ? null : c.store.setupCheck(me.id, install);
-        return html(res, 200, page.mac(me, s.csrf, { macs: c.store.macs(me.id), install, approved: url.searchParams.get("approved") === "1", setup }, live()));
+        return html(res, 200, page.mac(me, s.csrf, { macs: c.store.macs(me.id), install, approved: url.searchParams.get("approved") === "1", setup, officeCommit }, live()));
       }
       if (path === "/mac/approve") {
         // Checked before the lookup, so a member who is over the limit cannot tell a live code from a dead one.

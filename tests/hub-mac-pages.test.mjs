@@ -544,3 +544,29 @@ test("pages other than /mac still load no script, with or without a Mac", async 
   os.pair(admin.member);
   await check();
 });
+
+test("office-in-container E3: a Mac row on /mac and /team says its Office version against the Hub's: the same, changing once its work ends, or a change that did not take", async () => {
+  const { mac: macPage, officeVersionText, teamPage } = await import("../src/hub/pages.ts");
+  const hub = "c".repeat(40);
+  const own = "a".repeat(40);
+  const same = { commit: hub, update: null };
+  const waiting = { commit: own, update: { state: "waiting", target: hub, reason: null } };
+  const failed = { commit: own, update: { state: "failed", target: hub, reason: "Office 이미지 ccccccc를 받지 못했습니다" } };
+  assert.equal(officeVersionText(same, hub), "Office ccccccc · 허브와 같음");
+  assert.equal(officeVersionText(waiting, hub), "Office aaaaaaa · 일이 끝나면 새 버전으로 바뀜");
+  assert.equal(officeVersionText(failed, hub), "Office aaaaaaa · 새 버전으로 바꾸지 못해 다시 시도함");
+  assert.equal(officeVersionText(failed, hub, { reason: true }), "Office aaaaaaa · 새 버전으로 바꾸지 못해 다시 시도함(Office 이미지 ccccccc를 받지 못했습니다)");
+  assert.equal(officeVersionText({ commit: own, update: null }, hub), "Office aaaaaaa · 허브와 다름");
+  assert.equal(officeVersionText({ commit: own, update: null }, null), "Office aaaaaaa", "a Hub that names no commit compares nothing");
+  assert.equal(officeVersionText(null, hub), null, "an off Mac, or an Office that names no commit, shows no version");
+
+  const me = { id: "m1", name: "비", admin: false };
+  const view = (office) => ({ id: "k1", name: "내 Mac", state: "working", detail: null, lastSeen: Date.now(), createdAt: Date.now(), office });
+  const mine = macPage(me, "csrf", { macs: [view(failed)], install: null, approved: false, officeCommit: hub });
+  assert.ok(mine.includes('<span class="ver">Office aaaaaaa · 새 버전으로 바꾸지 못해 다시 시도함(Office 이미지 ccccccc를 받지 못했습니다)</span>'), mine);
+  const row = (office) => ({ id: "m1", name: "비", admin: false, mac: { state: "working", lastSeen: Date.now(), office }, autoWork: true, task: null });
+  const team = teamPage(me, [row(same), { ...row(waiting), id: "m2", name: "씨" }, { ...row(null), id: "m3", name: "디" }], { trust: false, officeCommit: hub });
+  assert.ok(team.includes('일하는 중</span><span class="ver">Office ccccccc · 허브와 같음</span></td>'), team);
+  assert.ok(team.includes('<span class="ver">Office aaaaaaa · 일이 끝나면 새 버전으로 바뀜</span>'), team);
+  assert.equal((team.match(/class="ver"/g) ?? []).length, 2);
+});

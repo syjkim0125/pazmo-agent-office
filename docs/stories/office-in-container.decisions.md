@@ -122,6 +122,22 @@ D14. 옮기기(E4): 그 Mac에 옛 Office의 LaunchAgent(`com.pazmo.office`)가 
 - To reverse: cheap
 - Kept true by: tests/hub-installer.test.mjs(E4 시험들), tests/container-setup.test.mjs, tests/team-mac-cli.test.mjs
 
+D15. 컨테이너 Office는 허브가 heartbeat 답에 알린 커밋(`office`)이 자기 이미지의 커밋(D3)과 다르면 스스로 그 커밋의 이미지로 바뀐다. 먼저 일을 계속하면서 이미지를 받고(D11처럼 라벨 확인), 받은 뒤에는 새 Task·기획 단계를 가져가지 않고 지금 하는 일이 끝나기를 기다렸다가, 일이 없으면 VM의 docker에 자기와 같은 이미지(이미지 id)로 교체 컨테이너 `pazmo-office-update`(`container replace --from <자기 id> --to <커밋>`, 데이터 볼륨과 VM 소켓)를 띄운다. 교체 컨테이너는 Office의 `stop --team`(Task가 돌면 거절)으로 멈추고 옛 컨테이너를 `pazmo-office-previous`로 남긴 채 D10의 `docker run`으로 새 컨테이너를 켜고, 150초 안에 새 Office가 그 커밋으로 켜졌다고 답하면 옛 컨테이너를 지우고, 아니면 새 것을 지우고 옛 것을 다시 켠다. 결과는 볼륨의 `team/office-update.json`에 남고, 바뀐 뒤 새 Office는 옛 이미지를 VM에서 지운다      Status: proposed
+- Chosen: 위 순서. "일하지 않음"은 허브 Mac 줄의 일하는 중/대기와 같은 기준(Task·기획 단계·확인·머지·dev PR이 돌지 않고 claim 확인 중이 아님; 실패한 Task 기록만 열려 있으면 일하지 않음). 이미지를 못 받으면 10분 뒤, 새 버전이 켜지지 않으면 30분 뒤 다시 시도한다. 허브가 옛 커밋으로 돌아가도 같은 방법으로 따라간다
+- Instead of: Office가 자기 컨테이너를 직접 멈추고 다시 켜기(자기가 멈추면 새 것을 켤 프로세스가 없음); 새 이미지로 교체 컨테이너 띄우기(교체 방법이 그 새 버전의 코드에 달리고, 이 기능 전 커밋으로 되돌릴 때 교체가 없음); 이미지를 받는 동안에도 일을 멈추기(이미지가 아직 올라오지 않았으면 일을 오래 멈춤); 옛 이미지를 남겨 두기(배포마다 이미지가 쌓여 VM 디스크 20GB가 참)
+- Because: E3(1시간 안에 일하지 않는 Office가 바뀌고, 일하는 중이면 그 일이 끝난 뒤), D4(이미지 태그 불변이라 옛 이미지는 다시 받을 수 있음), Operability(허브를 되돌리면 Office도 되돌아감), D10(컨테이너 이름과 docker run이 설치 한 줄과 같음)
+- You would notice it is wrong if: 허브를 배포하고 1시간이 지나도 일하지 않는 Mac 줄이 `일이 끝나면 새 버전으로 바뀜`에 머물거나, 바뀌는 순간 하던 Task나 기획 단계가 끊기거나, `/mac`이 몇 분 넘게 꺼짐을 보이거나, VM에 `pazmo-office-previous`·`pazmo-office-update`가 남음
+- To reverse: cheap
+- Kept true by: tests/office-update.test.mjs, tests/team-office.test.mjs(office-in-container E3 시험들)
+
+D16. `/mac`의 내 Mac 표 `상태` 칸과 `/team`의 Mac 칸에 Office 버전 줄을 한 줄 더 보인다: 허브와 같으면 `Office <짧은 커밋> · 허브와 같음`, 바뀌기를 기다리면 `Office <짧은 커밋> · 일이 끝나면 새 버전으로 바뀜`, 바꾸지 못해 다시 시도를 기다리면 `Office <짧은 커밋> · 새 버전으로 바꾸지 못해 다시 시도함`(`/mac`에서만 이유를 괄호로), 그 밖에 다르면 `· 허브와 다름`, 허브가 커밋을 알리지 않으면 `Office <짧은 커밋>`만. 꺼진 Mac과 커밋을 알리지 않는 Office(로컬 이미지, 옛 Office)는 버전 줄이 없다. 허브는 각 Mac의 마지막 heartbeat가 말한 커밋과 업데이트 상태를 `hub_macs.office_commit`·`office_update`(JSON)에 둔다      Status: proposed
+- Chosen: 상태 칸 아래 줄(새 열을 더하지 않음). heartbeat의 `office`·`update`가 틀린 모양이면 그 heartbeat를 400으로 거절(Office 쪽이 보내기 전에 맞춰 보냄)
+- Instead of: 표에 `버전` 열 더하기(320px 폭에서 가로 스크롤, Quality bars narrow); 헤더의 내 Mac 칩에도 보이기(모든 화면에 커밋이 보임); 꺼진 Mac에도 마지막 버전 보이기(꺼진 Mac은 다른 것도 말하지 않음)
+- Because: E3(두 문구), Quality bars(상태: 같음·바뀌는 중이 각각 보임; 320px), Success after launch(허브 Mac 기록의 버전과 업데이트 상태)
+- You would notice it is wrong if: 허브와 같은 이미지로 켜진 Mac 줄에 `허브와 다름`이 보이거나, 업데이트에 실패한 Mac의 `/team` 줄에 긴 이유가 보이거나, 꺼진 Mac에 버전이 보임
+- To reverse: cheap
+- Kept true by: tests/hub-mac-pages.test.mjs, tests/hub-mac-api.test.mjs, tests/hub-store-mac.test.mjs
+
 ## Flags
 - F1. Task 화면의 "쉬는 중" 문구(`src/hub/story-pages.ts` `waitText`, `src/hub/store.ts` `WAIT_DETAIL`)는 계획이 그대로 두는 화면인데, 이번 변경으로 틀리거나 날것이 된다. `claude: login`·`not_ready`는 여전히 "Mac 터미널에서 claude를 실행해 로그인…"이라고 하고, 새 `image`·`ca`·`network`는 "쉬는 중입니다(claude: ca)"처럼 나온다.
   - Options: (a) 그 문구가 `/mac`과 설치 한 줄을 가리키게 고치고 새 종류를 `WAIT_DETAIL`에 더함 / (b) 그대로 둠

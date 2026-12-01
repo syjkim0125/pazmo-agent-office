@@ -313,7 +313,7 @@ export const STARTUP_MS: Record<Engine, number> = {
   team: 30000,
 };
 /** What `status` shows of a running team Office: its TeamStatus (its execution is the lifecycle's own field). */
-const TEAM_FIELDS = ["repos", "paused", "dailyCap", "today", "claim", "blockedBy", "busy"] as const;
+const TEAM_FIELDS = ["repos", "paused", "dailyCap", "today", "claim", "blockedBy", "busy", "office", "idle"] as const;
 /** Whether `ws` resolves from src/runners, where exec-relay.ts imports it when
  * the service starts. */
 export function dependenciesInstalled(): boolean {

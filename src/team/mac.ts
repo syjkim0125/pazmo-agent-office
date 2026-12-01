@@ -6,6 +6,8 @@ import { fail, noSymlinks, OfficeError } from "../cli/project.ts";
 import { HUB_MAC_PROTOCOL } from "../hub/protocol.ts";
 import type { MacRepo, MacState } from "../hub/store.ts";
 import { hubCall, printable } from "../runtime/hub-link.ts";
+import { COMMIT } from "./office-version.ts";
+import type { HeartbeatReport } from "./office-version.ts";
 import { teamDir } from "./registry.ts";
 
 /** How often the Mac asks whether the web has allowed it. */
@@ -253,11 +255,22 @@ export type MacClient = {
   repos(): Promise<MacRepo[]>;
   /** Mints this Mac's repo link; the token is the repo link's secret and is given only here. */
   link(repoId: string): Promise<{ token: string; member: { id: string; name: string }; repoId: string; repoName: string }>;
-  /** `until` is when a limited Mac tries again (ms), or null. */
-  heartbeat(state: MacState, detail: string | null, until: number | null): Promise<void>;
+  /** `until` is when a limited Mac tries again (ms), or null. `report` adds this Office's version and update (a Hub from
+   * before them ignores it). Answers the Office commit the Hub tells the Macs to run, or null when it tells none. */
+  heartbeat(state: MacState, detail: string | null, until: number | null, report?: HeartbeatReport): Promise<{ office: string | null }>;
   /** Ends this Mac on the Hub, with every repo link it minted. */
   revoke(): Promise<void>;
 };
+
+/** A heartbeat's version report as the Hub takes it (docs/stories/office-in-container.md E3). */
+function reportBody(r: HeartbeatReport): { office: { commit: string | null; auto: boolean }; update: HeartbeatReport["update"] } {
+  const commit = r.office.commit !== null && COMMIT.test(r.office.commit) ? r.office.commit : null;
+  const update =
+    r.update && COMMIT.test(r.update.target)
+      ? { state: r.update.state, target: r.update.target, reason: r.update.reason === null ? null : clip(printable(r.update.reason), DETAIL_LIMIT) || null }
+      : null;
+  return { office: { commit, auto: commit !== null && r.office.auto === true }, update };
+}
 
 export function macClient(file: MacLinkFile, call: MacCall = macCall): MacClient {
   const send = (method: "GET" | "POST", path: string, body?: unknown): Promise<unknown> =>
@@ -283,16 +296,20 @@ export function macClient(file: MacLinkFile, call: MacCall = macCall): MacClient
         ? { token: reply.token, member: { id: member.id, name: printable(member.name) }, repoId, repoName: printable(reply.repoName) }
         : badResponse();
     },
-    async heartbeat(state, detail, until) {
+    async heartbeat(state, detail, until, report) {
       // What the Hub refuses is made acceptable here: a beat is never lost to a runner name or a reason that is too
-      // long, nor to a retry time that is not a safe non-negative integer (sent as none).
-      ok(
-        await send("POST", "/api/mac/heartbeat", {
-          state,
-          detail: detail === null ? null : clip(printable(detail), DETAIL_LIMIT),
-          until: typeof until === "number" && Number.isSafeInteger(until) && until >= 0 ? until : null,
-        }),
-      );
+      // long, nor to a retry time that is not a safe non-negative integer (sent as none), nor to a version that is not
+      // a full commit (sent as none).
+      const reply = await send("POST", "/api/mac/heartbeat", {
+        state,
+        detail: detail === null ? null : clip(printable(detail), DETAIL_LIMIT),
+        until: typeof until === "number" && Number.isSafeInteger(until) && until >= 0 ? until : null,
+        ...(report ? reportBody(report) : {}),
+      });
+      ok(reply);
+      // Anything but a full commit is no commit: a change of version never starts from a value it cannot check.
+      const office = isObject(reply) ? reply.office : undefined;
+      return { office: typeof office === "string" && COMMIT.test(office) ? office : null };
     },
     async revoke() {
       ok(await send("POST", "/api/mac/revoke", {}));

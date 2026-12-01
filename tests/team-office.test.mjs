@@ -2150,3 +2150,83 @@ test("a live PL Office merges a Story its PL approved on the claim tick, even wh
   );
   assert.equal(claims(f), 0, "no Task claim in that tick, and none while paused");
 });
+
+/** office-in-container T6: a connected Mac in the image whose Hub names `hub`, the reports its beats carry, and fake
+ * image work that records what it was asked. */
+function followingMac(hub) {
+  const mac = fakeMac();
+  const reports = [];
+  const images = { prepared: [], replaced: [], async prepare(target) { images.prepared.push(target); return { ok: true }; }, async replace(target) { images.replaced.push(target); }, async retire() {} };
+  const config = {
+    ...mac.config,
+    macClientFor: (file) => ({
+      ...mac.config.macClientFor(file),
+      async heartbeat(state, detail, until, report) {
+        mac.beats.push([state, detail]);
+        reports.push(report);
+        return { office: hub };
+      },
+    }),
+    version: { commit: "a".repeat(40), auto: true },
+    officeImages: images,
+  };
+  return { mac, reports, images, config };
+}
+
+test("office-in-container E3: an Office whose Task is open gets the Hub's image, says it changes once its work ends, and is not replaced meanwhile", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const hub = "b".repeat(40);
+  const f = fixture(t);
+  f.link(await f.repo("alpha"), "a").claimReply = claimed("t1");
+  const m = followingMac(hub);
+  const office = await f.open(f.live({ ...m.config, runnerCatalog: async () => claudeOnlyCatalog(), driveMs: 1e9 }));
+  await flush();
+  assert.deepEqual(m.reports[0], { office: { commit: "a".repeat(40), auto: true }, update: null });
+  t.mock.timers.tick(30000);
+  await flush();
+  assert.equal(claims(f), 1, "the Task is claimed before the Hub's version is known");
+  for (let i = 0; i < 4; i++) {
+    t.mock.timers.tick(30000);
+    await flush();
+  }
+  assert.deepEqual(m.images.prepared, [hub]);
+  assert.deepEqual(m.images.replaced, [], "a Task that is open is never cut");
+  assert.deepEqual(m.reports.at(-1).update, { state: "waiting", target: hub, reason: null });
+  assert.equal(office.status().idle, false);
+  assert.deepEqual(office.status().office, { commit: "a".repeat(40), auto: true });
+  assert.ok(f.logs.some((line) => line.includes("지금 하는 일이 끝나기를 기다립니다")), f.logs.join("\n"));
+});
+
+test("office-in-container E3: an idle Office replaces its container with the Hub's image and claims nothing from then on; one on the Hub's commit changes nothing", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const hub = "b".repeat(40);
+  const f = fixture(t);
+  f.link(await f.repo("alpha"), "a");
+  const m = followingMac(hub);
+  const office = await f.open(f.live({ ...m.config, runnerCatalog: async () => claudeOnlyCatalog(), driveMs: 1e9 }));
+  await flush();
+  for (let i = 0; i < 4; i++) {
+    t.mock.timers.tick(30000);
+    await flush();
+  }
+  assert.deepEqual(m.images.replaced, [hub]);
+  assert.equal(office.status().idle, true);
+  const before = claims(f);
+  for (let i = 0; i < 4; i++) {
+    t.mock.timers.tick(30000);
+    await flush();
+  }
+  assert.equal(claims(f), before, "held while the replacer stops this Office");
+
+  const same = fixture(t);
+  same.link(await same.repo("alpha"), "a");
+  const n = followingMac("a".repeat(40));
+  await same.open(same.live({ ...n.config, runnerCatalog: async () => claudeOnlyCatalog(), driveMs: 1e9 }));
+  for (let i = 0; i < 6; i++) {
+    t.mock.timers.tick(30000);
+    await flush();
+  }
+  assert.deepEqual([n.images.prepared, n.images.replaced], [[], []]);
+  assert.ok(n.reports.every((r) => r.update === null));
+  assert.ok(claims(same) > 0);
+});

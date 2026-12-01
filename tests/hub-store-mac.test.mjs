@@ -427,7 +427,7 @@ test("macHeartbeat refuses an unknown state and a 201-character detail (INVALID)
   assert.deepEqual(store.macBadge(b.id), { state: "none", lastSeen: null });
   const { auth } = pairMac(store, b, "내 Mac");
   const born = now();
-  assert.deepEqual(store.macs(b.id), [{ id: auth.id, name: "내 Mac", state: "off", detail: null, lastSeen: null, createdAt: born }]);
+  assert.deepEqual(store.macs(b.id), [{ id: auth.id, name: "내 Mac", state: "off", detail: null, lastSeen: null, createdAt: born, office: null }]);
   assert.deepEqual(store.macBadge(b.id), { state: "off", lastSeen: null });
   for (const bad of ["sleeping", "", "Working", null])
     assert.throws(() => store.macHeartbeat(auth, bad, null), { code: "INVALID", status: 400 }, String(bad));
@@ -439,7 +439,7 @@ test("macHeartbeat refuses an unknown state and a 201-character detail (INVALID)
   assert.deepEqual(store.macHeartbeat(auth, "limited", "x".repeat(200)), { ok: true });
   const beat = now();
   assert.deepEqual(store.macBadge(b.id), { state: "limited", lastSeen: beat });
-  assert.deepEqual(store.macs(b.id)[0], { id: auth.id, name: "내 Mac", state: "limited", detail: "x".repeat(200), lastSeen: beat, createdAt: born });
+  assert.deepEqual(store.macs(b.id)[0], { id: auth.id, name: "내 Mac", state: "limited", detail: "x".repeat(200), lastSeen: beat, createdAt: born, office: null });
   store.macHeartbeat(auth, "working", null);
   assert.equal(store.macs(b.id)[0].state, "working");
   tick(MAC_OFFLINE_MS);
@@ -643,6 +643,36 @@ test("an old hub.sqlite gains hub_macs.until", () => {
     reopened.macHeartbeat(reopened.mac(macToken), "limited", "claude: limit", 42);
     assert.equal(db.prepare("SELECT until FROM hub_macs").get().until, 42);
     new HubStore(db);
+    db.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("office-in-container E3: an old hub.sqlite gains the Office version of its Macs; an off Mac shows none", () => {
+  const dir = mkdtempSync(join(tmpdir(), "hub-old-office-"));
+  try {
+    const file = join(dir, "hub.sqlite");
+    const old = new DatabaseSync(file);
+    const store = new HubStore(old);
+    const admin = store.acceptInvite(store.bootstrapAdmin(), "mac").member;
+    const { macToken } = pairMac(store, admin);
+    old.exec("ALTER TABLE hub_macs DROP COLUMN office_commit");
+    old.exec("ALTER TABLE hub_macs DROP COLUMN office_update");
+    old.close();
+
+    const db = new DatabaseSync(file);
+    let clock = Date.now();
+    const reopened = new HubStore(db, () => clock);
+    const names = db.prepare("PRAGMA table_info(hub_macs)").all().map((c) => c.name);
+    assert.ok(names.includes("office_commit") && names.includes("office_update"), names.join());
+    const commit = "a".repeat(40);
+    const update = { state: "failed", target: "b".repeat(40), reason: "Office 이미지 bbbbbbb를 받지 못했습니다" };
+    reopened.macHeartbeat(reopened.mac(macToken), "idle", null, null, { office: { commit, auto: true }, update });
+    assert.deepEqual(reopened.macs(admin.id)[0].office, { commit, update });
+    clock += 180_001;
+    assert.equal(reopened.macs(admin.id)[0].office, null);
+    assert.equal(reopened.macBadges().get(admin.id).office, null);
     db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });

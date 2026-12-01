@@ -79,7 +79,8 @@ export async function startHub(input: RunHubInput, env: NodeJS.ProcessEnv = proc
   } catch (error) {
     fail("ARGUMENT", error instanceof Error ? error.message : String(error));
   }
-  const installer = input.mode === "proxy" ? { officeCommit: hubOfficeCommit(env) } : undefined;
+  const officeCommit = hubOfficeCommit(env);
+  const installer = input.mode === "proxy" ? { officeCommit } : undefined;
   const dir = join(dataRoot(input.dataDir), "team-hub");
   noSymlinks(dir);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -103,8 +104,8 @@ export async function startHub(input: RunHubInput, env: NodeJS.ProcessEnv = proc
     const plans = new PlanBoard(db, board);
     hub = await startHubServer(
       input.mode === "lan"
-        ? { store, board, plans, listen: { kind: "tls", tls: tls!, host: input.host, port: input.port, names: [input.name, input.host].filter((n): n is string => !!n) } }
-        : { store, board, plans, listen: { kind: "proxy", publicUrl: publicUrl!.origin, host: input.listenHost, port: input.listenPort }, installer },
+        ? { store, board, plans, officeCommit, listen: { kind: "tls", tls: tls!, host: input.host, port: input.port, names: [input.name, input.host].filter((n): n is string => !!n) } }
+        : { store, board, plans, officeCommit, listen: { kind: "proxy", publicUrl: publicUrl!.origin, host: input.listenHost, port: input.listenPort }, installer },
       linkApi(store, board, plans),
     );
     admin = store.bootstrapAdmin();

@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { hubCall, type HubLinkConfig } from "../runtime/hub-link.ts";
+import { PLAN_LIMITS } from "../hub/plan-protocol.ts";
 import type { PlanLease, PlanResult } from "../hub/plan-protocol.ts";
+import { withOfficeLine } from "./office-version.ts";
 import { HUB_STORY_PROTOCOL, type GraphInput, type VerifyCheck } from "../hub/story-protocol.ts";
 import type { StoryView } from "../hub/story-store.ts";
 
@@ -50,7 +52,13 @@ export function newPlanHolder(): string {
 /** The holder of plan links made without one: this process's, so they all stand for the same Office. */
 const PROCESS_HOLDER = newPlanHolder();
 
-export function planLink(cfg: HubLinkConfig, call: typeof hubCall = hubCall, holder: string = PROCESS_HOLDER): PlanLink {
+/** `office`: the commit this Office runs; a failed step's reason ends with it (docs/stories/office-in-container.md E7). */
+export function planLink(
+  cfg: HubLinkConfig,
+  call: typeof hubCall = hubCall,
+  holder: string = PROCESS_HOLDER,
+  office: string | null = null,
+): PlanLink {
   if (!HOLDER.test(holder)) throw new Error("A plan link's holder id must be 32 lowercase hex characters.");
   const send = (method: "GET" | "POST", path: string, body?: unknown): Promise<unknown> =>
     call(cfg, method, `/api/link/story/${path}`, body, HUB_STORY_PROTOCOL);
@@ -73,7 +81,8 @@ export function planLink(cfg: HubLinkConfig, call: typeof hubCall = hubCall, hol
       await send("POST", "plan-heartbeat", { planId, leaseId, holder, ...(bases ? { bases } : {}) });
     },
     async result(planId, leaseId, revision, r) {
-      await send("POST", "plan-result", { planId, leaseId, revision, result: r, holder });
+      const result = r.kind === "failed" ? { ...r, reason: withOfficeLine(r.reason, office, PLAN_LIMITS.failureMax) } : r;
+      await send("POST", "plan-result", { planId, leaseId, revision, result, holder });
     },
     async publish({ projectId, title, body, risk, key, graph, storyVerify }) {
       const reply = await send("POST", "publish", { projectId, title, body, risk, key, graph, storyVerify });

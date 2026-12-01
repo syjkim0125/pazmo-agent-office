@@ -40,6 +40,40 @@ const MAC_USER_CODE = new RegExp(`^[${MAC_LETTERS}]{4}\\d{4}$`);
 // A code still waiting for its Mac: not run out and not yet taken.
 const MAC_CODE_LIVE = "expires_at>? AND delivered_at IS NULL";
 const CONTROL = /[\u0000-\u001f\u007f]/;
+const COMMIT = /^[0-9a-f]{40}$/;
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** A heartbeat's version report, checked as the other fields are (a wrong one is refused, never coerced); null when it
+ * names no commit. */
+function officeReport(report: { office?: unknown; update?: unknown } | null): MacOffice | null {
+  if (!report || report.office === undefined || report.office === null) return null;
+  const bad = (): never => fail("INVALID", 400, "Office 버전 보고가 올바르지 않습니다.");
+  const o = report.office;
+  if (!isRecord(o) || !(o.commit === null || (typeof o.commit === "string" && COMMIT.test(o.commit)))) return bad();
+  const u = report.update;
+  let update: MacOffice["update"] = null;
+  if (u !== undefined && u !== null) {
+    if (!isRecord(u) || (u.state !== "waiting" && u.state !== "failed") || typeof u.target !== "string" || !COMMIT.test(u.target)) return bad();
+    const reason = u.reason ?? null;
+    if (reason !== null && (typeof reason !== "string" || reason.length > MAC_DETAIL_LIMIT || CONTROL.test(reason))) return bad();
+    update = { state: u.state, target: u.target, reason };
+  }
+  return o.commit === null ? null : { commit: o.commit, update };
+}
+
+/** The version a Mac row holds; anything unreadable counts as none. */
+function storedOffice(k: { office_commit: string | null; office_update: string | null }): MacOffice | null {
+  if (!k.office_commit || !COMMIT.test(k.office_commit)) return null;
+  let update: MacOffice["update"] = null;
+  try {
+    const u: unknown = k.office_update ? JSON.parse(k.office_update) : null;
+    if (isRecord(u) && (u.state === "waiting" || u.state === "failed") && typeof u.target === "string" && COMMIT.test(u.target))
+      update = { state: u.state, target: u.target, reason: typeof u.reason === "string" ? u.reason : null };
+  } catch {
+    update = null;
+  }
+  return { commit: k.office_commit, update };
+}
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export type Member = { id: string; name: string; admin: boolean };
@@ -69,6 +103,12 @@ export type RepoView = {
 };
 export type MacState = (typeof MAC_STATES)[number];
 export type MacAuth = { id: string; member: Member };
+/** What a Mac's Office last said of its version (docs/stories/office-in-container.md E3): the commit it runs and where
+ * its change to the Hub's commit stands, if one is under way. */
+export type MacOffice = {
+  commit: string;
+  update: { state: "waiting" | "failed"; target: string; reason: string | null } | null;
+};
 export type MacView = {
   id: string;
   name: string;
@@ -76,8 +116,10 @@ export type MacView = {
   detail: string | null;
   lastSeen: number | null;
   createdAt: number;
+  /** Null while the Mac is off, or when its Office names no commit. */
+  office: MacOffice | null;
 };
-export type MacBadge = { state: MacState | "off" | "none"; lastSeen: number | null };
+export type MacBadge = { state: MacState | "off" | "none"; lastSeen: number | null; office?: MacOffice | null };
 export type MacRepo = { repoId: string; name: string; remote: string; linked: boolean };
 export type MacPoll =
   | { state: "pending" }
@@ -177,6 +219,8 @@ type MacRow = {
   last_seen: number | null;
   created_at: number;
   until: number | null;
+  office_commit: string | null;
+  office_update: string | null;
 };
 /** Why a member's newest live Mac is resting, read from its limited heartbeat. */
 export type MacWait = {
@@ -242,6 +286,10 @@ export class HubStore {
     if (!columns("hub_links").has("mac_id")) this.#db.exec("ALTER TABLE hub_links ADD COLUMN mac_id TEXT");
     // When a limited Mac says it tries again (ms); null when it did not say.
     if (!columns("hub_macs").has("until")) this.#db.exec("ALTER TABLE hub_macs ADD COLUMN until INTEGER");
+    // The Office version its last heartbeat named, and its change to the Hub's (office-in-container E3); null: none said.
+    const macColumns = columns("hub_macs");
+    if (!macColumns.has("office_commit")) this.#db.exec("ALTER TABLE hub_macs ADD COLUMN office_commit TEXT");
+    if (!macColumns.has("office_update")) this.#db.exec("ALTER TABLE hub_macs ADD COLUMN office_update TEXT");
     // The repo's dev branch (D50), named by its owners; null when it has none.
     if (!columns("hub_repos").has("dev_branch")) this.#db.exec("ALTER TABLE hub_repos ADD COLUMN dev_branch TEXT");
     this.#db.exec(
@@ -1191,13 +1239,24 @@ export class HubStore {
       };
     });
   }
-  macHeartbeat(m: MacAuth, state: string, detail: string | null, until: number | null = null): { ok: true } {
+  /** `report`: the beat's `office` and `update` as sent (an Office from before them sends neither: its version is none). */
+  macHeartbeat(
+    m: MacAuth,
+    state: string,
+    detail: string | null,
+    until: number | null = null,
+    report: { office?: unknown; update?: unknown } | null = null,
+  ): { ok: true } {
     if (!(MAC_STATES as readonly string[]).includes(state)) fail("INVALID", 400, "Mac 상태가 올바르지 않습니다.");
     if (detail !== null && (typeof detail !== "string" || detail.length > MAC_DETAIL_LIMIT || CONTROL.test(detail)))
       fail("INVALID", 400, `상태 설명은 제어 문자 없이 ${MAC_DETAIL_LIMIT}자까지 적을 수 있습니다.`);
     if (until !== null && !(typeof until === "number" && Number.isSafeInteger(until) && until >= 0))
       fail("INVALID", 400, "다시 시도 시각이 올바르지 않습니다.");
-    this.#run("UPDATE hub_macs SET state=?,detail=?,until=?,last_seen=? WHERE id=?", state, detail, until, this.#now(), m.id);
+    const office = officeReport(report);
+    this.#run(
+      "UPDATE hub_macs SET state=?,detail=?,until=?,last_seen=?,office_commit=?,office_update=? WHERE id=?",
+      state, detail, until, this.#now(), office?.commit ?? null, office?.update ? JSON.stringify(office.update) : null, m.id,
+    );
     return { ok: true };
   }
   revokeMac(by: Member, macId: string): { memberId: string } {
@@ -1221,7 +1280,7 @@ export class HubStore {
   }
   #macRows(memberId: string | null): MacRow[] {
     return this.#all<MacRow>(
-      `SELECT id,member_id,name,state,detail,last_seen,created_at,until FROM hub_macs
+      `SELECT id,member_id,name,state,detail,last_seen,created_at,until,office_commit,office_update FROM hub_macs
        WHERE revoked_at IS NULL${memberId ? " AND member_id=?" : ""} ORDER BY created_at DESC, rowid DESC`,
       ...(memberId ? [memberId] : []),
     );
@@ -1236,6 +1295,7 @@ export class HubStore {
       detail: off ? null : k.detail,
       lastSeen: k.last_seen,
       createdAt: k.created_at,
+      office: off ? null : storedOffice(k),
     };
   }
   /** The member's Mac now: the newest one not revoked, or null. Only a link it minted may upload a Story. */
@@ -1300,7 +1360,7 @@ export class HubStore {
     for (const row of this.#macRows(null)) {
       if (badges.has(row.member_id)) continue;
       const v = this.#macView(row);
-      badges.set(row.member_id, { state: v.state, lastSeen: v.lastSeen });
+      badges.set(row.member_id, { state: v.state, lastSeen: v.lastSeen, office: v.office });
     }
     return badges;
   }

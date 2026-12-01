@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { fail, liveDataRoot } from "./project.ts";
+import { dataRoot, fail, liveDataRoot } from "./project.ts";
 import { OfficeError } from "./project.ts";
 import type { LiveConfig } from "../runtime/live.ts";
 import {
@@ -13,6 +13,7 @@ import {
   prepareContainerCa,
 } from "../runtime/container.ts";
 import { IMAGE, dockerClient } from "../runners/container-verifier.ts";
+import { replaceOfficeContainer } from "../team/office-update.ts";
 
 /** The Office VM's docker daemon as `info` names it: the dedicated Colima profile `pazmo-office`. */
 export const OFFICE_VM_DAEMON = "colima-pazmo-office";
@@ -136,4 +137,25 @@ export async function runContainerOffice(d: ContainerRunDeps, stopping: AbortSig
     await sleep(running ? watchMs : retryMs);
   }
   await d.stop().catch((error) => say(`팀 Office를 멈추지 못했습니다 — ${error instanceof Error ? error.message : String(error)}`));
+}
+
+/**
+ * `container replace --from <id> --to <commit>` (docs/stories/office-in-container.md T6): the replacer the team Office
+ * starts beside itself on its VM, on the data volume and the VM's socket, to run the Hub's version
+ * (`replaceOfficeContainer`).
+ */
+export async function replaceContainerCommand(from: string, to: string, options: { dataDir?: string } = {}) {
+  assertOfficeContainer();
+  const client = dockerClient(CONTAINER_DOCKER_SOCKET);
+  try {
+    return await replaceOfficeContainer({
+      run: client.run,
+      from,
+      to,
+      root: dataRoot(options.dataDir),
+      gid: statSync(CONTAINER_DOCKER_SOCKET).gid,
+    });
+  } finally {
+    client.dispose();
+  }
 }
