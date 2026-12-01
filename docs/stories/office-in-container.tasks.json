@@ -102,9 +102,11 @@
       "serves": [
         "E4"
       ],
-      "status": "todo",
-      "commits": [],
-      "note": null
+      "status": "built",
+      "commits": [
+        "c8240e3"
+      ],
+      "note": "옛 Office가 일하는 중이면 옮기지 않고 안내(종료 코드 1). Mac 연결은 복사, 옛 데이터는 되돌리기용으로 남김(D14)."
     },
     {
       "id": "T6",
