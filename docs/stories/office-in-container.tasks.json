@@ -179,9 +179,11 @@
         "E4",
         "Unchanged"
       ],
-      "status": "todo",
-      "commits": [],
-      "note": null
+      "status": "built",
+      "commits": [
+        "28fa622"
+      ],
+      "note": "scripts/qa-office-images.mjs, qa-earlier-office.mjs, qa-fake-launchctl, qa-hub-data.mjs(D22, D23). 열린 것: 옛 Office의 claude 로그인(사람 계정), gh 토큰 평문 저장, 홈마다 VM·레지스트리 따로."
     }
   ]
 }
