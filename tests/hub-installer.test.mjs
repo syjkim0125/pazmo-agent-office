@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -116,6 +116,14 @@ case "$name" in
       "image inspect")
         if [ "$3" = --format ]; then echo "\${FAKE_LABEL-}"; elif [ "\${FAKE_IMAGE:-}" != 1 ]; then exit 1; fi ;;
       "container inspect")
+        # FAKE_STATES ("<name>=true|false ..."): each container's running state by name; one not named is not there.
+        if [ -n "\${FAKE_STATES+set}" ]; then
+          for a in "$@"; do last="$a"; done
+          for s in $FAKE_STATES; do
+            case "$s" in "$last="*) echo "\${s#*=}"; exit 0 ;; esac
+          done
+          echo "No such container" >&2; exit 1
+        fi
         if [ -n "\${FAKE_CONTAINER:-}" ]; then echo "$FAKE_CONTAINER"; else echo "No such container" >&2; exit 1; fi ;;
     esac ;;
 esac
@@ -514,6 +522,155 @@ test("no step reviews this Mac's claude plugins or uses this Mac's claude, gh or
   assert.doesNotMatch(script(), /회사 플러그인 확인/);
 });
 
+// ---- E6: the Office starts again at login ----
+
+const START_LABEL = "com.pazmo.office.container";
+const VM_START =
+  "colima start pazmo-office --vm-type vz --cpu 2 --memory 4 --disk 20 --mount none --activate=false --ssh-config=false --ssh-agent=false --port-forwarder none";
+
+/** What launchd does at a login: runs the start script the install line wrote, with launchd's bare environment (no
+ * PAZMO_BREW_PREFIX on a real Mac; here the fake prefix) and the fake tools. Only this run's calls are returned. */
+function login(w, env = {}) {
+  writeFileSync(w.log, "");
+  return new Promise((resolve, reject) => {
+    const child = spawn("/bin/sh", [join(w.home, ".pazmo", "office-start.sh")], {
+      cwd: "/",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 30_000,
+      env: { PATH: `${join(w.root, "fakebin")}:/usr/bin:/bin`, HOME: w.home, PAZMO_BREW_PREFIX: w.prefix, FAKE_LOG: w.log, ...env },
+    });
+    let out = "";
+    child.stdout.setEncoding("utf8").on("data", (c) => (out += c));
+    child.stderr.setEncoding("utf8").on("data", (c) => (out += c));
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code, out, log: readFileSync(join(w.home, ".pazmo", "office-start.log"), "utf8") }));
+  });
+}
+
+/** An installed world: the install line ran to the end, and the Office VM's folder is there as Colima keeps it. */
+async function installed(t) {
+  const w = world(t);
+  const r = await w.run(script(), { env: READY });
+  assert.equal(r.code, 0, r.text);
+  mkdirSync(join(w.home, ".colima", "pazmo-office"), { recursive: true });
+  return w;
+}
+
+test("E6: Office 준비 writes the Office's own LaunchAgent, which runs the start script at login and leaves the VM running; it is enabled, not loaded, and a run again writes the same", async (t) => {
+  const w = world(t);
+  const r = await w.run(script(), { env: READY });
+  assert.equal(r.code, 0, r.text);
+  assert.match(r.stdout, /==> Office 준비\n(?:.*\n)*이 Mac에 로그인할 때마다 Office가 저절로 켜집니다\.\n==> Claude 로그인/);
+  const plist = join(w.home, "Library", "LaunchAgents", `${START_LABEL}.plist`);
+  const start = join(w.home, ".pazmo", "office-start.sh");
+  const text = readFileSync(plist, "utf8");
+  assert.match(text, new RegExp(`<key>Label</key>\\s*<string>${START_LABEL.replaceAll(".", "\\.")}</string>`));
+  assert.match(text, new RegExp(`<key>ProgramArguments</key>\\s*<array>\\s*<string>/bin/sh</string>\\s*<string>${start}</string>\\s*</array>`));
+  assert.match(text, /<key>RunAtLoad<\/key>\s*<true\/>/);
+  // colima start leaves the VM behind it: launchd must not end it with the script.
+  assert.match(text, /<key>AbandonProcessGroup<\/key>\s*<true\/>/);
+  assert.match(text, /<key>KeepAlive<\/key>\s*<false\/>/);
+  assert.doesNotMatch(text, /StartInterval|EnvironmentVariables|token/i, "once per login, nothing of the member's in it");
+  if (existsSync("/usr/bin/plutil")) {
+    const lint = await new Promise((resolve) => {
+      const child = spawn("/usr/bin/plutil", ["-lint", plist], { stdio: ["ignore", "pipe", "pipe"] });
+      child.on("close", resolve);
+    });
+    assert.equal(lint, 0, "plutil -lint");
+  }
+  assert.equal(statSync(plist).mode & 0o777, 0o644);
+  assert.equal(statSync(start).mode & 0o777, 0o755);
+  // Never another LaunchAgent: the earlier Office's label is what E4 moves away. (The start script starts the same VM
+  // as the install line: the login tests below see the same colima start.)
+  assert.ok(w.calls().includes(VM_START));
+  const launchctl = w.calls().filter((c) => c.startsWith("launchctl "));
+  assert.deepEqual(launchctl.filter((c) => c.includes(START_LABEL)), [`launchctl enable gui/${process.getuid()}/${START_LABEL}`]);
+  assert.equal(launchctl.some((c) => /^launchctl (bootstrap|bootout|kickstart|load)/.test(c)), false, "the Office is on: loaded at the next login");
+  assert.equal(existsSync(launchAgentPath(w.home)), false, "no com.pazmo.office");
+
+  const again = await w.run(script(), { env: READY });
+  assert.equal(again.code, 0, again.text);
+  assert.equal(readFileSync(plist, "utf8"), text);
+  assert.deepEqual(readdirSync(join(w.home, "Library", "LaunchAgents")), [`${START_LABEL}.plist`], "no temporary file left");
+
+  // A home path XML must escape is written escaped, and the script still runs from it.
+  const odd = world(t);
+  const home = join(odd.root, "home & <more>");
+  mkdirSync(home);
+  const r2 = await odd.run(script(), { env: { ...READY, HOME: home } });
+  assert.equal(r2.code, 0, r2.text);
+  assert.ok(readFileSync(join(home, "Library", "LaunchAgents", `${START_LABEL}.plist`), "utf8").includes(`<string>${odd.root}/home &amp; &lt;more&gt;/.pazmo/office-start.sh</string>`));
+
+  // A step that failed before it writes none.
+  const failed = world(t);
+  await failed.run(script(), { env: { ...READY, FAKE_GID: "" } });
+  assert.equal(existsSync(join(failed.home, "Library", "LaunchAgents", `${START_LABEL}.plist`)), false);
+});
+
+test("E6: at login the start script starts the Office VM when its docker does not answer, then the stopped Office container", async (t) => {
+  const w = await installed(t);
+  const r = await login(w, { FAKE_FAIL_IN: "version --format", FAKE_STATES: "pazmo-office=false" });
+  assert.equal(r.code, 0, r.log);
+  assert.equal(r.out, "", "everything goes to its log");
+  const calls = w.calls();
+  const docker = w.docker();
+  assert.ok(calls.includes(VM_START), calls.join("\n"));
+  assert.ok(calls.indexOf(VM_START) < calls.findIndex((c) => c.includes(" start pazmo-office") && c.startsWith("docker ")));
+  assert.deepEqual(docker, [
+    "docker version --format {{.Server.Version}}",
+    "docker container inspect --format {{.State.Running}} pazmo-office-update",
+    "docker container inspect --format {{.State.Running}} pazmo-office",
+    "docker start pazmo-office",
+  ]);
+  // The Office VM's own docker, never ~/.docker (E8).
+  assert.ok(calls.filter((c) => c.startsWith("docker ")).every((c) => c.startsWith(`docker --host ${w.socket} `)));
+  const env = [...new Set(readFileSync(`${w.log}.env`, "utf8").split("\n").filter(Boolean))];
+  assert.ok(env.includes(`DOCKER_CONFIG=${w.home}/.pazmo/docker COLIMA_HOME=${w.home}/.colima DOCKER_HOST=`), env.join("\n"));
+  assert.match(r.log, /Office를 켰습니다/);
+  // No tool reads anything but /dev/null.
+  assert.deepEqual(w.stdinKinds().slice(-calls.length).filter((l) => !l.endsWith(" char")), []);
+
+  // Logged out and in again with the VM and the Office on: nothing is started.
+  const on = await login(w, { FAKE_STATES: "pazmo-office=true" });
+  assert.equal(on.code, 0, on.log);
+  assert.equal(w.calls().some((c) => c.startsWith("colima ") || / start pazmo-office$/.test(c)), false, w.calls().join("\n"));
+  assert.match(on.log, /Office가 이미 켜져 있습니다/);
+});
+
+test("E6: at login the start script leaves an Office that is changing version to the container doing it, and takes back the earlier container a cut-off change left", async (t) => {
+  const w = await installed(t);
+  const busy = await login(w, { FAKE_STATES: "pazmo-office-update=true pazmo-office=false" });
+  assert.equal(busy.code, 0, busy.log);
+  assert.equal(w.docker().some((c) => /^docker (start|rename|run|rm) /.test(c)), false, w.docker().join("\n"));
+  assert.match(busy.log, /새 버전으로 바뀌는 중/);
+
+  const cut = await login(w, { FAKE_STATES: "pazmo-office-previous=false" });
+  assert.equal(cut.code, 0, cut.log);
+  assert.deepEqual(w.docker().slice(-2), ["docker rename pazmo-office-previous pazmo-office", "docker start pazmo-office"]);
+});
+
+test("E6: at login the start script makes nothing new: without the Office VM or the Office container it says to run the install line, and a VM that does not start is tried five times", async (t) => {
+  const w = await installed(t);
+  const none = await login(w, { FAKE_STATES: "" });
+  assert.equal(none.code, 1);
+  assert.match(none.log, /Office 컨테이너가 없습니다. 설치 명령을 다시 실행하세요/);
+  assert.equal(w.calls().some((c) => /^(docker .*(run|start|pull)|sleep) /.test(c.replace(`--host ${w.socket} `, ""))), false, w.calls().join("\n"));
+
+  rmSync(join(w.home, ".colima", "pazmo-office"), { recursive: true });
+  const noVm = await login(w, { FAKE_FAIL_IN: "version --format", FAKE_STATES: "pazmo-office=false" });
+  assert.equal(noVm.code, 1);
+  assert.match(noVm.log, /Office VM이 없습니다. 설치 명령을 다시 실행하세요/);
+  assert.equal(w.calls().some((c) => c.startsWith("colima ")), false, "colima start would make a new VM");
+
+  mkdirSync(join(w.home, ".colima", "pazmo-office"));
+  const down = await login(w, { FAKE_FAIL_IN: "version --format", FAKE_FAIL: "colima start", FAKE_STATES: "pazmo-office=false" });
+  assert.equal(down.code, 1);
+  assert.equal(w.calls().filter((c) => c === VM_START).length, 5);
+  assert.deepEqual(w.calls().filter((c) => c.startsWith("sleep ")), ["sleep 60", "sleep 60", "sleep 60", "sleep 60"]);
+  assert.equal(w.docker().some((c) => c.startsWith("docker start")), false);
+  assert.match(down.log, /Office를 켜지 못했습니다/);
+});
+
 // ---- E4: a Mac the earlier install line set up ----
 
 const BUSY = "옛 Office가 일하는 중이라 옮기지 않았습니다. 일이 끝난 뒤 설치 한 줄을 다시 실행하세요";
@@ -623,7 +780,10 @@ test("E4: run again after the move (the earlier Office off, its LaunchAgent gone
   const fresh = world(t);
   const r2 = await fresh.run(script(), { env: READY });
   assert.equal(r2.code, 0, r2.text);
-  assert.deepEqual(fresh.calls().filter((c) => /^(launchctl|node|sleep) /.test(c)), [`launchctl print gui/${process.getuid()}/com.pazmo.office`]);
+  assert.deepEqual(fresh.calls().filter((c) => /^(launchctl|node|sleep) /.test(c)), [
+    `launchctl print gui/${process.getuid()}/com.pazmo.office`,
+    `launchctl enable gui/${process.getuid()}/com.pazmo.office.container`,
+  ]);
   assert.equal(fresh.docker().includes(macLinkImport), false);
 });
 

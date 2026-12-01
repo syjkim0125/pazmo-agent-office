@@ -380,6 +380,13 @@ test("/mac in OpenShift mode shows curl -fsSL <origin>/install.sh | sh with a co
   assert.ok(res.text.includes('<script src="/live.js" defer></script>'));
   for (const part of [/Homebrew/, /브라우저/, /코드/, /clone/, /로그인할 때마다/, /이전.*해제/])
     assert.match(res.text, part, String(part));
+  // What the command does, in the order of its steps (office-in-container E1, E6): the Mac gets Colima and Docker only.
+  const does = /<h3>이 명령이 하는 일<\/h3><ol>(.*?)<\/ol>/.exec(res.text)?.[1] ?? "";
+  const items = [...does.matchAll(/<li>(.*?)<\/li>/g)].map((m) => m[1].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim());
+  assert.equal(items.length, 7, does);
+  for (const [i, part] of [/필요한 프로그램\(Colima, Docker\)/, /Office 전용 가상 머신.*같은 버전의 Office/, /Claude에 로그인/, /GitHub\(회사 GitHub 포함\)에 로그인/, /허용 주소/, /레포를 Office에 clone/, /로그인할 때마다 Office가 자동으로 켜집니다/].entries())
+    assert.match(items[i], part, `item ${i + 1}`);
+  assert.doesNotMatch(does, /Node|Claude Code|GitHub CLI|이 Mac에 clone/, "nothing the Mac no longer gets");
   assert.doesNotMatch(res.text, /이 허브는 사내 인증서/);
   assert.equal((await os.get("/mac")).status, 401, "needs a session");
   assert.equal((await os.get("/copy.js")).status, 200, "the page's script is served");

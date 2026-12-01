@@ -43,6 +43,10 @@ main() {
   unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
   SOCKET="unix://$COLIMA_HOME/$PROFILE/docker.sock"
   CA="$HOME/.pazmo/company-ca.pem"
+  # What starts them again at login (E6).
+  AGENT_LABEL=com.pazmo.office.container
+  AGENT="$HOME/Library/LaunchAgents/$AGENT_LABEL.plist"
+  START="$HOME/.pazmo/office-start.sh"
   # Dialogs read the terminal, because standard input is this script. With no terminal they read nothing.
   TTY=/dev/tty
   (exec </dev/tty) 2>/dev/null || TTY=/dev/null
@@ -139,8 +143,116 @@ main() {
       -v "$VOLUME:/home/node" -v /var/run/docker.sock:/run/docker.sock --group-add "$GID" "$IMAGE" >/dev/null </dev/null
   }
 
+  # At every login of this user, launchd runs a small script that starts the Office VM and the Office container again
+  # (E6, T7). The Mac has no node, so the script is sh. The LaunchAgent is the container Office's own, never the
+  # earlier Office's com.pazmo.office (that one is what E4 moves away). It is not loaded now: the Office is on already,
+  # and launchd reads it at the next login. Its own process group is left running, as the VM must be.
+  autostart() {
+    mkdir -p "$HOME/.pazmo" "$HOME/Library/LaunchAgents" || return 1
+    T="$START.$$.tmp"
+    cat >"$T" <<'START_EOF'
+#!/bin/sh
+# Pazmo Office at login: the LaunchAgent com.pazmo.office.container, which the hub's install line wrote, runs this to
+# start the Office's own Colima VM and the Office container on it. It makes nothing new: without the Office VM or the
+# Office container it only says so, and the install line makes them again.
+BREW="\${PAZMO_BREW_PREFIX:-/opt/homebrew}"
+PROFILE=pazmo-office
+CONTAINER=pazmo-office
+COLIMA_HOME="$HOME/.colima"
+DOCKER_CONFIG="$HOME/.pazmo/docker"
+PATH="$BREW/bin:$PATH"
+export COLIMA_HOME DOCKER_CONFIG PATH
+unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+SOCKET="unix://$COLIMA_HOME/$PROFILE/docker.sock"
+# The lines of the last login only.
+exec >"$HOME/.pazmo/office-start.log" 2>&1 </dev/null
+
+office_docker() {
+  "$BREW/bin/docker" --host "$SOCKET" "$@"
+}
+
+# true or false for a container that is there, nothing for one that is not.
+state() {
+  office_docker container inspect --format '{{.State.Running}}' "$1" 2>/dev/null
+}
+
+# 0: on. 1: try again. 2: nothing this script can start.
+start_office() {
+  if ! office_docker version --format '{{.Server.Version}}' >/dev/null 2>&1; then
+    if [ ! -d "$COLIMA_HOME/$PROFILE" ]; then
+      echo "Office VM이 없습니다. 설치 명령을 다시 실행하세요."
+      return 2
+    fi
+    "$BREW/bin/colima" start "$PROFILE" --vm-type vz --cpu 2 --memory 4 --disk 20 --mount none --activate=false \\
+      --ssh-config=false --ssh-agent=false --port-forwarder none || return 1
+  fi
+  # The Office is changing to the Hub's version (T6): the container doing it starts the Office itself.
+  if [ "$(state pazmo-office-update)" = true ]; then
+    echo "Office가 새 버전으로 바뀌는 중이라 그대로 둡니다."
+    return 0
+  fi
+  NOW="$(state "$CONTAINER")"
+  # A change of version the Mac's shutdown cut off half way leaves only the earlier container: it is the Office.
+  if [ -z "$NOW" ] && [ -n "$(state pazmo-office-previous)" ]; then
+    office_docker rename pazmo-office-previous "$CONTAINER" || return 1
+    NOW=false
+  fi
+  case "$NOW" in
+    true)
+      echo "Office가 이미 켜져 있습니다." ;;
+    false)
+      office_docker start "$CONTAINER" >/dev/null || return 1
+      echo "Office를 켰습니다." ;;
+    *)
+      echo "Office 컨테이너가 없습니다. 설치 명령을 다시 실행하세요."
+      return 2 ;;
+  esac
+}
+
+# Right after a login the VM may not start at once: five tries, a minute apart.
+for TRY in 1 2 3 4 5; do
+  start_office
+  case $? in
+    0) exit 0 ;;
+    2) exit 1 ;;
+  esac
+  [ "$TRY" = 5 ] || sleep 60
+done
+echo "Office를 켜지 못했습니다. 설치 명령을 다시 실행하세요."
+exit 1
+START_EOF
+    chmod 0755 "$T" && mv -f "$T" "$START" || { rm -f "$T"; return 1; }
+    X="$(printf '%s\\n' "$START" | sed -e 's/&/\\&amp;/g' -e 's/</\\&lt;/g' -e 's/>/\\&gt;/g')"
+    T="$AGENT.$$.tmp"
+    cat >"$T" <<PLIST_EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>$AGENT_LABEL</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>$X</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <false/>
+  <key>AbandonProcessGroup</key>
+  <true/>
+</dict>
+</plist>
+PLIST_EOF
+    chmod 0644 "$T" && mv -f "$T" "$AGENT" || { rm -f "$T"; return 1; }
+    # A label left disabled would not load at the next login; enabling one that is not is no change.
+    launchctl enable "gui/$(id -u </dev/null)/$AGENT_LABEL" >/dev/null 2>&1 </dev/null || :
+    echo "이 Mac에 로그인할 때마다 Office가 저절로 켜집니다."
+  }
+
   prepare_office() {
-    start_vm && read_company_ca && vm_ca && get_image && office_data_ca && office_on
+    start_vm && read_company_ca && vm_ca && get_image && office_data_ca && office_on && autostart
   }
 
   # An Office the earlier install line set up on this Mac (E4, T5) runs on the Mac itself, from its own code with

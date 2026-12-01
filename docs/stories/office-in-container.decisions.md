@@ -138,6 +138,14 @@ D16. `/mac`의 내 Mac 표 `상태` 칸과 `/team`의 Mac 칸에 Office 버전 �
 - To reverse: cheap
 - Kept true by: tests/hub-mac-pages.test.mjs, tests/hub-mac-api.test.mjs, tests/hub-store-mac.test.mjs
 
+D17. 로그인 때 자동 시작(E6)은 설치 한 줄이 `Office 준비` 끝에 두는 컨테이너 Office 전용 LaunchAgent `com.pazmo.office.container`(`~/Library/LaunchAgents/com.pazmo.office.container.plist`, RunAtLoad, AbandonProcessGroup, 주기 실행 없음)가 sh 스크립트 `~/.pazmo/office-start.sh`를 돌려서 한다. 스크립트는 Office VM의 docker가 답하지 않으면 그 Colima 프로필을 설치 한 줄과 같은 옵션으로 켜고, Office 컨테이너가 멈춰 있으면 `docker start`로 켠다. 새로 만드는 것은 없다(VM 폴더나 컨테이너가 없으면 설치 명령을 다시 실행하라고만 남김). 기록은 `~/.pazmo/office-start.log`에 마지막 로그인 것만 남는다      Status: proposed
+- Chosen: 옛 Office의 `com.pazmo.office`와 다른 라벨(그 라벨은 E4가 옮기는 표시). 설치 때는 파일만 쓰고 `launchctl enable`만 하며 지금 불러오지 않는다(Office가 이미 켜져 있고, launchd는 다음 로그인에 읽음). VM이 바로 켜지지 않으면 1분 간격으로 다섯 번 시도한다. 교체 컨테이너 `pazmo-office-update`가 돌고 있으면 건드리지 않고, 바꾸다 끊겨 `pazmo-office-previous`만 남았으면 그것을 `pazmo-office`로 되돌려 켠다
+- Instead of: 컨테이너에 `docker run --restart unless-stopped`를 붙이고 VM만 켜기(D10의 docker run과 T6 교체기가 같이 바뀌고, `stop --team` 뒤 Office가 스스로 끝나면 docker가 다시 켜 설치·교체 순서와 겹침); 옛 Office처럼 30분 주기로 다시 실행(설치 한 줄이나 교체기가 컨테이너를 멈춘 사이에 다시 켜 둘이 함께 돌 수 있음); `brew services start colima`(기본 프로필만 켬)
+- Because: E6(재부팅·로그인 뒤 몇 분 안에 `Office 켜짐`), E1(Mac에 node가 없어 sh), D10(같은 VM·컨테이너 이름과 옵션), D15(교체 중인 Office를 끊지 않음)
+- You would notice it is wrong if: 재부팅하고 로그인한 지 몇 분이 지나도 `/mac`의 `Office 켜짐`이 꺼짐을 보이거나, 로그인할 때 `pazmo-office-previous`와 `pazmo-office`가 함께 켜지거나, 설치한 적 없는 Office VM이 로그인 때 새로 만들어짐. `mac disconnect`(컨테이너 안)는 이 Mac 쪽 파일을 지우지 못하므로 해제·되돌리기(T8)가 이 LaunchAgent와 스크립트를 지워야 한다
+- To reverse: cheap (설치된 Mac마다 plist와 스크립트 두 파일)
+- Kept true by: tests/hub-installer.test.mjs(E6 시험들)
+
 ## Flags
 - F1. Task 화면의 "쉬는 중" 문구(`src/hub/story-pages.ts` `waitText`, `src/hub/store.ts` `WAIT_DETAIL`)는 계획이 그대로 두는 화면인데, 이번 변경으로 틀리거나 날것이 된다. `claude: login`·`not_ready`는 여전히 "Mac 터미널에서 claude를 실행해 로그인…"이라고 하고, 새 `image`·`ca`·`network`는 "쉬는 중입니다(claude: ca)"처럼 나온다.
   - Options: (a) 그 문구가 `/mac`과 설치 한 줄을 가리키게 고치고 새 종류를 `WAIT_DETAIL`에 더함 / (b) 그대로 둠
