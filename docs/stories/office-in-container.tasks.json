@@ -115,9 +115,11 @@
         "E3",
         "E7"
       ],
-      "status": "todo",
-      "commits": [],
-      "note": null
+      "status": "built",
+      "commits": [
+        "5f4fccb"
+      ],
+      "note": "시험 VM에서 가짜 커밋 라벨 이미지로 교체기 실제 확인: 나쁜 새 버전은 되돌림, 좋은 버전은 교체 후 옛 이미지 삭제(D15, D16)."
     },
     {
       "id": "T7",
@@ -127,7 +129,7 @@
       ],
       "status": "todo",
       "commits": [],
-      "note": null
+      "note": "T6에서: /mac 화면의 '이 명령이 하는 일' 목록(src/hub/pages.ts mac())이 아직 Node·git·GitHub CLI·Claude Code 설치와 로그인 때 Office 시작을 말한다. E1의 다섯 단계와 이 작업의 자동 시작에 맞게 고친다(계획의 Unchanged는 설치 한 줄 명령과 [복사] 버튼만 그대로 둠)."
     },
     {
       "id": "T8",
