@@ -88,15 +88,20 @@ export async function readInput(
   max = CA_INPUT_MAX,
   tooBig = "회사 인증서 입력이 너무 큽니다.",
 ): Promise<string> {
+  return (await readInputBytes(input, max, tooBig)).toString("utf8");
+}
+
+/** Standard input as it is, byte for byte, refused past `max` bytes with `code` and `tooBig`. */
+export async function readInputBytes(input: Readable, max: number, tooBig: string, code = "CA_INPUT"): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of input) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
     size += buffer.length;
-    if (size > max) fail("CA_INPUT", tooBig);
+    if (size > max) fail(code, tooBig);
     chunks.push(buffer);
   }
-  return Buffer.concat(chunks).toString("utf8");
+  return Buffer.concat(chunks);
 }
 
 // ---- claude login ----

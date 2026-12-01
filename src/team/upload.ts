@@ -17,6 +17,7 @@ import type { GraphInput, StoryState, TaskNodeInput, VerifyCheck } from "../hub/
 import type { ProjectView } from "../hub/story-store.ts";
 import { PlanningInvalid, coverageOf } from "../runners/planning.ts";
 import type { PlanningStory } from "../runners/planning.ts";
+import { inOfficeContainer } from "../runtime/container.ts";
 import { hubCall, readLinkConfig } from "../runtime/hub-link.ts";
 import type { HubLinkConfig } from "../runtime/hub-link.ts";
 import type { GitEnv } from "./branch.ts";
@@ -43,7 +44,10 @@ const refuse = (code: Code, message: string): never => fail(code, message);
 /** The Story states that count as opened, as the planner's. */
 const OPENED: readonly StoryState[] = ["open", "verifying", "awaiting_g4", "done"];
 const GUIDE = "`pazmo-office team upload --guide`";
-const NO_LINK = "이 Mac이 Hub에 연결돼 있지 않습니다. `pazmo-office mac connect`로 먼저 연결하세요";
+/** What connects this Mac to the Hub and brings its repos: `mac connect`, or, for the Office in its image, the hub's
+ * install line the PL runs again in the Mac's terminal (docs/stories/office-in-container.md, T9). */
+const connectBy = (): string => (inOfficeContainer() ? "Mac 터미널에서 허브 /mac의 설치 명령을 다시 실행해" : "`pazmo-office mac connect`로");
+const noLink = (): string => `이 Mac이 Hub에 연결돼 있지 않습니다. ${connectBy()} 먼저 연결하세요`;
 
 /** An id read in Korean ends in a consonant when its last digit is 0, 1, 3, 6, 7 or 8 (영·일·삼·육·칠·팔, 십·백·천·만). */
 const batchim = (id: string) => /[013678]$/.test(id);
@@ -379,7 +383,7 @@ function hubFailure(error: unknown): OfficeError {
   const { status, code } = (isObject(error) ? error : {}) as Record<string, unknown>;
   const message = error instanceof Error ? error.message : String(error);
   if (status === 401)
-    return new OfficeError("UPLOAD_LINK", "이 Mac의 Hub 연결이 해제됐습니다. 지금 연결된 Mac에서 다시 실행하거나, 이 Mac을 쓰려면 `pazmo-office mac connect`로 다시 연결하세요.");
+    return new OfficeError("UPLOAD_LINK", `이 Mac의 Hub 연결이 해제됐습니다. 지금 연결된 Mac에서 다시 실행하거나, 이 Mac을 쓰려면 ${connectBy()} 다시 연결하세요.`);
   if (typeof code === "string" && (typeof status === "number" || code === "HUB_TLS_UNTRUSTED"))
     return new OfficeError(
       code,
@@ -398,12 +402,12 @@ export async function onHub<T>(step: () => Promise<T>): Promise<T> {
 /** This Mac's link: the first registered repo whose link file this Mac minted (`macId`), as `mac` picks links. */
 export function macLinkOf(root: string): HubLinkConfig {
   const mac = readMacLink(root);
-  if (!mac) return refuse("UPLOAD_LINK", NO_LINK);
+  if (!mac) return refuse("UPLOAD_LINK", noLink());
   for (const entry of readTeam(root).repos) {
     const cfg = linkFile(entry.project, root);
     if (cfg?.macId === mac.macId) return cfg;
   }
-  return refuse("UPLOAD_LINK", NO_LINK);
+  return refuse("UPLOAD_LINK", noLink());
 }
 /** A registered repo's link file, or null when it has none or it cannot be read. */
 function linkFile(project: string, root: string): HubLinkConfig | null {
@@ -463,7 +467,7 @@ export async function runUpload(o: {
     if (!checkoutOf.has(repoId))
       refuse(
         "UPLOAD_REPO",
-        `레포 ${project.repos.find((r) => r.id === repoId)?.name ?? repoId}가 이 Mac에 등록돼 있지 않아 Story base를 만들 수 없습니다. \`pazmo-office mac connect\`로 레포를 받은 뒤 다시 실행하세요.`,
+        `레포 ${project.repos.find((r) => r.id === repoId)?.name ?? repoId}가 이 Mac에 등록돼 있지 않아 Story base를 만들 수 없습니다. ${connectBy()} 레포를 받은 뒤 다시 실행하세요.`,
       );
 
   const up = await onHub(() => link.upload(input));
@@ -475,7 +479,7 @@ export async function runUpload(o: {
   const repos = view.branches.map((b) => {
     const checkout = checkoutOf.get(b.repoId);
     if (!checkout)
-      return refuse("UPLOAD_REPO", `레포 ${b.repoName}가 이 Mac에 등록돼 있지 않아 Story base를 만들 수 없습니다. \`pazmo-office mac connect\`로 레포를 받은 뒤 다시 실행하세요.`);
+      return refuse("UPLOAD_REPO", `레포 ${b.repoName}가 이 Mac에 등록돼 있지 않아 Story base를 만들 수 없습니다. ${connectBy()} 레포를 받은 뒤 다시 실행하세요.`);
     if (b.storyBase !== storyBase)
       return fail("HUB_BAD_RESPONSE", `Hub가 알려 준 Story 브랜치 이름(${b.repoName}: ${b.storyBase})이 이 Story 번호와 맞지 않습니다. Hub와 Office 버전을 확인하세요.`);
     return { id: b.repoId, name: b.repoName, baseBranch: b.baseBranch, checkout };

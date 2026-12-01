@@ -154,6 +154,22 @@ D18. 컨테이너 Office의 해제와 되돌리기는 설치 한 줄이 `Office 
 - To reverse: cheap (설치 한 줄을 다시 실행하면 Claude·GitHub 로그인을 다시 하고 컨테이너를 다시 켬)
 - Kept true by: tests/hub-installer.test.mjs(T8 시험들), tests/team-mac-cli.test.mjs, tests/container-setup.test.mjs
 
+D19. PL의 허브 올리기와 결과 승인(H5, F2 (a))은 T8의 Mac 쪽 명령에 더한 `~/.pazmo/bin/pazmo-office team upload --story <Story.md> --tasks <tasks.json> [--project <이름 또는 id>]`와 `team finish --story <N>`(둘 다 `--guide`)로 한다. 명령은 켜진 Office 컨테이너에 `docker exec -i`로 `container upload|finish`를 부르고, 그 안에서 지금의 `team upload`·`team finish`가 Office의 Mac 연결·clone·gh 로그인으로 돈다. Story·Task 파일은 표준 입력(`<Story 바이트 수>\n<Story><Task 파일>`)으로 넘겨 컨테이너가 이 실행만의 폴더(700)에 두었다가 지운다. PL의 승인 기록은 Mac의 `~/.pazmo/approvals/story-<N>-g4.json`(폴더 700)에 PL의 claude가 쓰고, 실행마다 컨테이너의 기록 자리로 넘겨졌다가 실행이 끝나면 거기서 지워진다(승인에 쓰인 것은 지금처럼 볼륨에 `….approved.json`으로 남음). 허브가 받거나 이미 있던 승인에 밀린 기록은 Mac에서도 컨테이너가 알려 준 이름(`recordSetAside`, `story-<N>-g4.<sha256 앞 12자>.approved|superseded.json`)으로 옮긴다. Office 컨테이너가 켜져 있지 않으면 아무것도 보내지 않고 `{"code":"OFFICE_OFF",…}`로 멈춘다      Status: proposed
+- Chosen: 켜진 Office 안에서 `docker exec`, 기록은 Mac에 두고 실행마다 넘김. 컨테이너 안 `team upload`의 연결·repo 안내는 `mac connect` 대신 Mac 터미널에서 허브 /mac의 설치 명령을 다시 실행하라고 한다
+- Instead of: 멈춘 Office의 이미지로 일회용 컨테이너를 띄워 올리기(T8 방식: 켜진 Office와 같은 데이터·clone을 동시에 쓰고, 결과 승인 뒤의 머지는 어차피 켜진 Office가 함); `docker cp`로 파일을 컨테이너에 두기(root 소유 파일이 `/tmp`에 남아 node 사용자가 못 지움); 승인 기록을 컨테이너에만 두기(Mac의 claude가 쓸 수 없고, PL이 Mac에서 지운 기록이 컨테이너에 남아 계속 `FINISH_STALE`이 됨)
+- Because: H5, Unchanged(PL의 "허브에 올려줘"·"결과 승인해줘"가 컨테이너 방식 Mac에서도 그대로 됨), E1(Mac에 node·Office 없음), E9(파일·기록만 넘기고 토큰은 넘기지 않음). 지금 방식과 달리 올리기에도 Office가 켜져 있어야 한다(E6으로 로그인 때 켜짐)
+- You would notice it is wrong if: PL의 claude가 승인 기록을 쓴 뒤 같은 명령을 다시 실행했는데 `needs-approval`이 다시 나오거나, 승인 뒤 Mac의 `~/.pazmo/approvals`에 `story-<N>-g4.json`이 남아 다음 승인 차례에 PL의 새 답 없이 쓰이거나, Office가 켜져 있는데 `OFFICE_OFF`가 나옴
+- To reverse: cheap
+- Kept true by: tests/hub-installer.test.mjs(T9 시험들), tests/container-team.test.mjs
+
+D20. claude용 안내 `~/.claude/skills/pazmo-hub-upload`·`pazmo-hub-finish`는 설치 한 줄이 `내 Mac 연결`의 `mac connect` 뒤에 둔다: 켜진 Office 컨테이너의 `team upload|finish --guide`가 찍는 글(이미지의 skills 파일 그대로)을 받아, 지금 `mac connect`가 두던 규칙(front matter가 첫 바이트, 옆의 `.pazmo-managed`에 쓴 글의 sha256, 고친 안내·sidecar 없는 안내·링크는 그대로 둠)으로 쓰고, 지금과 같은 문구(`…두었습니다`, `…이미 최신입니다`, `…고친 안내가 있어 그대로 둡니다`, `…두지 못했습니다. ~/.pazmo/bin/pazmo-office team upload|finish --guide로 볼 수 있습니다`)로 알린다. 안내를 두지 못해도 단계는 실패하지 않는다. 두 안내의 글은 Mac 쪽 명령 `~/.pazmo/bin/pazmo-office`를 부르라고 하고, 승인 기록 자리(`~/.pazmo/approvals`)와 `OFFICE_OFF`를 말한다      Status: proposed
+- Chosen: 이미지에서 받은 안내(그 Office 버전의 명령과 맞음), E1의 단계 이름과 순서는 그대로
+- Instead of: 허브가 설치 스크립트에 안내 글을 넣기(스크립트가 커지고, 같은 글이 이미지에도 있음); 새 단계 `claude 안내`(E1의 단계 순서가 바뀜); `~/.pazmo/bin`을 셸 설정의 PATH에 더해 안내가 `pazmo-office`를 그대로 부르게 하기(팀원의 셸 설정을 바꿈)
+- Because: H5(설치 한 줄이 그 명령과 안내를 둠), E1, 지금 `mac connect`의 안내 규칙(docs/solutions의 front matter 기록)
+- You would notice it is wrong if: 설치 한 줄을 실행한 PL Mac의 claude가 "허브에 올려줘"에 안내를 찾지 못하거나 `pazmo-office: command not found`로 멈추거나, PL이 고친 안내가 설치 한 줄을 다시 실행한 뒤 바뀜. 허브 버전을 따라 Office 이미지가 바뀌어도(T6) Mac의 안내는 설치 한 줄을 다시 실행할 때까지 그 전 글이다
+- To reverse: cheap
+- Kept true by: tests/hub-installer.test.mjs(T9 시험들), tests/hub-upload-office.test.mjs
+
 ## Flags
 - F1. Task 화면의 "쉬는 중" 문구(`src/hub/story-pages.ts` `waitText`, `src/hub/store.ts` `WAIT_DETAIL`)는 계획이 그대로 두는 화면인데, 이번 변경으로 틀리거나 날것이 된다. `claude: login`·`not_ready`는 여전히 "Mac 터미널에서 claude를 실행해 로그인…"이라고 하고, 새 `image`·`ca`·`network`는 "쉬는 중입니다(claude: ca)"처럼 나온다.
   - Options: (a) 그 문구가 `/mac`과 설치 한 줄을 가리키게 고치고 새 종류를 `WAIT_DETAIL`에 더함 / (b) 그대로 둠

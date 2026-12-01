@@ -18,7 +18,8 @@ export type FinishRecord = {
   date: string;
 };
 type Code = "FINISH_STATE" | "FINISH_RECORD" | "FINISH_STALE";
-const RECORD_MAX = 64 * 1024;
+/** The biggest record `team finish` reads. */
+export const RECORD_MAX = 64 * 1024;
 const GUIDE = "`pazmo-office team finish --guide`";
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 

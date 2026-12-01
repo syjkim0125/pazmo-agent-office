@@ -230,6 +230,13 @@ pazmo-office mac restart       # 팀 Office를 멈추고 up --team으로 다시 
 ~/.pazmo/bin/pazmo-office uninstall        # 되돌리기: 컨테이너 Office를 멈추고 지움, 허브 연결은 남김
 ```
 
+PL의 허브 올리기와 결과 승인도 같은 명령으로 한다(T9, H5). 명령은 켜진 Office 컨테이너 안에서 `team upload`·`team finish`를 부르고(`docker exec -i … container upload|finish`), Mac에 있는 것은 표준 입력으로 넘긴다: Story와 Task 파일, 그리고 PL의 claude가 Mac의 `~/.pazmo/approvals/story-<N>-g4.json`에 쓰는 승인 기록. 허브가 승인을 받으면 Mac의 기록도 `….approved.json`으로 옮겨진다. Office가 꺼져 있으면 아무것도 보내지 않고 `OFFICE_OFF`로 멈춘다. claude용 안내(`~/.claude/skills/pazmo-hub-upload`·`pazmo-hub-finish`)는 설치 명령이 `내 Mac 연결` 끝에 이미지의 `team upload|finish --guide`로 둔다(고친 안내와 링크는 그대로 둠).
+
+```sh
+~/.pazmo/bin/pazmo-office team upload --story <Story.md> --tasks <tasks.json> [--project <이름 또는 id>]
+~/.pazmo/bin/pazmo-office team finish --story <N>
+```
+
 - 둘 다 설치 명령처럼 Office 안의 `stop --team`으로 먼저 멈춘다. Task가 실행 중이면 거절하고 아무것도 바꾸지 않는다(종료 코드 1). Office가 새 버전으로 바뀌는 중(`pazmo-office-update`)이어도 바꾸지 않는다.
 - 그다음 로그인 때 자동 실행(`com.pazmo.office.container`와 `~/.pazmo/office-start.sh`)을 지우고, 멈춘 Office의 이미지로 데이터 볼륨만 붙인 일회용 컨테이너를 띄워 `container disconnect`(= 컨테이너 안 `mac disconnect`: 허브에서 이 Mac 해제, 연결 파일 삭제) 또는 `container uninstall`을 실행한다. 둘 다 볼륨의 claude 토큰(`~/.pazmo-office/claude-oauth-token`)과 gh 로그인(`~/.config/gh/hosts.yml`)을 지운다. 마지막으로 Office 컨테이너를 지운다.
 - Office VM(`pazmo-office`), 데이터 볼륨(`pazmo-office-data`, clone 포함), Office 이미지와 Mac의 옛 Office 데이터는 남는다. 옛 Office도 같은 VM에서 샌드박스를 띄우기 때문이다.

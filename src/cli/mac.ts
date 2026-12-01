@@ -327,7 +327,8 @@ function installGuide(home: string, name: "pazmo-hub-upload" | "pazmo-hub-finish
  * It does not wait for the Office: the result says where its log is and where to look on the Hub.
  *
  * In the Office image (the install line runs it in the Office container, T4) the container's main process keeps the
- * team Office on, so there is no LaunchAgent; nor a browser to open, nor the Mac's claude to give the Hub guides to.
+ * team Office on, so there is no LaunchAgent; nor a browser to open, nor the Mac's claude to give the Hub guides to
+ * (the install line puts them on the Mac from the image, T9).
  */
 async function connect(e: Env, options: { hub?: string; name?: string }, d: MacCliDeps) {
   const hub =

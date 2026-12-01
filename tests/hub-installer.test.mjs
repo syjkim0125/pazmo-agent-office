@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
@@ -49,7 +50,7 @@ async function proxyHub(t, installer) {
 const FAKE = `#!/bin/sh
 name=\${0##*/}
 echo "$name $*" >> "$FAKE_LOG"
-if [ -c /dev/stdin ]; then kind=char; elif [ -f /dev/stdin ]; then kind=file; cat > "$FAKE_LOG.in.$name"; else kind=other; fi
+if [ -c /dev/stdin ]; then kind=char; elif [ -f /dev/stdin ]; then kind=file; cat > "$FAKE_LOG.in.$name"; elif [ -p /dev/stdin ]; then kind=pipe; cat > "$FAKE_LOG.in.$name"; else kind=other; fi
 echo "$name $kind" >> "$FAKE_LOG.stdin"
 if [ -n "\${FAKE_FAIL:-}" ]; then
   case "$name $*" in
@@ -138,6 +139,15 @@ case "$name" in
         case "$*" in
           *" stop --team")
             if [ -n "\${FAKE_TASK:-}" ]; then echo '{"code":"TASK_ACTIVE","error":"A Task is running."}' >&2; exit 1; fi ;;
+          *" team upload --guide" | *" team finish --guide")
+            # The image's guide: FAKE_LOG.guide.<upload|finish> when a test wrote one, else a small one of that name.
+            g="$5"
+            if [ -f "$FAKE_LOG.guide.$g" ]; then cat "$FAKE_LOG.guide.$g"; else printf -- '---\nname: pazmo-hub-%s\ndescription: test guide\n---\n# %s\n' "$g" "$g"; fi ;;
+        esac ;;
+      "exec -i")
+        # What the Office printed for the Mac command's team upload or finish.
+        case "$*" in
+          *" container upload"* | *" container finish "*) if [ -n "\${FAKE_EXEC_OUT:-}" ]; then echo "$FAKE_EXEC_OUT"; fi ;;
         esac ;;
     esac ;;
 esac
@@ -394,12 +404,15 @@ test("the steps come in the planned order, and every login and mac connect runs 
   const steps = r.stdout.split("\n").filter((l) => l.startsWith("==> "));
   assert.deepEqual(steps, ["==> 필요한 프로그램 설치", "==> Office 준비", "==> Claude 로그인", "==> GitHub 로그인", "==> 내 Mac 연결"]);
   const docker = w.docker();
-  const last = docker.slice(-4);
+  const last = docker.slice(-6);
   assert.deepEqual(last, [
     exec("container claude-login"),
     exec("container gh-login --host git.corp.example.com"),
     exec("container gh-login --host github.example.com"),
     exec(`mac connect --hub ${PUBLIC} --name Team-MacBook-Pro`),
+    // The claude guides for the PL's hub upload and result approval, from the image (T9).
+    "docker exec pazmo-office pazmo-office team upload --guide",
+    "docker exec pazmo-office pazmo-office team finish --guide",
   ]);
   // The Mac's own name for the Hub, not the container's; a Mac that gives none is "Mac".
   const unnamed = world(t);
@@ -872,11 +885,180 @@ test("T8: when the work on the Office's data fails, the Office container stays (
   for (const f of startFiles(w)) assert.equal(existsSync(f), false, "a stopped Office must not come back at the next login");
 });
 
+// ---- T9: the PL's hub upload and result approval from the Mac (H5) ----
+
+const guideDir = (w, name) => join(w.home, ".claude", "skills", `pazmo-hub-${name}`);
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+const UPLOAD = "docker exec -i pazmo-office pazmo-office container upload";
+const FINISH = (n, w) => `docker exec -i pazmo-office pazmo-office container finish --story ${n} --record ${join(w.home, ".pazmo", "approvals", `story-${n}-g4.json`)}`;
+
+test("T9: 내 Mac 연결 puts the image's claude guides for the hub upload and the result approval in ~/.claude/skills, front matter first with the sidecar; a run again keeps them, brings ours up to date and leaves the person's", async (t) => {
+  const w = world(t);
+  const r = await w.run(script(), { env: READY });
+  assert.equal(r.code, 0, r.text);
+  for (const name of ["upload", "finish"]) {
+    const text = readFileSync(join(guideDir(w, name), "SKILL.md"), "utf8");
+    assert.equal(text, `---\nname: pazmo-hub-${name}\ndescription: test guide\n---\n# ${name}\n`, "byte for byte what the image printed");
+    assert.equal(readFileSync(join(guideDir(w, name), ".pazmo-managed"), "utf8"), `${sha256(text)}\n`);
+    assert.deepEqual(readdirSync(guideDir(w, name)).sort(), [".pazmo-managed", "SKILL.md"]);
+  }
+  assert.match(
+    r.stdout,
+    /==> 내 Mac 연결\nclaude용 허브 올리기 안내를 ~\/\.claude\/skills\/pazmo-hub-upload에 두었습니다\nclaude용 결과 승인 안내를 ~\/\.claude\/skills\/pazmo-hub-finish에 두었습니다\n/,
+  );
+  assert.equal(readdirSync(join(w.home, ".pazmo")).some((f) => f.endsWith(".tmp")), false, "no temporary file left");
+
+  // The same again: nothing written. A newer guide in the image replaces ours; one the person edited stays.
+  const same = await w.run(script(), { env: READY });
+  assert.match(same.stdout, /허브 올리기 안내는 이미 최신입니다\nclaude용 결과 승인 안내는 이미 최신입니다/);
+  writeFileSync(`${w.log}.guide.upload`, "---\nname: pazmo-hub-upload\ndescription: newer\n---\n# newer\n");
+  const edited = join(guideDir(w, "finish"), "SKILL.md");
+  writeFileSync(edited, "# the PL's own finish guide\n");
+  writeFileSync(`${w.log}.guide.finish`, "---\nname: pazmo-hub-finish\ndescription: newer\n---\n# newer\n");
+  const newer = await w.run(script(), { env: READY });
+  assert.equal(newer.code, 0, newer.text);
+  assert.equal(readFileSync(join(guideDir(w, "upload"), "SKILL.md"), "utf8"), readFileSync(`${w.log}.guide.upload`, "utf8"));
+  assert.equal(readFileSync(edited, "utf8"), "# the PL's own finish guide\n");
+  assert.match(newer.stdout, /허브 올리기 안내를 ~\/\.claude\/skills\/pazmo-hub-upload에 두었습니다\nclaude용 결과 승인 안내: 고친 안내가 있어 그대로 둡니다/);
+
+  // A skills folder reached through a link is the person's: nothing is written through it.
+  const linked = world(t);
+  const elsewhere = join(linked.root, "elsewhere");
+  mkdirSync(elsewhere);
+  mkdirSync(join(linked.home, ".claude"));
+  symlinkSync(elsewhere, join(linked.home, ".claude", "skills"));
+  const l = await linked.run(script(), { env: READY });
+  assert.equal(l.code, 0, l.text);
+  assert.deepEqual(readdirSync(elsewhere), []);
+  assert.match(l.stdout, /허브 올리기 안내: 고친 안내가 있어 그대로 둡니다\nclaude용 결과 승인 안내: 고친 안내가 있어 그대로 둡니다/);
+
+  // A guide the image cannot give is said, and the Mac connection stands; a failed mac connect gives no guide.
+  const failing = world(t);
+  const f = await failing.run(script(), { env: { ...READY, FAKE_FAIL_IN: "--guide" } });
+  assert.equal(f.code, 0, f.text);
+  assert.equal(existsSync(guideDir(failing, "upload")), false);
+  assert.match(f.stdout, /허브 올리기 안내를 두지 못했습니다\. ~\/\.pazmo\/bin\/pazmo-office team upload --guide로 볼 수 있습니다/);
+  const unconnected = world(t);
+  const u = await unconnected.run(script(), { env: { ...READY, FAKE_FAIL_IN: "mac connect" } });
+  assert.equal(u.code, 1);
+  assert.equal(unconnected.docker().some((c) => c.endsWith("--guide")), false);
+});
+
+test("T9: team upload hands the Story and Task files to the Office container on its standard input and prints what the Office answered; the Mac runs no Office of its own", async (t) => {
+  const w = await installed(t);
+  const story = join(w.root, "Story 한글.md");
+  const tasks = join(w.root, "tasks.json");
+  const storyText = "# Story: 쿠폰\r\n\n## MUST\n- M1. 무언가\n";
+  writeFileSync(story, storyText);
+  writeFileSync(tasks, '{"project":"쿠폰","tasks":[]}\n');
+  const answer = '{"storyId":"s-1","number":8,"opened":true,"already":false}';
+  const r = await command(w, ["team", "upload", "--story", story, "--tasks", tasks, "--project", "팀 프로젝트"], { ...ON, FAKE_EXEC_OUT: answer });
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.stdout, `${answer}\n`);
+  assert.deepEqual(w.docker(), ["docker container inspect --format {{.State.Running}} pazmo-office", `${UPLOAD} --project 팀 프로젝트`]);
+  assert.equal(w.input("docker"), `${Buffer.byteLength(storyText)}\n${storyText}{"project":"쿠폰","tasks":[]}\n`, "the files byte for byte");
+  assert.equal(w.calls().some((c) => /^(node|git|gh|claude) /.test(c)), false);
+
+  // No --project: none is passed. A refusal the Office prints is passed on with its exit status.
+  const plain = await command(w, ["team", "upload", "--tasks", tasks, "--story", story], { ...ON, FAKE_FAIL_IN: "container upload" });
+  assert.equal(plain.code, 1);
+  assert.match(plain.stderr, /fake docker failed/);
+  assert.ok(w.docker().includes(UPLOAD), w.docker().join("\n"));
+
+  // The guide comes from the Office.
+  const guide = await command(w, ["team", "upload", "--guide"], ON);
+  assert.equal(guide.code, 0, guide.text);
+  assert.match(guide.stdout, /^---\nname: pazmo-hub-upload\n/);
+});
+
+test("T9: team upload refuses before sending anything: no Office on, a file it cannot read, a missing file option; options it does not know are the usage", async (t) => {
+  const w = await installed(t);
+  const story = join(w.root, "story.md");
+  const tasks = join(w.root, "tasks.json");
+  writeFileSync(story, "# Story: x\n");
+  writeFileSync(tasks, "{}\n");
+  const sent = () => w.docker().some((c) => c.startsWith("docker exec"));
+  const json = (text) => JSON.parse(text.trim());
+
+  for (const states of ["pazmo-office=false", ""]) {
+    const off = await command(w, ["team", "upload", "--story", story, "--tasks", tasks], { FAKE_STATES: states });
+    assert.equal(off.code, 1, states);
+    assert.equal(json(off.stderr).code, "OFFICE_OFF");
+    assert.match(json(off.stderr).error, /Office가 켜져 있지 않아 아무것도 보내지 않았습니다/);
+    assert.equal(sent(), false);
+  }
+  const noStory = await command(w, ["team", "upload", "--story", join(w.root, "none.md"), "--tasks", tasks], ON);
+  assert.equal(json(noStory.stderr).code, "UPLOAD_STORY");
+  const noTasks = await command(w, ["team", "upload", "--story", story, "--tasks", w.root], ON);
+  assert.equal(json(noTasks.stderr).code, "UPLOAD_TASKS");
+  const missing = await command(w, ["team", "upload", "--story", story], ON);
+  assert.equal(missing.code, 1);
+  assert.equal(json(missing.stderr).code, "ARGUMENT");
+  assert.equal(sent(), false);
+  for (const args of [["team"], ["team", "list"], ["team", "upload", "--story"], ["team", "upload", "--data-dir", "/x"], ["team", "upload", "--story", story, "--story", story, "--tasks", tasks], ["team", "upload", "--guide", "--story", story]]) {
+    const usage = await command(w, args, ON);
+    assert.equal(usage.code, 2, args.join(" "));
+    assert.match(usage.stderr, /team upload --story <Story\.md> --tasks <tasks\.json>/);
+    assert.deepEqual(w.calls(), [], "a command it does not know touches nothing");
+  }
+});
+
+test("T9: team finish keeps the PL's record on the Mac in ~/.pazmo/approvals, hands it to the Office for each run, and sets it aside under the Office's name once the hub took it", async (t) => {
+  const w = await installed(t);
+  const approvals = join(w.home, ".pazmo", "approvals");
+  const record = join(approvals, "story-7-g4.json");
+  const needs = JSON.stringify({ status: "needs-approval", record: { path: record, template: { gate: "G4" } } });
+  const first = await command(w, ["team", "finish", "--story", "7"], { ...ON, FAKE_EXEC_OUT: needs });
+  assert.equal(first.code, 0, first.text);
+  assert.equal(first.stdout, `${needs}\n`);
+  assert.deepEqual(w.docker(), ["docker container inspect --format {{.State.Running}} pazmo-office", FINISH(7, w)]);
+  assert.equal(w.input("docker"), "none\n", "no record yet");
+  assert.equal(statSync(approvals).mode & 0o777, 0o700, "where the PL's claude writes the record");
+
+  const text = '{"gate":"G4","story":7,"responseRef":"PL: \\"승인\\""}\n';
+  writeFileSync(record, text);
+  // Refused (the Office keeps nothing of it): the record stays for the PL's claude to fix or delete.
+  const refused = await command(w, ["team", "finish", "--story", "7"], { ...ON, FAKE_FAIL_IN: "container finish" });
+  assert.equal(refused.code, 1);
+  assert.equal(w.input("docker"), `record\n${text}`);
+  assert.equal(readFileSync(record, "utf8"), text);
+
+  const name = `story-7-g4.${sha256(text).slice(0, 12)}.approved.json`;
+  const approved = JSON.stringify({ status: "approved", already: false, story: { number: 7 }, recordSetAside: name });
+  const r = await command(w, ["team", "finish", "--story", "7"], { ...ON, FAKE_EXEC_OUT: approved });
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.stdout, `${approved}\n`);
+  assert.deepEqual(readdirSync(approvals), [name], "a later round needs a new answer");
+  assert.equal(readFileSync(join(approvals, name), "utf8"), text);
+
+  // A name the Office did not give in its shape moves nothing.
+  writeFileSync(record, text);
+  await command(w, ["team", "finish", "--story", "7"], { ...ON, FAKE_EXEC_OUT: '{"status":"approved","recordSetAside":"../../x.json"}' });
+  assert.ok(existsSync(record));
+
+  const off = await command(w, ["team", "finish", "--story", "7"], { FAKE_STATES: "" });
+  assert.equal(JSON.parse(off.stderr).code, "OFFICE_OFF");
+  for (const n of ["0", "07", "x", "1234567890", ""]) {
+    const bad = await command(w, ["team", "finish", "--story", n], ON);
+    assert.equal(bad.code, 1, n);
+    assert.equal(JSON.parse(bad.stderr).code, "ARGUMENT");
+    assert.equal(w.docker().some((c) => c.startsWith("docker exec")), false);
+  }
+  const guide = await command(w, ["team", "finish", "--guide"], ON);
+  assert.match(guide.stdout, /^---\nname: pazmo-hub-finish\n/);
+  for (const args of [["team", "finish"].concat(["--story"]), ["team", "finish", "--story", "7", "--record", "/x"], ["team", "finish", "--guide", "--story", "7"]]) {
+    const usage = await command(w, args, ON);
+    assert.equal(usage.code, 2, args.join(" "));
+  }
+});
+
 // ---- E4: a Mac the earlier install line set up ----
 
 const BUSY = "옛 Office가 일하는 중이라 옮기지 않았습니다. 일이 끝난 뒤 설치 한 줄을 다시 실행하세요";
 const macLinkImport = exec(`container mac-link --hub ${PUBLIC}`);
 const macConnect = exec(`mac connect --hub ${PUBLIC} --name Team-MacBook-Pro`);
+/** The docker calls but the claude guides' (T9), which come last. */
+const noGuides = (calls) => calls.filter((c) => !c.endsWith(" --guide"));
 
 test("E4: the earlier Office is stopped and its LaunchAgent removed before the container starts, and its Mac connection goes to the container before mac connect", async (t) => {
   const w = world(t);
@@ -905,7 +1087,7 @@ test("E4: the earlier Office is stopped and its LaunchAgent removed before the c
   // The same Mac: its connection goes into the container's volume (on standard input, never an argument), then mac
   // connect keeps it.
   const docker = w.docker();
-  assert.deepEqual(docker.slice(-2), [macLinkImport, macConnect]);
+  assert.deepEqual(noGuides(docker).slice(-2), [macLinkImport, macConnect]);
   assert.equal(w.input("docker"), old.text);
   assert.equal(calls.some((c) => c.includes(MAC_LINK.macToken)), false, "no Mac token on a command line (E9)");
   assert.equal(r.text.includes(MAC_LINK.macToken), false, "nor on the terminal");
@@ -936,7 +1118,7 @@ test("E4: the LaunchAgent names the earlier Office's node, code and data folder,
   const r = await w.run(script(), { env: { ...READY, FAKE_LOADED: "1" } });
   assert.equal(r.code, 0, r.text);
   assert.ok(w.calls().includes(`node ${old.cli} stop --team --data-dir ${old.data}`), w.calls().join("\n"));
-  assert.deepEqual(w.docker().slice(-2), [macLinkImport, macConnect], "the connection from that data folder");
+  assert.deepEqual(noGuides(w.docker()).slice(-2), [macLinkImport, macConnect], "the connection from that data folder");
 });
 
 test("E4: an earlier Office that is on without its LaunchAgent is moved too; a stop refused for another reason stops the install", async (t) => {
@@ -974,7 +1156,7 @@ test("E4: run again after the move (the earlier Office off, its LaunchAgent gone
   assert.doesNotMatch(r.stdout, /옛 Office 옮기기/);
   assert.equal(w.calls().some((c) => c.startsWith("node ") && c.includes(" stop ")), false);
   assert.equal(w.calls().some((c) => c.startsWith("launchctl bootout")), false);
-  assert.deepEqual(w.docker().slice(-2), [macLinkImport, macConnect]);
+  assert.deepEqual(noGuides(w.docker()).slice(-2), [macLinkImport, macConnect]);
   assert.equal(w.input("docker"), old.text);
 
   // A Mac with no earlier Office: only launchd is asked, nothing is moved or offered.
