@@ -69,6 +69,8 @@ case "$name" in
       -m) echo "\${FAKE_ARCH:-arm64}" ;;
     esac ;;
   hostname) echo "\${FAKE_HOSTNAME-Team-MacBook-Pro.local}" ;;
+  # This user's own home as the directory service has it (QA's PAZMO_QA_NAME needs a HOME other than it).
+  dscl) echo "NFSHomeDirectory: \${FAKE_ACCOUNT_HOME:-/Users/nobody-here}" ;;
   sysctl)
     # Without FAKE_HW_ARM64 it fails like an older Intel Mac's "unknown oid".
     if [ "$*" = "-n hw.optional.arm64" ] && [ -n "\${FAKE_HW_ARM64:-}" ]; then echo "$FAKE_HW_ARM64"; else exit 1; fi ;;
@@ -173,7 +175,7 @@ function world(t) {
   const put = (path) => symlinkSync(FAKE_FILE, path);
   for (const name of ["brew", "colima", "docker"]) put(join(prefix, "bin", name));
   // launchctl too: the real one would answer for this Mac's own Office.
-  for (const name of ["uname", "sysctl", "arch", "security", "hostname", "launchctl", "sleep"]) put(join(fakebin, name));
+  for (const name of ["uname", "sysctl", "arch", "security", "hostname", "launchctl", "sleep", "dscl"]) put(join(fakebin, name));
   writeFileSync(log, "");
   const calls = () => readFileSync(log, "utf8").split("\n").filter(Boolean);
   const stdinKinds = () => readFileSync(`${log}.stdin`, "utf8").split("\n").filter(Boolean);
@@ -1278,4 +1280,154 @@ test("startHub in proxy mode serves the installer of its commit (none from a che
     startHubServer({ store, listen: { kind: "proxy", publicUrl: "https://pazmo'hub.example.com", host: "127.0.0.1", port: 0 }, installer: INSTALLER }),
     { code: "ARGUMENT" },
   );
+});
+
+// ---- QA only (docs/stories/office-in-container.decisions.md D21) ----
+
+/** QA's stand-in for launchctl: records its calls apart from the fake launchctl on PATH, and knows no job. */
+function qaLaunchctl(w) {
+  const file = join(w.root, "qa-tools", "launchctl");
+  mkdirSync(join(file, ".."), { recursive: true });
+  writeFileSync(file, `#!/bin/sh\necho "$*" >> "$FAKE_LOG.qa-launchctl"\n[ "$1" = print ] && exit 113\nexit 0\n`);
+  chmodSync(file, 0o755);
+  return { file, calls: () => (existsSync(`${w.log}.qa-launchctl`) ? readFileSync(`${w.log}.qa-launchctl`, "utf8").split("\n").filter(Boolean) : []) };
+}
+const QA_REPOSITORY = "localhost:5000/pazmo-office";
+
+test("D21: a QA setting the install line cannot use, or a PAZMO_QA_ name that is none of its settings, stops it before anything runs", async (t) => {
+  const w = world(t);
+  const stand = qaLaunchctl(w);
+  const cases = [
+    [{ PAZMO_QA_NAME: "pazmo-office", PAZMO_QA_LAUNCHCTL: stand.file }, "PAZMO_QA_NAME"],
+    [{ PAZMO_QA_NAME: "pazmo-qa-Mac", PAZMO_QA_LAUNCHCTL: stand.file }, "PAZMO_QA_NAME"],
+    [{ PAZMO_QA_NAME: "pazmo-qa" }, "PAZMO_QA_NAME"],
+    // QA's name in this user's own home would write over this Mac's own ~/.pazmo.
+    [{ PAZMO_QA_NAME: "pazmo-qa", PAZMO_QA_LAUNCHCTL: stand.file, FAKE_ACCOUNT_HOME: w.home }, "PAZMO_QA_NAME"],
+    [{ PAZMO_QA_LAUNCHCTL: "launchctl" }, "PAZMO_QA_LAUNCHCTL"],
+    [{ PAZMO_QA_LAUNCHCTL: join(w.root, "qa-tools", "none") }, "PAZMO_QA_LAUNCHCTL"],
+    [{ PAZMO_QA_IMAGE_REPOSITORY: `${QA_REPOSITORY}:tag` }, "PAZMO_QA_IMAGE_REPOSITORY"],
+    [{ PAZMO_QA_IMAGE_REPOSITORY: "pazmo-office" }, "PAZMO_QA_IMAGE_REPOSITORY"],
+    [{ PAZMO_QA_IMAGE_REPOSITORY: "Localhost:5000/pazmo-office" }, "PAZMO_QA_IMAGE_REPOSITORY"],
+    [{ PAZMO_QA_UPDATE_RETRY_SECONDS: "9" }, "PAZMO_QA_UPDATE_RETRY_SECONDS"],
+    [{ PAZMO_QA_UPDATE_RETRY_SECONDS: "3601" }, "PAZMO_QA_UPDATE_RETRY_SECONDS"],
+    [{ PAZMO_QA_UPDATE_RETRY_SECONDS: "1m" }, "PAZMO_QA_UPDATE_RETRY_SECONDS"],
+    [{ PAZMO_QA_CLAUDE_TOKEN_FILE: join(w.root, "no-such-token") }, "PAZMO_QA_CLAUDE_TOKEN_FILE"],
+    [{ PAZMO_QA_GH_TOKEN_FILE: w.root }, "PAZMO_QA_GH_TOKEN_FILE"],
+    [{ PAZMO_QA_NO_COMPANY_CA: "yes" }, "PAZMO_QA_NO_COMPANY_CA"],
+    [{ PAZMO_QA_FAILING_CLAUDE: "true" }, "PAZMO_QA_FAILING_CLAUDE"],
+    [{ PAZMO_QA_TOKEN_STDIN: "1" }, "PAZMO_QA_TOKEN_STDIN"],
+    [{ PAZMO_QA_PROFILE: "pazmo-qa" }, "PAZMO_QA_PROFILE"],
+  ];
+  for (const [env, name] of cases) {
+    writeFileSync(w.log, "");
+    const r = await w.run(script(), { env: { ...READY, ...env } });
+    assert.equal(r.code, 1, `${JSON.stringify(env)}: ${r.text}`);
+    assert.match(r.stderr, new RegExp(`^${name} cannot be used: `, "m"), JSON.stringify(env));
+    assert.equal(w.calls().some((c) => TOOLS.test(c) || c.startsWith("launchctl ")), false, `${JSON.stringify(env)}: ${w.calls().join("\n")}`);
+    assert.deepEqual(stand.calls(), []);
+    assert.equal(existsSync(join(w.home, ".pazmo")), false, "nothing written");
+  }
+});
+
+test("D21: under PAZMO_QA_NAME the Office VM, container, volume, LaunchAgent and Mac command are QA's, launchd is only the stand-in, and the Office container gets the Office's QA settings", async (t) => {
+  const w = world(t);
+  const stand = qaLaunchctl(w);
+  const qa = {
+    ...READY,
+    FAKE_IMAGE: "",
+    PAZMO_QA_NAME: "pazmo-qa",
+    PAZMO_QA_LAUNCHCTL: stand.file,
+    PAZMO_QA_IMAGE_REPOSITORY: QA_REPOSITORY,
+    PAZMO_QA_UPDATE_RETRY_SECONDS: "60",
+    PAZMO_QA_FAILING_CLAUDE: "1",
+  };
+  const r = await w.run(script(), { env: qa });
+  assert.equal(r.code, 0, r.text);
+  const image = `${QA_REPOSITORY}:${COMMIT}`;
+  const socket = `unix://${w.home}/.colima/pazmo-qa/docker.sock`;
+  const calls = w.calls();
+  assert.ok(calls.includes(VM_START.replace("start pazmo-office", "start pazmo-qa")), calls.join("\n"));
+  assert.ok(calls.filter((c) => c.startsWith("docker ")).every((c) => c.startsWith(`docker --host ${socket} `)), "the QA VM's docker only");
+  // The production names never: only the in-container command is still called pazmo-office.
+  assert.equal(calls.some((c) => /--name pazmo-office|pazmo-office-(data|update|previous)|--profile pazmo-office|start pazmo-office|(exec|exec -i) pazmo-office /.test(c)), false, calls.join("\n"));
+  const docker = calls.filter((c) => c.startsWith("docker ")).map((c) => c.replace(`docker --host ${socket} `, "docker "));
+  assert.ok(docker.includes(`docker pull ${image}`), "the QA registry's image of the hub's commit");
+  assert.ok(docker.includes(`docker run --rm -i -v pazmo-qa-data:/home/node ${image} pazmo-office container ca`));
+  assert.ok(
+    docker.includes(
+      `docker run -d --name pazmo-qa --init --stop-timeout 30 --log-opt max-size=10m --log-opt max-file=3 -v pazmo-qa-data:/home/node -v /var/run/docker.sock:/run/docker.sock --group-add 991 -e PAZMO_QA_NAME=pazmo-qa -e PAZMO_QA_IMAGE_REPOSITORY=${QA_REPOSITORY} -e PAZMO_QA_UPDATE_RETRY_SECONDS=60 -e PAZMO_QA_FAILING_CLAUDE=1 ${image}`,
+    ),
+    docker.join("\n"),
+  );
+  assert.ok(docker.includes("docker exec -i pazmo-qa pazmo-office container claude-login"));
+  // launchd is never this user's: the stand-in alone is asked.
+  assert.equal(calls.some((c) => c.startsWith("launchctl ")), false, calls.join("\n"));
+  assert.deepEqual(stand.calls(), [`print gui/${process.getuid()}/com.pazmo.office`, `enable gui/${process.getuid()}/com.pazmo-qa.container`]);
+  const agents = join(w.home, "Library", "LaunchAgents");
+  assert.deepEqual(readdirSync(agents), ["com.pazmo-qa.container.plist"]);
+  assert.match(readFileSync(join(agents, "com.pazmo-qa.container.plist"), "utf8"), /<key>Label<\/key>\s*<string>com\.pazmo-qa\.container<\/string>/);
+  const start = readFileSync(join(w.home, ".pazmo", "office-start.sh"), "utf8");
+  assert.match(start, /^PROFILE=pazmo-qa$/m);
+  assert.match(start, /^CONTAINER=pazmo-qa$/m);
+  assert.doesNotMatch(start, /__NAME__|pazmo-office-(update|previous)/);
+  const command = readFileSync(join(w.home, ".pazmo", "bin", "pazmo-office"), "utf8");
+  for (const line of ["PROFILE=pazmo-qa", "CONTAINER=pazmo-qa", "VOLUME=pazmo-qa-data", "AGENT_LABEL=com.pazmo-qa.container", `LAUNCHCTL=${stand.file}`])
+    assert.ok(command.split("\n").includes(line), line);
+  assert.doesNotMatch(command, /__[A-Z_]+__|pazmo-office-(update|previous)/);
+
+  // At login the start script works on QA's VM and container, and the Mac command's disconnect only on QA's.
+  mkdirSync(join(w.home, ".colima", "pazmo-qa"), { recursive: true });
+  const at = await login(w, { FAKE_STATES: "pazmo-qa=false" });
+  assert.equal(at.code, 0, at.log);
+  assert.ok(readFileSync(w.log, "utf8").includes(`docker --host ${socket} start pazmo-qa`), readFileSync(w.log, "utf8"));
+  writeFileSync(w.log, "");
+  const off = await new Promise((resolve) => {
+    const child = spawn("/bin/sh", [join(w.home, ".pazmo", "bin", "pazmo-office"), "uninstall"], {
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { PATH: `${join(w.root, "fakebin")}:/usr/bin:/bin`, HOME: w.home, PAZMO_BREW_PREFIX: w.prefix, FAKE_LOG: w.log, FAKE_STATES: "pazmo-qa=true", FAKE_RUN_IMAGE: image, FAKE_RUN_OUT: '{"uninstalled":true}' },
+    });
+    let out = "";
+    child.stdout.on("data", (c) => (out += c));
+    child.stderr.on("data", (c) => (out += c));
+    child.on("close", (code) => resolve({ code, out }));
+  });
+  assert.equal(off.code, 0, off.out);
+  const after = w.calls().map((c) => c.replace(`docker --host ${socket} `, "docker "));
+  assert.ok(after.includes(`docker run --rm -v pazmo-qa-data:/home/node ${image} pazmo-office container uninstall`), after.join("\n"));
+  assert.ok(after.includes("docker rm pazmo-qa"));
+  assert.equal(after.some((c) => c.startsWith("launchctl ")), false);
+  assert.ok(stand.calls().includes(`bootout gui/${process.getuid()}/com.pazmo-qa.container`));
+});
+
+test("D21: Claude and GitHub log in with the token files instead of the browser, given on standard input, and with PAZMO_QA_NO_COMPANY_CA no company certificate is read or handed on", async (t) => {
+  const w = world(t);
+  const claude = join(w.root, "claude-token");
+  const gh = join(w.root, "gh-token");
+  const claudeToken = `sk-ant-oat01-${"c".repeat(40)}`;
+  const ghToken = `ghp_${"g".repeat(36)}`;
+  writeFileSync(claude, `${claudeToken}\n`, { mode: 0o600 });
+  writeFileSync(gh, `${ghToken}\n`, { mode: 0o600 });
+  const r = await w.run(script({ gitHosts: ["github.com", "github.example.com"] }), {
+    env: { ...READY, FAKE_CERTS: CERT, PAZMO_QA_CLAUDE_TOKEN_FILE: claude, PAZMO_QA_GH_TOKEN_FILE: gh, PAZMO_QA_NO_COMPANY_CA: "1" },
+  });
+  assert.equal(r.code, 0, r.text);
+  const docker = w.docker();
+  assert.deepEqual(docker.filter((c) => c.includes("-login")), [
+    "docker exec -i -e PAZMO_QA_TOKEN_STDIN=1 pazmo-office pazmo-office container claude-login",
+    "docker exec -i -e PAZMO_QA_TOKEN_STDIN=1 pazmo-office pazmo-office container gh-login --host github.com",
+    "docker exec -i -e PAZMO_QA_TOKEN_STDIN=1 pazmo-office pazmo-office container gh-login --host github.example.com",
+  ]);
+  // The tokens are the files', on standard input: never on a command line or in the terminal (E9).
+  assert.equal(w.input("docker"), `${ghToken}\n`, "the last login read the GitHub token file");
+  for (const token of [claudeToken, ghToken]) {
+    assert.equal(r.text.includes(token), false);
+    assert.equal(readFileSync(w.log, "utf8").includes(token), false);
+  }
+  assert.equal(w.calls().some((c) => c.startsWith("security ")), false, "the keychain is not read");
+  assert.equal(readFileSync(join(w.home, ".pazmo", "company-ca.pem"), "utf8"), "");
+  assert.equal(w.input("colima"), "", "the VM's docker gets none");
+  // Without them the logins are the browser's, as before.
+  const plain = world(t);
+  await plain.run(script({ gitHosts: ["github.com"] }), { env: READY });
+  assert.deepEqual(plain.docker().filter((c) => c.includes("-login")), [exec("container claude-login"), exec("container gh-login --host github.com")]);
 });

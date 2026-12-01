@@ -16,6 +16,7 @@ import { superviseRemote } from "./remote-job.ts";
 import type { RemoteJob } from "./remote-job.ts";
 import { parseReviewReport } from "./review-report.ts";
 import { CONTAINER_DOCKER, CONTAINER_DOCKER_SOCKET, CONTAINER_PATH, inOfficeContainer } from "../runtime/container.ts";
+import { officeVmDaemon } from "../runtime/qa-settings.ts";
 
 export const EXEC_SERVER_SHA256 =
   "9b7c1c7abdc26fc3c4f47c77656a8e9121def5483dbae830ef1ee561758448a9";
@@ -335,7 +336,7 @@ async function runContainer(
       throw new Error("INVALID_CHECK");
     if (signal?.aborted) throw new Error("CANCELLED");
     if (
-      (await call(["info", "--format", "{{.Name}}"])) !== "colima-pazmo-office"
+      (await call(["info", "--format", "{{.Name}}"])) !== officeVmDaemon()
     )
       throw new Error("WRONG_DAEMON");
     const imageId = await call([

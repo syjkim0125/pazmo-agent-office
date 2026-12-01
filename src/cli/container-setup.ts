@@ -12,7 +12,8 @@ import { macCommand, ttyGhLogin } from "./mac.ts";
 import { probeClaudeLogin } from "../runners/claude-login-probe.ts";
 import type { ClaudeReach } from "../runners/claude-login-probe.ts";
 import { discoverRunner, runnerEnv } from "../runners/runner-discovery.ts";
-import { ghStatus } from "../team/gh.ts";
+import { findOnPath, ghStatus } from "../team/gh.ts";
+import { qaTokenStdin } from "../runtime/qa-settings.ts";
 import { hubOrigin, readMacLink, writeMacLink } from "../team/mac.ts";
 import type { MacLinkFile } from "../team/mac.ts";
 import {
@@ -23,6 +24,7 @@ import {
   forgetContainerLogins,
   prepareContainerCa,
   readClaudeToken,
+  toolContainerEnv,
 } from "../runtime/container.ts";
 import type { ContainerFiles } from "../runtime/container.ts";
 
@@ -265,6 +267,8 @@ export type ClaudeLoginDeps = {
   setupToken?: (binary: string, home: string) => SetupTokenProcess;
   /** A person at the terminal: asks one line. Null without a terminal. */
   ask?: ((question: string) => Promise<string | null>) | null;
+  /** QA only (D21): the token, given on standard input in place of `claude setup-token` in the browser. */
+  tokenInput?: (() => Promise<string>) | null;
   say?: (line: string) => void;
 };
 
@@ -308,9 +312,16 @@ export async function claudeLogin(d: ClaudeLoginDeps = {}): Promise<{ claude: "k
     }
     say("claude 토큰이 만료되었거나 해지되었습니다 — 새로 로그인합니다");
   }
-  const ask = d.ask === undefined ? terminalAsk() : d.ask;
-  if (!ask) fail("CLAUDE_LOGIN_TTY", "Claude 로그인은 터미널에서 해야 합니다. Mac 터미널에서 설치 명령을 다시 실행하세요.");
-  const token = await runSetupToken((d.setupToken ?? spawnSetupToken)(binary, home), { ask, say });
+  let token: string | null;
+  if (d.tokenInput) {
+    // QA only (D21): the install line's PAZMO_QA_CLAUDE_TOKEN_FILE, in place of the browser.
+    say("시험용 claude 토큰을 받습니다(PAZMO_QA_CLAUDE_TOKEN_FILE)");
+    token = await d.tokenInput();
+  } else {
+    const ask = d.ask === undefined ? terminalAsk() : d.ask;
+    if (!ask) fail("CLAUDE_LOGIN_TTY", "Claude 로그인은 터미널에서 해야 합니다. Mac 터미널에서 설치 명령을 다시 실행하세요.");
+    token = await runSetupToken((d.setupToken ?? spawnSetupToken)(binary, home), { ask, say });
+  }
   if (!token) fail("CLAUDE_LOGIN_FAILED", "Claude 로그인을 마치지 못했습니다. 설치 명령을 다시 실행하세요.");
   writeClaudeToken(token, files);
   say("토큰은 화면에 보이지 않게 Office 데이터에만 두었습니다. 받은 토큰을 확인합니다");
@@ -350,6 +361,8 @@ export type GhLoginDeps = {
   status?: (host: string) => Promise<boolean>;
   /** gh's own browser-code login at the terminal; null without a terminal. */
   login?: ((host: string) => Promise<void>) | null;
+  /** QA only (D21): gh's login with a token given on standard input, in place of the browser code. */
+  tokenLogin?: ((host: string) => Promise<void>) | null;
   say?: (line: string) => void;
 };
 
@@ -366,15 +379,55 @@ export async function ghLogin(host: string, d: GhLoginDeps = {}): Promise<{ gith
     say(`GitHub(${host}) 로그인이 이미 되어 있습니다`);
     return { github: host, login: "kept" };
   }
-  const login = d.login === undefined ? ttyGhLogin() : d.login;
-  if (!login) fail("GH_LOGIN_TTY", `GitHub(${host}) 로그인은 터미널에서 해야 합니다. Mac 터미널에서 설치 명령을 다시 실행하세요.`);
-  say(`GitHub(${host})에 로그인합니다. 아래에 나오는 한 번용 코드를 복사해, 브라우저에서 https://${host}/login/device 를 열고 입력하세요.`);
-  say("이 Office는 브라우저를 열 수 없어 브라우저를 열지 못했다는 말이 나올 수 있습니다. 주소를 직접 여세요.");
-  await login(host);
+  if (d.tokenLogin) {
+    // QA only (D21): the install line's PAZMO_QA_GH_TOKEN_FILE, in place of the browser code.
+    say(`GitHub(${host})에 시험용 토큰으로 로그인합니다(PAZMO_QA_GH_TOKEN_FILE)`);
+    await d.tokenLogin(host);
+  } else {
+    const login = d.login === undefined ? ttyGhLogin() : d.login;
+    if (!login) fail("GH_LOGIN_TTY", `GitHub(${host}) 로그인은 터미널에서 해야 합니다. Mac 터미널에서 설치 명령을 다시 실행하세요.`);
+    say(`GitHub(${host})에 로그인합니다. 아래에 나오는 한 번용 코드를 복사해, 브라우저에서 https://${host}/login/device 를 열고 입력하세요.`);
+    say("이 Office는 브라우저를 열 수 없어 브라우저를 열지 못했다는 말이 나올 수 있습니다. 주소를 직접 여세요.");
+    await login(host);
+  }
   if (!(await status(host)))
     fail("GH_LOGIN_FAILED", `GitHub(${host}) 로그인을 마치지 못했습니다. 설치 명령을 다시 실행하세요.`);
   say(`GitHub(${host}) 로그인을 마쳤습니다`);
   return { github: host, login: "logged-in" };
+}
+
+// ---- QA only (D21): a token on standard input ----
+
+/** Bigger than any claude or gh token. */
+const TOKEN_INPUT_MAX = 8192;
+
+/**
+ * The one token the install line gives on standard input for QA (PAZMO_QA_TOKEN_STDIN), in place of a browser login:
+ * one line of printable characters, as `readClaudeToken` takes one. Anything else is refused without quoting it.
+ */
+export async function readTokenInput(input: Readable = process.stdin): Promise<string> {
+  const text = (await readInputBytes(input, TOKEN_INPUT_MAX, "토큰 입력이 너무 큽니다.", "QA_TOKEN_INPUT")).toString("utf8");
+  const token = text.replace(/\r?\n$/, "");
+  if (!/^[\x21-\x7e]{16,4000}$/.test(token))
+    fail("QA_TOKEN_INPUT", "표준 입력의 토큰을 쓸 수 없습니다: 공백 없는 한 줄(16자 이상)이어야 합니다.");
+  return token;
+}
+
+/** `gh auth login --with-token` in the image for `host`, the token on its standard input, never in an argument. */
+export function ghTokenLogin(token: string): (host: string) => Promise<void> {
+  return (host) =>
+    new Promise<void>((resolve, reject) => {
+      const gh = findOnPath(CONTAINER_PATH, "gh");
+      if (!gh) return reject(new Error("gh is not in the Office image"));
+      const child = spawn(gh, ["auth", "login", "--hostname", host, "--git-protocol", "https", "--with-token"], {
+        stdio: ["pipe", 2, "inherit"],
+        env: { HOME: homedir(), PATH: CONTAINER_PATH, LANG: "C", ...toolContainerEnv() },
+      });
+      child.once("error", reject);
+      child.once("exit", () => resolve());
+      child.stdin!.on("error", () => {});
+      child.stdin!.end(`${token}\n`);
+    });
 }
 
 // ---- the earlier Office's Mac connection ----
@@ -485,8 +538,14 @@ export async function containerSetupCommand(action: string, o: { host?: string; 
     console.error(certificates ? `회사 인증서 ${certificates}개를 Office에 두었습니다` : "회사 인증서 없음: 공개 루트 인증서만 씁니다");
     return { companyCertificates: certificates };
   }
-  if (action === "claude-login") return claudeLogin();
-  if (action === "gh-login") return ghLogin(o.host ?? fail("ARGUMENT", "--host is required."));
+  // QA only (D21): the install line gives the token on standard input instead of the browser (PAZMO_QA_TOKEN_STDIN).
+  const qaToken = qaTokenStdin();
+  if (action === "claude-login") return claudeLogin(qaToken ? { tokenInput: () => readTokenInput() } : {});
+  if (action === "gh-login")
+    return ghLogin(
+      o.host ?? fail("ARGUMENT", "--host is required."),
+      qaToken ? { tokenLogin: async (host) => ghTokenLogin(await readTokenInput())(host) } : {},
+    );
   if (action === "mac-link")
     return importMacLink(
       await readInput(process.stdin, LINK_INPUT_MAX, "Mac 연결 파일 입력이 너무 큽니다."),

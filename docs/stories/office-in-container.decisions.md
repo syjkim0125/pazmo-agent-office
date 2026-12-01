@@ -170,6 +170,23 @@ D20. claude용 안내 `~/.claude/skills/pazmo-hub-upload`·`pazmo-hub-finish`는
 - To reverse: cheap
 - Kept true by: tests/hub-installer.test.mjs(T9 시험들), tests/hub-upload-office.test.mjs
 
+D21. QA 전용 설정은 `PAZMO_QA_` 환경 변수로만 켜진다. 사람은 설정하지 않고, 기본값은 지금의 실제 값뿐이다. 설치 한 줄(`curl … | PAZMO_QA_…=… sh`)이 받아 확인하고, Office가 읽는 것은 Office 컨테이너에 `docker run -e`로 넘기며, Office는 자기가 띄우는 컨테이너(교체기, 새 Office 컨테이너)에 그대로 넘긴다. 쓸 수 없는 값과, 목록에 없는 `PAZMO_QA_` 이름(오타)은 아무것도 바꾸기 전에 `<이름> cannot be used: …`로 멈춘다(Office 쪽은 `QA_SETTING`으로 컨테이너 명령이 돌지 않음)      Status: proposed
+- Chosen: 설치 한 줄(Mac)에서 쓰는 것
+  - `PAZMO_QA_NAME=pazmo-qa | pazmo-qa-<소문자·숫자 1~12자>`: Office VM(Colima 프로필 `<이름>`, VM docker 이름 `colima-<이름>`), Office 컨테이너 `<이름>`, 데이터 볼륨 `<이름>-data`, 버전 교체의 `<이름>-update`·`<이름>-previous`, 자동 시작 LaunchAgent 라벨 `com.<이름>.container`(파일 `~/Library/LaunchAgents/com.<이름>.container.plist`)를 이 이름으로 쓴다. Mac 쪽 명령 `~/.pazmo/bin/pazmo-office`와 `~/.pazmo/office-start.sh`에도 이 이름이 들어간다. `HOME`이 이 사용자의 진짜 홈(`dscl`의 NFSHomeDirectory)이면, 또는 `PAZMO_QA_LAUNCHCTL`이 없으면 거절한다. `~/.pazmo`, `~/.colima`, `~/.claude/skills` 같은 홈 아래 경로는 그대로 두고 별도 홈(계획의 QA 방식)이 떼어 놓는다. 옛 Office 표시(E4)의 라벨 `com.pazmo.office`와 그 파일 경로는 바꾸지 않는다(QA가 옛 설치로 만든 "지금 방식 Mac"을 찾아야 함; launchctl은 대역이라 진짜 것에 닿지 않음)
+  - `PAZMO_QA_LAUNCHCTL=<실행 파일의 절대 경로>`(글자·숫자·`._/-`만): 설치 한 줄과 Mac 쪽 명령이 launchctl 대신 부른다(enable, print, bootout)
+  - `PAZMO_QA_IMAGE_REPOSITORY=<레지스트리 host[:port]>/<경로>`(소문자, 태그 없음, 예 `localhost:5000/pazmo-office`): 설치 한 줄과 Office가 `ghcr.io/syjkim0125/pazmo-office` 대신 `<저장소>:<허브 커밋>`을 받는다. 라벨 확인(D11)은 그대로다. 받는 쪽은 Office VM의 docker이므로 평문 HTTP 레지스트리는 그 VM에서 `localhost`로 닿아야 한다(docker가 `localhost`만 평문을 허용)
+  - `PAZMO_QA_UPDATE_RETRY_SECONDS=10~3600`: 허브 버전을 따르는 교체(D15)의 다시 시도 대기(이미지 못 받음 10분, 바뀌지 않음 30분)를 이 초로 줄인다. 허브 버전 자체는 이미 heartbeat마다(60초) 읽으므로 "확인 주기"로 길어지는 것은 이 두 대기뿐이다
+  - `PAZMO_QA_CLAUDE_TOKEN_FILE=<파일>`: `Claude 로그인`이 브라우저 `claude setup-token` 대신 이 파일의 한 줄 토큰을 컨테이너 표준 입력으로 넘긴다(`docker exec -i -e PAZMO_QA_TOKEN_STDIN=1 … container claude-login`). 흐름은 같다: 볼륨의 토큰이 받아들여지면 그대로 두고, 없거나 거절되면 파일의 토큰을 볼륨(600)에 쓰고 짧게 확인한다. 지어낸 토큰은 볼륨에 남은 채 단계가 `CLAUDE_LOGIN_FAILED`로 멈춘다(만료·해지 토큰 대역, E5)
+  - `PAZMO_QA_GH_TOKEN_FILE=<파일>`: `GitHub 로그인`이 허브의 각 Git 호스트에 브라우저 코드 대신 이 토큰으로 `gh auth login --with-token`(표준 입력)을 한다. 이미 로그인된 호스트는 그대로
+  - `PAZMO_QA_NO_COMPANY_CA=1`: 키체인을 읽지 않고 빈 회사 인증서를 넘겨, VM docker와 Office 데이터에서 회사 인증서를 지운다(E5의 인증서 없음)
+  - `PAZMO_QA_FAILING_CLAUDE=1`: Office 컨테이너로 넘어가, 역할의 claude 실행(기획 단계·Task)마다 실행기 확인·자격 검사(로컬 fixture)까지는 실제처럼 한 뒤 claude를 띄우지 않고 `exitCode=1; error=QA_FAILING_CLAUDE`로 실패한다(E7, API 호출 없음). `실행기 준비됨`의 haiku 확인(D9)은 그대로 실제 API로 한다
+  - 쓰는 법(예): `curl -fsSL https://<QA 허브>/install.sh | HOME=/tmp/pq PAZMO_QA_NAME=pazmo-qa PAZMO_QA_LAUNCHCTL=<대역> PAZMO_QA_IMAGE_REPOSITORY=localhost:5000/pazmo-office PAZMO_QA_UPDATE_RETRY_SECONDS=60 PAZMO_QA_CLAUDE_TOKEN_FILE=<파일> PAZMO_QA_GH_TOKEN_FILE=<파일> sh`. 별도 홈은 짧은 경로가 좋다(Colima·lima 소켓 경로 길이 한도). 설정은 설치 때 컨테이너에 들어가므로, 바꾸려면 설치 한 줄을 다시 실행한다(같은 이미지면 켜진 컨테이너는 그대로 두므로, 컨테이너를 지운 뒤)
+- Instead of: 명령줄 옵션(설치 한 줄 `curl … | sh`는 인자를 받지 않고, 사람이 보는 사용법에 시험용 옵션이 생김); 홈 아래 경로까지 QA 이름으로 바꾸기(이미지의 claude 안내가 `~/.pazmo/bin/pazmo-office`를 부르므로 Q20이 깨짐); 토큰을 환경 변수 값으로 받기(`ps`·`docker inspect`에 보임, E9); 진짜 claude를 실패하는 가짜 API에 붙이기(준비 확인도 같이 실패해 일을 가져가지 않음)
+- Because: QA가 계획의 상태(E1~E7, Unchanged)에 이 Mac의 진짜 Office·자동 실행을 건드리지 않고 닿는 방법(사용자 결정 2026-12-01, T10). E9(토큰은 파일→표준 입력, 인자·출력·기록에 없음)
+- You would notice it is wrong if: QA 실행 뒤 이 Mac의 `pazmo-office` 프로필·컨테이너·`com.pazmo.office*` LaunchAgent가 바뀌거나, QA 설정 없이 설치한 Mac의 `docker inspect`에 `PAZMO_QA_`가 보이거나, 잘못 쓴 `PAZMO_QA_` 값으로 설치 한 줄이 무언가를 바꾼 뒤에 멈춤
+- To reverse: cheap
+- Kept true by: tests/qa-settings.test.mjs, tests/hub-installer.test.mjs(D21 시험들), tests/runner-jobs.test.mjs(D21 시험)
+
 ## Flags
 - F1. Task 화면의 "쉬는 중" 문구(`src/hub/story-pages.ts` `waitText`, `src/hub/store.ts` `WAIT_DETAIL`)는 계획이 그대로 두는 화면인데, 이번 변경으로 틀리거나 날것이 된다. `claude: login`·`not_ready`는 여전히 "Mac 터미널에서 claude를 실행해 로그인…"이라고 하고, 새 `image`·`ca`·`network`는 "쉬는 중입니다(claude: ca)"처럼 나온다.
   - Options: (a) 그 문구가 `/mac`과 설치 한 줄을 가리키게 고치고 새 종류를 `WAIT_DETAIL`에 더함 / (b) 그대로 둠

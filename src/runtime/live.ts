@@ -42,6 +42,7 @@ import { pinnedCodexProblem, usable } from "./runner-settings.ts";
 import type { RunnerChoice, RunnerSettings } from "./runner-settings.ts";
 import type { RunnerEvidence } from "../core/runner-evidence.ts";
 import { runCommand } from "../runners/command.ts";
+import { officeVmDaemon } from "./qa-settings.ts";
 import { readAllowedPlugins } from "../runners/claude-plugins.ts";
 import {
   ContainerPlanner,
@@ -610,7 +611,7 @@ export async function createLiveRuntime(
     if (
       vm.exitCode !== 0 ||
       vm.error ||
-      vm.stdout.trim() !== "colima-pazmo-office"
+      vm.stdout.trim() !== officeVmDaemon()
     )
       fail("VM_NOT_READY", "Start the dedicated pazmo-office VM.");
     const image = await client.run(

@@ -7,16 +7,8 @@ import type { CommandResult } from "../runners/command.ts";
 import { dockerClient } from "../runners/container-verifier.ts";
 import { CONTAINER_DOCKER_SOCKET } from "../runtime/container.ts";
 import { selfContainerId } from "../runtime/container-runner.ts";
-import {
-  OFFICE_CONTAINER,
-  OFFICE_IMAGE_REPOSITORY,
-  OFFICE_PREVIOUS,
-  OFFICE_REPLACER,
-  REVISION_LABEL,
-  officeImage,
-  officeMounts,
-  officeRunArgs,
-} from "./office-image.ts";
+import { qaUpdateRetryMs } from "../runtime/qa-settings.ts";
+import { REVISION_LABEL, officeImage, officeImageRepository, officeMounts, officeNames, officeRunArgs } from "./office-image.ts";
 import { COMMIT, shortCommit } from "./office-version.ts";
 import type { OfficeVersion, UpdateReport } from "./office-version.ts";
 import { teamDir } from "./registry.ts";
@@ -36,6 +28,8 @@ export type DockerRun = (args: string[], timeoutMs?: number, maxBytes?: number) 
 export const PULL_RETRY_MS = 600_000;
 /** How long a new version that did not start is left alone before it is tried again. */
 export const REPLACE_RETRY_MS = 1_800_000;
+/** Either wait, or QA's shorter one for both (PAZMO_QA_UPDATE_RETRY_SECONDS, D21). */
+const retryAfter = (ms: number, env: NodeJS.ProcessEnv = process.env): number => qaUpdateRetryMs(env) ?? ms;
 /** How long new work stays held once the replacer was started: past it this Office was never stopped, so it takes
  * work again and the try counts as failed. */
 export const UPDATE_HOLD_MS = 600_000;
@@ -103,9 +97,13 @@ export function clearUpdateRecord(root: string): void {
   rmSync(updateRecordPath(root), { force: true });
 }
 
-const OFFICE_REFERENCE = new RegExp(`^${OFFICE_IMAGE_REPOSITORY.replaceAll(".", "\\.")}:([0-9a-f]{40})$`);
 /** The commit of an Office image reference, or null when it is not one. */
-export const referenceCommit = (reference: string): string | null => OFFICE_REFERENCE.exec(reference)?.[1] ?? null;
+export function referenceCommit(reference: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  const repository = officeImageRepository(env);
+  if (!reference.startsWith(`${repository}:`)) return null;
+  const tag = reference.slice(repository.length + 1);
+  return /^[0-9a-f]{40}$/.test(tag) ? tag : null;
+}
 
 export function readRetiredImage(root: string): string | null {
   const v = readJson(retiredImagePath(root));
@@ -156,7 +154,7 @@ export async function startOfficeReplacer(run: DockerRun, o: { selfId: string; t
   const imageId = self.stdout.trim();
   if (!good(self) || !/^sha256:[0-9a-f]{64}$/.test(imageId)) throw new Error(`이 Office 컨테이너를 확인하지 못했습니다(${why(self)})`);
   const started = await run(
-    ["run", "-d", "--rm", "--name", OFFICE_REPLACER, ...officeMounts(o.gid), imageId, "pazmo-office", "container", "replace", "--from", o.selfId, "--to", o.target],
+    ["run", "-d", "--rm", "--name", officeNames().replacer, ...officeMounts(o.gid), imageId, "pazmo-office", "container", "replace", "--from", o.selfId, "--to", o.target],
     60000,
   );
   if (!good(started)) throw new Error(`Office를 바꾸는 컨테이너를 시작하지 못했습니다(${why(started)})`);
@@ -207,6 +205,8 @@ export type UpdaterDeps = {
   replace: (target: string) => Promise<void>;
   log: (line: string) => void;
   now?: () => number;
+  /** Where QA's shorter retry comes from (D21); default this process's environment. */
+  env?: NodeJS.ProcessEnv;
 };
 
 export type OfficeUpdater = {
@@ -255,7 +255,7 @@ export function createOfficeUpdater(d: UpdaterDeps): OfficeUpdater {
   };
   const record = (reason: string, retryMs: number) => {
     const at = now();
-    failed = { target: target!, from: own, reason, at, retryAt: at + retryMs };
+    failed = { target: target!, from: own, reason, at, retryAt: at + retryAfter(retryMs, d.env) };
     try {
       writeUpdateRecord(d.root, failed);
     } catch (error) {
@@ -369,11 +369,13 @@ export type ReplaceRun = {
   sleep?: (ms: number) => Promise<void>;
   waitMs?: number;
   pollMs?: number;
+  /** The names and QA settings (D21); default this process's environment. */
+  env?: NodeJS.ProcessEnv;
 };
 
 /** `status --team` in the Office container, read: whether it runs and the commit it says it runs. */
-async function containerStatus(run: DockerRun): Promise<{ status: string; commit: string | null } | null> {
-  const r = await run(["exec", OFFICE_CONTAINER, "pazmo-office", "status", "--team"], 30000);
+async function containerStatus(run: DockerRun, container: string): Promise<{ status: string; commit: string | null } | null> {
+  const r = await run(["exec", container, "pazmo-office", "status", "--team"], 30000);
   if (!good(r)) return null;
   try {
     const line = r.stdout.trim().split("\n").pop() ?? "";
@@ -399,8 +401,10 @@ export async function replaceOfficeContainer(o: ReplaceRun): Promise<{ replaced:
   const say = o.say ?? ((line: string) => console.error(line));
   const now = o.now ?? Date.now;
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const status = o.status ?? (() => containerStatus(run));
-  const image = officeImage(o.to);
+  const env = o.env ?? process.env;
+  const { container: OFFICE_CONTAINER, previous: OFFICE_PREVIOUS } = officeNames(env);
+  const status = o.status ?? (() => containerStatus(run, OFFICE_CONTAINER));
+  const image = officeImage(o.to, env);
   const short = shortCommit(o.to);
 
   const current = await run(["container", "inspect", "--format", "{{.Id}} {{.Config.Image}}", OFFICE_CONTAINER], 10000);
@@ -411,10 +415,10 @@ export async function replaceOfficeContainer(o: ReplaceRun): Promise<{ replaced:
     say(reason);
     return { replaced: false, from: null, to: o.to, reason };
   }
-  const from = referenceCommit(oldImage);
+  const from = referenceCommit(oldImage, env);
   const failed = (reason: string, retryMs: number) => {
     try {
-      writeUpdateRecord(o.root, { target: o.to, from, reason, at: now(), retryAt: now() + retryMs });
+      writeUpdateRecord(o.root, { target: o.to, from, reason, at: now(), retryAt: now() + (retryMs && retryAfter(retryMs, env)) });
     } catch (error) {
       say(`업데이트 실패 기록을 쓰지 못했습니다(${reasonOf(error)})`);
     }
@@ -445,7 +449,7 @@ export async function replaceOfficeContainer(o: ReplaceRun): Promise<{ replaced:
   }
 
   let reason: string;
-  const started = await run(officeRunArgs(image, o.gid), 60000);
+  const started = await run(officeRunArgs(image, o.gid, env), 60000);
   if (good(started)) {
     const deadline = now() + (o.waitMs ?? START_WAIT_MS);
     let seen: { status: string; commit: string | null } | null = null;
@@ -453,7 +457,7 @@ export async function replaceOfficeContainer(o: ReplaceRun): Promise<{ replaced:
       seen = await status().catch(() => null);
       if (seen?.status === "running" && seen.commit === o.to) {
         await run(["rm", OFFICE_PREVIOUS], 30000);
-        if (oldImage !== image && referenceCommit(oldImage)) {
+        if (oldImage !== image && referenceCommit(oldImage, env)) {
           try {
             writeRetiredImage(o.root, oldImage);
           } catch (error) {

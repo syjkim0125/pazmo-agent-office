@@ -12,19 +12,20 @@ import {
   inOfficeContainer,
   prepareContainerCa,
 } from "../runtime/container.ts";
+import { checkQaSettings, officeVmDaemon } from "../runtime/qa-settings.ts";
 import { IMAGE, dockerClient } from "../runners/container-verifier.ts";
 import { replaceOfficeContainer } from "../team/office-update.ts";
 
-/** The Office VM's docker daemon as `info` names it: the dedicated Colima profile `pazmo-office`. */
-export const OFFICE_VM_DAEMON = "colima-pazmo-office";
 /** How long a sandbox image pull may take on a slow network. */
 const PULL_MS = 600000;
 
-/** Refuses anything but the Office image, as its own user in its own home (the data volume). */
+/** Refuses anything but the Office image, as its own user in its own home (the data volume), and QA settings it
+ * cannot use (D21): a container given one never runs on it. */
 export function assertOfficeContainer(env: NodeJS.ProcessEnv = process.env, home: string = homedir()): void {
   if (!inOfficeContainer(env) || process.platform !== "linux")
     fail("PLATFORM", "이 명령은 Office 이미지 안에서만 실행됩니다.");
   if (home !== CONTAINER_HOME) fail("CONTAINER_HOME", `Office 이미지의 홈은 ${CONTAINER_HOME}이어야 합니다.`);
+  checkQaSettings(env);
 }
 
 type DockerRun = ReturnType<typeof dockerClient>["run"];
@@ -49,7 +50,7 @@ export async function prepareContainerMachine(
   const client = d.docker ? { run: d.docker, dispose: () => {} } : dockerClient(CONTAINER_DOCKER_SOCKET);
   try {
     const info = await client.run(["info", "--format", "{{.Name}}"], 10000);
-    if (info.exitCode !== 0 || info.error || info.stdout.trim() !== OFFICE_VM_DAEMON)
+    if (info.exitCode !== 0 || info.error || info.stdout.trim() !== officeVmDaemon())
       fail(
         "VM_NOT_READY",
         `Office VM의 docker에 닿지 않습니다(${CONTAINER_DOCKER_SOCKET}). Office 컨테이너는 Office 전용 VM에서 그 docker 소켓을 받아 실행해야 합니다.`,
