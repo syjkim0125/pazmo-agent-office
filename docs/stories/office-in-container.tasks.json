@@ -139,6 +139,17 @@
       "status": "todo",
       "commits": [],
       "note": null
+    },
+    {
+      "id": "T9",
+      "title": "PL의 허브 올리기·결과 승인(H5, F2 (a)): Mac에서 실행하는 작은 명령이 team upload·team finish를 Office 컨테이너 안에서 대신 부르고(Story 파일은 컨테이너가 읽을 수 있게 넘김), 설치 한 줄이 그 명령과 claude 안내(pazmo-hub-upload·pazmo-hub-finish)를 Mac에 둔다. Mac에 node·Office는 두지 않는다",
+      "serves": [
+        "Unchanged",
+        "E1"
+      ],
+      "status": "todo",
+      "commits": [],
+      "note": null
     }
   ]
 }

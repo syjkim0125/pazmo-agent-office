@@ -129,3 +129,4 @@ D14. 옮기기(E4): 그 Mac에 옛 Office의 LaunchAgent(`com.pazmo.office`)가 
 - F2. PL이 Mac에서 하는 `team upload`·`team finish`(skills `pazmo-hub-upload`·`pazmo-hub-finish`)는 Mac의 Office CLI(node)를 부르는데, 새 설치 한 줄은 Mac에 Office와 node를 두지 않는다(E1). 그래서 컨테이너 방식으로 설치한 PL의 Mac에서는 그 두 명령과 안내가 없다. 계획은 이것을 말하지 않는다. T4는 컨테이너 안 `mac connect`에서 그 안내를 두지 않는다(컨테이너의 claude용이 아님).
   - Options: (a) PL용으로 `docker exec`로 컨테이너의 `pazmo-office team upload|finish`를 부르는 Mac 쪽 명령과 안내를 더함(Story 파일은 컨테이너의 clone에 있어야 함) / (b) 이번 범위 밖으로 두고 다음 Story / (c) PL Mac에만 Mac 쪽 Office CLI를 남김(E1과 어긋남)
   - Blocks: E1~E9는 아님. 컨테이너 방식으로 설치한 PL의 허브 올리기·결과 승인.
+  - Answer (JongKun Kim, 2026-12-01): (a). 계획 H5와 Unchanged에 반영, T9로 만든다.

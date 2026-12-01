@@ -44,12 +44,14 @@
   - AI가 내리는 명령은 Task 실행마다 새로 띄우는 샌드박스(네트워크 없음, 읽기 전용) 안에서만 돈다.
   - 허브의 기획·Story·Task 화면과 결정(질문·승인) 흐름.
   - 각 팀원 Office는 그 팀원 claude 계정의 구독 사용량으로 돈다.
+  - PL이 Mac의 claude에서 "허브에 올려줘"·"결과 승인해줘"로 하던 허브 올리기와 결과 승인은 컨테이너 방식으로 설치한 Mac에서도 그대로 된다(H5).
 
 ## Human decides
 - H1. claude 토큰 → 설치 한 줄이 컨테이너 안에서 `claude setup-token`을 띄워 팀원이 브라우저에서 승인하고, 토큰은 Office 전용 VM의 데이터 볼륨(파일 권한 600)에만 둔다. Mac에 claude가 없어도 된다 (JongKun Kim, 2026-11-30).
 - H2. 회사 GitHub 로그인 → 컨테이너 안에서 gh 로그인(브라우저 코드)을 하고 https로 받고 올린다. Mac의 gh·ssh 설정은 쓰지 않는다 (JongKun Kim, 2026-11-30).
 - H3. 지금 방식 설치 → 새 설치 한 줄이 옮긴다(E4) (JongKun Kim, 2026-11-30).
 - H4. 내보내기 → 한 번에 전환한다. 새 허브 배포와 함께 설치 한 줄이 컨테이너 방식이 되고 옛 방식은 없앤다 (JongKun Kim, 2026-11-30).
+- H5. PL이 Mac에서 하는 허브 올리기(`team upload`)와 결과 승인(`team finish`), 그리고 그것을 부르는 claude 안내(skills `pazmo-hub-upload`·`pazmo-hub-finish`) → Mac에 Office를 두지 않고, Mac에서 실행하는 작은 명령이 그 일을 Office 컨테이너 안의 명령으로 대신 부른다(F2의 (a)). 설치 한 줄이 그 명령과 안내를 둔다 (JongKun Kim, 2026-12-01: "F2는 (a)로 해 줘").
 
 ## Quality bars
 | Area | Bar | Checked by | Tag |
