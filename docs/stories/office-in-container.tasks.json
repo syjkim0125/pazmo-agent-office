@@ -140,9 +140,11 @@
         "E9",
         "Unchanged"
       ],
-      "status": "todo",
-      "commits": [],
-      "note": "T7(D17)에서: mac disconnect는 컨테이너 안에서 돌아 Mac 쪽 ~/Library/LaunchAgents/com.pazmo.office.container.plist와 ~/.pazmo/office-start.sh를 지울 수 없다. 해제·되돌리기 경로가 이 둘을 지워야 한다(launchctl bootout 포함)."
+      "status": "built",
+      "commits": [
+        "d01e8fe"
+      ],
+      "note": "Mac 쪽 명령 ~/.pazmo/bin/pazmo-office(mac disconnect|uninstall)를 설치 한 줄이 둔다. 토큰·hosts.yml 삭제, 자동 실행과 시작 스크립트 제거, repo 사본과 볼륨은 남김(D18)."
     },
     {
       "id": "T9",
@@ -153,7 +155,7 @@
       ],
       "status": "todo",
       "commits": [],
-      "note": null
+      "note": "T8에서 Mac 쪽 명령 ~/.pazmo/bin/pazmo-office가 생겼다(installer.ts mac_command). 허브 올리기·결과 승인도 이 명령에 더하는 것이 자연스럽다."
     }
   ]
 }
