@@ -90,9 +90,11 @@
         "E9",
         "Unchanged"
       ],
-      "status": "todo",
-      "commits": [],
-      "note": "T3(D8)에서: 설치 한 줄을 다시 실행하면 이미지가 없을 때 다시 받고, 토큰이 없거나 거절되면 Claude 로그인을 다시 하며(토큰 파일이 있다고 건너뛰지 않음), 회사 인증서도 다시 읽어야 E5의 명령이 칸을 통과시킨다. T2에서: docker run 조건은 deploy/office/Dockerfile 주석과 D5(볼륨 /home/node, 소켓 /run/docker.sock, --group-add 소켓 gid, --init, 정지 시간 20초 넘게, 토큰은 -e로 넘기지 않음). mac connect가 컨테이너 안에서 돌게 하는 것도 T4."
+      "status": "built",
+      "commits": [
+        "4fecbdd"
+      ],
+      "note": "T3(D8)에서: 설치 한 줄을 다시 실행하면 이미지가 없을 때 다시 받고, 토큰이 없거나 거절되면 Claude 로그인을 다시 하며(토큰 파일이 있다고 건너뛰지 않음), 회사 인증서도 다시 읽어야 E5의 명령이 칸을 통과시킨다. T2에서: docker run 조건은 deploy/office/Dockerfile 주석과 D5(볼륨 /home/node, 소켓 /run/docker.sock, --group-add 소켓 gid, --init, 정지 시간 20초 넘게, 토큰은 -e로 넘기지 않음). mac connect가 컨테이너 안에서 돌게 하는 것도 T4. | 빌드 결과: 시험 VM에서 Office 준비·Claude 로그인(haiku 1회)·컨테이너 안 mac connect까지 실행. F2(PL의 team upload·finish) 열림."
     },
     {
       "id": "T5",
