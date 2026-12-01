@@ -143,11 +143,84 @@ main() {
     start_vm && read_company_ca && vm_ca && get_image && office_data_ca && office_on
   }
 
+  # An Office the earlier install line set up on this Mac (E4, T5) runs on the Mac itself, from its own code with
+  # Homebrew's node, and its LaunchAgent starts it at login. The LaunchAgent names the node, the code and the data folder
+  # it runs (src/team/launch-agent.ts writes one <string> per line); without one, they are where that install line put
+  # them. Its Mac connection moves to the container, so the hub keeps this Mac; the rest of its data stays where it is.
+  OLD_AGENT="$HOME/Library/LaunchAgents/com.pazmo.office.plist"
+  OLD_JOB="gui/$(id -u </dev/null)/com.pazmo.office"
+  OLD_NODE="$BREW/opt/node@24/bin/node"
+  OLD_CLI="$HOME/.pazmo/office/bin/pazmo-office.mjs"
+  OLD_DATA="\${XDG_DATA_HOME:-$HOME/.local/share}/pazmo-agent-office"
+
+  # Argument $1 (from 1) of the earlier Office's LaunchAgent, XML entities undone.
+  old_agent_arg() {
+    sed -n '/<key>ProgramArguments<\\/key>/,/<\\/array>/s/^[[:space:]]*<string>\\(.*\\)<\\/string>[[:space:]]*$/\\1/p' "$OLD_AGENT" 2>/dev/null </dev/null |
+      sed -n "$1p" | sed -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&quot;/"/g' -e "s/&apos;/'/g" -e 's/&amp;/\\&/g'
+  }
+
+  old_agent_loaded() {
+    launchctl print "$OLD_JOB" >/dev/null 2>&1 </dev/null
+  }
+
+  # Whether the earlier Office is on (or starting, or not answering): anything but stopped.
+  old_office_on() {
+    [ -x "$OLD_NODE" ] && [ -f "$OLD_CLI" ] || return 1
+    case "$("$OLD_NODE" "$OLD_CLI" status --team --data-dir "$OLD_DATA" 2>/dev/null </dev/null || :)" in
+      *'"status":"stopped"'*) return 1 ;;
+      *'"status":'*) return 0 ;;
+    esac
+    return 1
+  }
+
+  # The earlier Office stopped. A Task under way refuses it: then nothing has changed, and the install ends here.
+  stop_old_office() {
+    [ -x "$OLD_NODE" ] && [ -f "$OLD_CLI" ] || return 0
+    if ! OUT="$("$OLD_NODE" "$OLD_CLI" stop --team --data-dir "$OLD_DATA" 2>&1 >/dev/null </dev/null)"; then
+      case "$OUT" in
+        *'"code":"TASK_ACTIVE"'*)
+          echo "옛 Office가 일하는 중이라 옮기지 않았습니다. 일이 끝난 뒤 설치 한 줄을 다시 실행하세요." >&2
+          echo "  $RERUN" >&2
+          exit 1 ;;
+      esac
+      echo "옛 Office를 멈추지 못했습니다: $OUT" >&2
+      return 1
+    fi
+  }
+
+  # Its LaunchAgent unloaded and deleted. One launchd still holds after three looks would start the earlier Office again
+  # beside the container, so the install stops there.
+  drop_old_agent() {
+    launchctl bootout "$OLD_JOB" >/dev/null 2>&1 </dev/null || :
+    rm -f "$OLD_AGENT" || return 1
+    for LOOK in 1 2 3; do
+      old_agent_loaded || return 0
+      sleep 1 </dev/null
+    done
+    echo "옛 Office를 로그인할 때 켜던 자동 실행을 launchd가 아직 붙들고 있습니다. 로그아웃했다가 다시 로그인한 뒤 설치 명령을 다시 실행하세요." >&2
+    return 1
+  }
+
+  # Stopped again after the LaunchAgent went: its interval may have started the earlier Office in between.
+  move_old_office() {
+    stop_old_office && drop_old_agent && stop_old_office &&
+      echo "옛 Office를 멈추고 로그인할 때 자동 실행을 지웠습니다. 이 Mac의 허브 연결은 Office 컨테이너가 이어받고, 담당 repo는 컨테이너에 새로 받습니다."
+  }
+
   # gh in the container, logged in to each Git host of the hub's repos (H2). gh keeps its token in the data volume.
   github_login() {
     for H in $GIT_HOSTS; do
       office_docker exec $TERMINAL "$CONTAINER" pazmo-office container gh-login --host "$H" <"$TTY" || return 1
     done
+  }
+
+  # The earlier Office's Mac connection, when there is one, goes first: mac connect then keeps the same Mac ("이미 이
+  # 허브에 연결된 Mac입니다") instead of pairing again, and clones the repos in the container.
+  connect_mac() {
+    if [ -f "$OLD_LINK" ] && [ -r "$OLD_LINK" ]; then
+      office_docker exec -i "$CONTAINER" pazmo-office container mac-link --hub "$HUB" <"$OLD_LINK" >/dev/null || return 1
+    fi
+    office_docker exec $TERMINAL "$CONTAINER" pazmo-office mac connect --hub "$HUB" --name "\${MAC_NAME:-Mac}" <"$TTY"
   }
 
   echo "Pazmo Office를 설치하고 이 Mac을 팀 허브에 연결합니다. 몇 분 걸릴 수 있습니다."
@@ -189,6 +262,16 @@ main() {
   export PATH
   mkdir -p "$DOCKER_CONFIG"
 
+  if [ -f "$OLD_AGENT" ] && [ "$(old_agent_arg 6)" = --data-dir ]; then
+    N="$(old_agent_arg 1)"
+    C="$(old_agent_arg 2)"
+    D="$(old_agent_arg 7)"
+    case "$N:$C:$D" in
+      /*:/*:/*) OLD_NODE="$N" OLD_CLI="$C" OLD_DATA="$D" ;;
+    esac
+  fi
+  OLD_LINK="$OLD_DATA/team/mac-link.json"
+
   # Colima and docker only: node, git, gh and Claude Code are the image's (E1, E8).
   MISSING=""
   for f in colima docker; do
@@ -200,6 +283,11 @@ main() {
     run_step "필요한 프로그램 설치" $NATIVE "$BREW/bin/brew" install $MISSING </dev/null
   else
     echo "필요한 프로그램이 이미 설치되어 있습니다."
+  fi
+
+  # Before the container starts: the two Offices never run side by side (they would take the same work).
+  if [ -f "$OLD_AGENT" ] || old_agent_loaded || old_office_on; then
+    run_step "옛 Office 옮기기" move_old_office
   fi
 
   run_step "Office 준비" prepare_office
@@ -217,7 +305,7 @@ main() {
   # The container's own host name is no name for this Mac: the Hub shows the Mac's, as before.
   MAC_NAME="$(hostname 2>/dev/null </dev/null || true)"
   MAC_NAME="\${MAC_NAME%.local}"
-  run_step "내 Mac 연결" office_docker exec $TERMINAL "$CONTAINER" pazmo-office mac connect --hub "$HUB" --name "\${MAC_NAME:-Mac}" <"$TTY"
+  run_step "내 Mac 연결" connect_mac
 }
 
 main "$@"

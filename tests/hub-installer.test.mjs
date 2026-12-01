@@ -13,6 +13,7 @@ import { linkApi } from "../src/hub/link-api.ts";
 import { main } from "../src/hub/main.ts";
 import { startHub } from "../src/hub/run.ts";
 import { installScript } from "../src/hub/installer.ts";
+import { launchAgentPath, launchAgentPlist } from "../src/team/launch-agent.ts";
 import { startTestHub } from "./hub-fixture.mjs";
 
 const PUBLIC = "https://pazmo-hub.apps.example.com";
@@ -87,6 +88,27 @@ case "$name" in
     case "$*" in
       *" stat -c %g /var/run/docker.sock") echo "\${FAKE_GID-991}" ;;
     esac ;;
+  launchctl)
+    # launchd knows the earlier Office's agent while FAKE_LOADED is set, until a bootout (unless FAKE_STUCK).
+    case "$1" in
+      bootout) : > "$FAKE_LOG.bootout" ;;
+      print)
+        if [ -n "\${FAKE_LOADED:-}" ] && { [ ! -e "$FAKE_LOG.bootout" ] || [ -n "\${FAKE_STUCK:-}" ]; }; then exit 0; fi
+        echo "Could not find service" >&2; exit 113 ;;
+    esac ;;
+  node)
+    # The earlier Office's CLI: on while FAKE_OLD_ON is set until a stop; a stop with FAKE_OLD_BUSY is refused, as a
+    # running Task refuses it; FAKE_OLD_STOP_FAILS refuses it for another reason.
+    case "$2" in
+      status)
+        if [ -n "\${FAKE_OLD_ON:-}" ] && [ ! -e "$FAKE_LOG.stopped" ]; then echo '{"status":"running","execution":"live"}'
+        else echo '{"status":"stopped","execution":"locked"}'; fi ;;
+      stop)
+        if [ -n "\${FAKE_OLD_BUSY:-}" ]; then echo '{"code":"TASK_ACTIVE","error":"A Task is running."}' >&2; exit 1; fi
+        if [ -n "\${FAKE_OLD_STOP_FAILS:-}" ]; then echo '{"code":"UNKNOWN","error":"Office startup or recovery is still pending."}' >&2; exit 1; fi
+        : > "$FAKE_LOG.stopped"
+        echo '{"status":"stopped","execution":"locked"}' ;;
+    esac ;;
   docker)
     echo "DOCKER_CONFIG=\${DOCKER_CONFIG:-} COLIMA_HOME=\${COLIMA_HOME:-} DOCKER_HOST=\${DOCKER_HOST:-}" >> "$FAKE_LOG.env"
     shift 2
@@ -118,7 +140,8 @@ function world(t) {
   for (const d of [join(prefix, "bin"), fakebin, home]) mkdirSync(d, { recursive: true });
   const put = (path) => symlinkSync(FAKE_FILE, path);
   for (const name of ["brew", "colima", "docker"]) put(join(prefix, "bin", name));
-  for (const name of ["uname", "sysctl", "arch", "security", "hostname"]) put(join(fakebin, name));
+  // launchctl too: the real one would answer for this Mac's own Office.
+  for (const name of ["uname", "sysctl", "arch", "security", "hostname", "launchctl", "sleep"]) put(join(fakebin, name));
   writeFileSync(log, "");
   const calls = () => readFileSync(log, "utf8").split("\n").filter(Boolean);
   const stdinKinds = () => readFileSync(`${log}.stdin`, "utf8").split("\n").filter(Boolean);
@@ -151,6 +174,41 @@ function world(t) {
     });
   }
   return { root, prefix, home, log, socket, calls, docker, stdinKinds, input, run };
+}
+
+const MAC_LINK = {
+  version: 1,
+  hub: PUBLIC,
+  macId: "mac-1",
+  macToken: "m".repeat(43),
+  memberId: "member-1",
+  memberName: "팀원",
+  name: "Team-MacBook-Pro",
+};
+
+/**
+ * What the earlier install line left on a Mac (E4): its Office's code in ~/.pazmo/office, Homebrew's node@24, the
+ * LaunchAgent mac connect wrote (`agent: false` leaves it out) and the Mac connection in its data folder. `data`,
+ * `node` and `cli` move them, as a LaunchAgent can name others.
+ */
+function earlierOffice(w, o = {}) {
+  const node = o.node ?? join(w.prefix, "opt", "node@24", "bin", "node");
+  const cli = o.cli ?? join(w.home, ".pazmo", "office", "bin", "pazmo-office.mjs");
+  const data = o.data ?? join(w.home, ".local", "share", "pazmo-agent-office");
+  mkdirSync(join(node, ".."), { recursive: true });
+  symlinkSync(FAKE_FILE, node);
+  mkdirSync(join(cli, ".."), { recursive: true });
+  writeFileSync(cli, "// the earlier Office\n");
+  const plist = launchAgentPath(w.home);
+  if (o.agent !== false) {
+    mkdirSync(join(plist, ".."), { recursive: true });
+    writeFileSync(plist, launchAgentPlist({ node, cli, root: data, home: w.home }));
+  }
+  const link = join(data, "team", "mac-link.json");
+  const text = `${JSON.stringify(o.link ?? MAC_LINK)}\n`;
+  mkdirSync(join(link, ".."), { recursive: true, mode: 0o700 });
+  writeFileSync(link, text, { mode: 0o600 });
+  return { node, cli, data, plist, link, text };
 }
 
 const script = (o = {}) => installScript({ hub: PUBLIC, ...INSTALLER, gitHosts: ["github.example.com"], ...o });
@@ -295,7 +353,10 @@ test("only colima and docker are installed, only the missing ones; never node, g
     w.calls().filter((c) => c.startsWith("brew list")),
     ["colima", "docker"].map((f) => `brew list --versions ${f}`),
   );
-  assert.doesNotMatch(script(), /node@24|claude-code|npm |brew install --cask|git clone/);
+  // node@24 is named only as the node an earlier Office ran on, which a Mac the earlier install line set up has (E4).
+  assert.match(script(), /^\s*for f in colima docker; do$/m);
+  assert.deepEqual(script().match(/.*node@24.*/g), ['  OLD_NODE="$BREW/opt/node@24/bin/node"']);
+  assert.doesNotMatch(script(), /claude-code|npm |brew install --cask|git clone/);
 
   const none = world(t);
   const all = await none.run(script(), { env: READY });
@@ -451,6 +512,119 @@ test("no step reviews this Mac's claude plugins or uses this Mac's claude, gh or
   assert.equal(r.code, 0, r.text);
   assert.equal(w.calls().some((c) => /^(claude|gh|git|node|npm) /.test(c) || c.includes("runner plugins")), false, w.calls().join("\n"));
   assert.doesNotMatch(script(), /회사 플러그인 확인/);
+});
+
+// ---- E4: a Mac the earlier install line set up ----
+
+const BUSY = "옛 Office가 일하는 중이라 옮기지 않았습니다. 일이 끝난 뒤 설치 한 줄을 다시 실행하세요";
+const macLinkImport = exec(`container mac-link --hub ${PUBLIC}`);
+const macConnect = exec(`mac connect --hub ${PUBLIC} --name Team-MacBook-Pro`);
+
+test("E4: the earlier Office is stopped and its LaunchAgent removed before the container starts, and its Mac connection goes to the container before mac connect", async (t) => {
+  const w = world(t);
+  const old = earlierOffice(w);
+  // Piped into sh, as a person runs it: none of the earlier Office's tools reads the script either.
+  const r = await w.run(script(), { pipe: true, env: { ...READY, FAKE_LOADED: "1", FAKE_OLD_ON: "1" } });
+  assert.equal(r.code, 0, r.text);
+  const readers = w.stdinKinds().filter((line) => /^(node|launchctl|sleep) /.test(line));
+  assert.ok(readers.length >= 4, readers.join("\n"));
+  assert.deepEqual(readers.filter((line) => !line.endsWith(" char")), []);
+  const steps = r.stdout.split("\n").filter((l) => l.startsWith("==> "));
+  assert.deepEqual(steps, ["==> 옛 Office 옮기기", "==> Office 준비", "==> Claude 로그인", "==> GitHub 로그인", "==> 내 Mac 연결"]);
+  assert.match(r.stdout, /옛 Office를 멈추고 로그인할 때 자동 실행을 지웠습니다/);
+
+  const calls = w.calls();
+  const at = (c) => calls.indexOf(c);
+  const job = `gui/${process.getuid()}/com.pazmo.office`;
+  const stop = `node ${old.cli} stop --team --data-dir ${old.data}`;
+  assert.ok(at(stop) >= 0, calls.join("\n"));
+  assert.ok(at(`launchctl bootout ${job}`) > at(stop), "stopped first, then its LaunchAgent goes");
+  assert.equal(calls.filter((c) => c === stop).length, 2, "and stopped again: the agent's interval may have started it in between");
+  assert.ok(calls.lastIndexOf(stop) > at(`launchctl bootout ${job}`));
+  assert.ok(calls.findIndex((c) => c.startsWith("colima start")) > calls.lastIndexOf(stop), "the two Offices never run side by side");
+  assert.equal(existsSync(old.plist), false, "the LaunchAgent file is gone");
+
+  // The same Mac: its connection goes into the container's volume (on standard input, never an argument), then mac
+  // connect keeps it.
+  const docker = w.docker();
+  assert.deepEqual(docker.slice(-2), [macLinkImport, macConnect]);
+  assert.equal(w.input("docker"), old.text);
+  assert.equal(calls.some((c) => c.includes(MAC_LINK.macToken)), false, "no Mac token on a command line (E9)");
+  assert.equal(r.text.includes(MAC_LINK.macToken), false, "nor on the terminal");
+  // The earlier Office's data stays as it was (D14).
+  assert.equal(readFileSync(old.link, "utf8"), old.text);
+});
+
+test("E4: an earlier Office at work is not moved: the install says so and ends before anything changes", async (t) => {
+  const w = world(t);
+  const old = earlierOffice(w);
+  const r = await w.run(script(), { env: { ...READY, FAKE_LOADED: "1", FAKE_OLD_ON: "1", FAKE_OLD_BUSY: "1" } });
+  assert.equal(r.code, 1);
+  assert.ok(r.stderr.includes(BUSY), r.stderr);
+  assert.ok(r.stderr.includes(`curl -fsSL '${PUBLIC}/install.sh' | sh`), "with the command to run again");
+  assert.equal(w.calls().some((c) => /^launchctl (bootout|bootstrap|enable)/.test(c)), false, w.calls().join("\n"));
+  assert.equal(existsSync(old.plist), true, "its LaunchAgent stays");
+  assert.equal(w.calls().some((c) => /^(colima|docker|security) /.test(c)), false, "no VM, image or container");
+});
+
+test("E4: the LaunchAgent names the earlier Office's node, code and data folder, entities and spaces included", async (t) => {
+  const w = world(t);
+  const old = earlierOffice(w, {
+    node: join(w.root, "other node", "bin", "node"),
+    cli: join(w.home, "work & play", "office", "bin", "pazmo-office.mjs"),
+    data: join(w.home, "Office <data>"),
+  });
+  assert.match(readFileSync(old.plist, "utf8"), /work &amp; play/);
+  const r = await w.run(script(), { env: { ...READY, FAKE_LOADED: "1" } });
+  assert.equal(r.code, 0, r.text);
+  assert.ok(w.calls().includes(`node ${old.cli} stop --team --data-dir ${old.data}`), w.calls().join("\n"));
+  assert.deepEqual(w.docker().slice(-2), [macLinkImport, macConnect], "the connection from that data folder");
+});
+
+test("E4: an earlier Office that is on without its LaunchAgent is moved too; a stop refused for another reason stops the install", async (t) => {
+  const w = world(t);
+  const old = earlierOffice(w, { agent: false });
+  const r = await w.run(script(), { env: { ...READY, FAKE_OLD_ON: "1" } });
+  assert.equal(r.code, 0, r.text);
+  assert.match(r.stdout, /==> 옛 Office 옮기기/);
+  assert.ok(w.calls().includes(`node ${old.cli} stop --team --data-dir ${old.data}`));
+
+  const f = world(t);
+  earlierOffice(f);
+  const r2 = await f.run(script(), { env: { ...READY, FAKE_LOADED: "1", FAKE_OLD_STOP_FAILS: "1" } });
+  assert.equal(r2.code, 1);
+  assert.match(r2.stderr, /옛 Office를 멈추지 못했습니다: .*still pending/);
+  assert.match(r2.stderr, /\[옛 Office 옮기기\] 단계에서 멈췄습니다/);
+  assert.equal(f.calls().some((c) => /^(launchctl bootout|colima )/.test(c)), false, f.calls().join("\n"));
+});
+
+test("E4: a LaunchAgent launchd still holds after the bootout stops the install before the container starts", async (t) => {
+  const w = world(t);
+  earlierOffice(w);
+  const r = await w.run(script(), { env: { ...READY, FAKE_LOADED: "1", FAKE_STUCK: "1" } });
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /자동 실행을 launchd가 아직 붙들고 있습니다. 로그아웃했다가 다시 로그인한 뒤 설치 명령을 다시 실행하세요/);
+  assert.equal(w.calls().filter((c) => c.startsWith("sleep ")).length, 3, "it looked three times");
+  assert.equal(w.calls().some((c) => c.startsWith("colima ")), false);
+});
+
+test("E4: run again after the move (the earlier Office off, its LaunchAgent gone) there is nothing to move, and the connection is still offered to the container", async (t) => {
+  const w = world(t);
+  const old = earlierOffice(w, { agent: false });
+  const r = await w.run(script(), { env: READY });
+  assert.equal(r.code, 0, r.text);
+  assert.doesNotMatch(r.stdout, /옛 Office 옮기기/);
+  assert.equal(w.calls().some((c) => c.startsWith("node ") && c.includes(" stop ")), false);
+  assert.equal(w.calls().some((c) => c.startsWith("launchctl bootout")), false);
+  assert.deepEqual(w.docker().slice(-2), [macLinkImport, macConnect]);
+  assert.equal(w.input("docker"), old.text);
+
+  // A Mac with no earlier Office: only launchd is asked, nothing is moved or offered.
+  const fresh = world(t);
+  const r2 = await fresh.run(script(), { env: READY });
+  assert.equal(r2.code, 0, r2.text);
+  assert.deepEqual(fresh.calls().filter((c) => /^(launchctl|node|sleep) /.test(c)), [`launchctl print gui/${process.getuid()}/com.pazmo.office`]);
+  assert.equal(fresh.docker().includes(macLinkImport), false);
 });
 
 test("piped into sh (curl | sh), no step reads the script and the dialogs read the terminal or /dev/null", async (t) => {

@@ -114,6 +114,14 @@ D13. `Claude 로그인`은 컨테이너 안에서 `claude setup-token`을 자기
 - To reverse: cheap
 - Kept true by: tests/container-setup.test.mjs
 
+D14. 옮기기(E4): 그 Mac에 옛 Office의 LaunchAgent(`com.pazmo.office`)가 있거나 launchd가 그것을 알거나 옛 Office가 켜져 있으면, `필요한 프로그램 설치` 뒤·`Office 준비` 앞에 `옛 Office 옮기기` 단계가 나온다. 옛 Office의 node·코드·데이터 폴더는 그 LaunchAgent가 적은 것(없으면 옛 설치 한 줄이 둔 `~/.pazmo/office`, Homebrew node@24, 기본 데이터 폴더)이고, 옛 Office 자신의 `stop --team`으로 멈춘다(일하는 중이면 그것이 거절하고, 설치는 E4의 문구와 설치 한 줄을 보이며 exit 1로 끝나며 아무것도 바꾸지 않음). 그 뒤 LaunchAgent를 bootout하고 파일을 지운 다음 한 번 더 멈춘다. 옛 Office의 `mac-link.json`은 `내 Mac 연결` 직전에 표준 입력으로 컨테이너의 `container mac-link --hub`에 넘겨 볼륨에 복사한다(이 허브의 것이고 볼륨에 이 허브의 연결이 없을 때만). Mac 쪽 옛 데이터(clone, repo 연결 파일, `mac-link.json`, `~/.pazmo/office`, node@24)는 지우지 않는다      Status: proposed
+- Chosen: 옛 Office 스스로 멈추게 하고, Mac 연결은 복사, 옛 데이터는 그대로 둠
+- Instead of: launchctl만 내리고 프로세스를 직접 죽이기(일하던 Task가 끊김, E4); 옮긴 뒤 옛 `mac-link.json`·clone을 지우기(되돌리기 때 옛 설치 한 줄이 같은 Mac 연결을 다시 쓰지 못하고, 아직 올리지 않은 작업이 clone에 있을 수 있어 되돌릴 수 없음); 컨테이너에서 새로 짝짓기(E4의 `다시 짝짓지 않습니다`와 어긋남)
+- Because: E4, H3, Operability(되돌리기는 이전 허브의 설치 한 줄을 다시 실행해 지금 방식으로 돌아감). 두 Office가 함께 돌면 같은 일을 두 번 가져가므로 컨테이너는 옛 Office가 멈춘 뒤에만 켠다
+- You would notice it is wrong if: 옮긴 Mac의 `/mac`에 같은 사람의 Mac이 둘로 보이거나, 옮긴 뒤 로그인할 때 옛 Office가 다시 켜지거나, 옛 Office가 일하는 중인데 설치 한 줄이 그 Task를 끊음. 옛 Office의 CLI로 `mac disconnect`를 하면 컨테이너가 쓰는 같은 Mac 연결도 허브에서 해제됨
+- To reverse: cheap
+- Kept true by: tests/hub-installer.test.mjs(E4 시험들), tests/container-setup.test.mjs, tests/team-mac-cli.test.mjs
+
 ## Flags
 - F1. Task 화면의 "쉬는 중" 문구(`src/hub/story-pages.ts` `waitText`, `src/hub/store.ts` `WAIT_DETAIL`)는 계획이 그대로 두는 화면인데, 이번 변경으로 틀리거나 날것이 된다. `claude: login`·`not_ready`는 여전히 "Mac 터미널에서 claude를 실행해 로그인…"이라고 하고, 새 `image`·`ca`·`network`는 "쉬는 중입니다(claude: ca)"처럼 나온다.
   - Options: (a) 그 문구가 `/mac`과 설치 한 줄을 가리키게 고치고 새 종류를 `WAIT_DETAIL`에 더함 / (b) 그대로 둠

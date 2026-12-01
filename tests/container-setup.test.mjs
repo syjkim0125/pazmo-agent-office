@@ -9,10 +9,12 @@ import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { ensureHubTls } from "../src/hub/tls.ts";
 import { CONTAINER_MARKER, readClaudeToken } from "../src/runtime/container.ts";
+import { macLinkPath, readMacLink, writeMacLink } from "../src/team/mac.ts";
 import {
   certificatesOf,
   claudeLogin,
   ghLogin,
+  importMacLink,
   plainText,
   readInput,
   runSetupToken,
@@ -245,4 +247,54 @@ test("gh-login keeps a login gh has, logs in at the terminal otherwise, and refu
   await assert.rejects(ghLogin("github.example.com", { status: async () => false, login: async () => {}, say: () => {} }), { code: "GH_LOGIN_FAILED" });
   for (const host of ["", "a b", "x;id", "-h", "Upper.example.com"])
     await assert.rejects(ghLogin(host, { status: async () => true, say: () => {} }), { code: "ARGUMENT" }, host);
+});
+
+test("mac-link: the earlier Office's connection to this hub goes into the volume (600) unless the volume has one to it; another hub's or a broken file is left out (E4)", (t) => {
+  const { root } = scratch(t);
+  const hub = "https://pazmo-hub.example.com";
+  const link = {
+    version: 1,
+    hub,
+    macId: "mac-1",
+    macToken: "m".repeat(43),
+    memberId: "member-1",
+    memberName: "팀원",
+    name: "Team-MacBook-Pro",
+  };
+  const said = [];
+  const say = (line) => said.push(line);
+  const data = join(root, "data");
+
+  assert.deepEqual(importMacLink(JSON.stringify(link), hub, { root: data, say }), { macLink: "moved" });
+  assert.deepEqual(readMacLink(data), link);
+  assert.equal(statSync(macLinkPath(data)).mode & 0o777, 0o600);
+  assert.deepEqual(said, ["옛 Office의 Mac 연결을 Office 컨테이너로 옮겼습니다"]);
+
+  // Run again: the volume's own connection to this hub stays, whatever the Mac still has.
+  const own = { ...link, macId: "mac-2", macToken: "c".repeat(43) };
+  writeMacLink(data, own);
+  assert.deepEqual(importMacLink(JSON.stringify(link), hub, { root: data, say }), { macLink: "kept" });
+  assert.equal(readMacLink(data).macId, "mac-2");
+
+  // One the volume has to another hub, or cannot use, is replaced.
+  writeMacLink(data, { ...own, hub: "https://other-hub.example.com" });
+  assert.deepEqual(importMacLink(JSON.stringify(link), hub, { root: data, say }), { macLink: "moved" });
+  assert.equal(readMacLink(data).macId, "mac-1");
+  writeFileSync(macLinkPath(data), "not json", { mode: 0o600 });
+  assert.deepEqual(importMacLink(JSON.stringify(link), hub, { root: data, say }), { macLink: "moved" });
+  assert.equal(readMacLink(data).macId, "mac-1");
+
+  // The earlier Office's connection to another hub, or a file that is not one, is not taken: mac connect pairs.
+  const other = join(root, "other");
+  said.length = 0;
+  assert.deepEqual(importMacLink(JSON.stringify({ ...link, hub: "https://other-hub.example.com" }), hub, { root: other, say }), {
+    macLink: "other-hub",
+  });
+  assert.deepEqual(importMacLink(`{"hub":"${hub}","macToken":"${link.macToken}"}`, hub, { root: other, say }), { macLink: "invalid" });
+  assert.deepEqual(importMacLink(`garbage ${link.macToken}`, hub, { root: other, say }), { macLink: "invalid" });
+  assert.equal(existsSync(macLinkPath(other)), false);
+  assert.equal(said.some((line) => line.includes(link.macToken)), false, "the token is never said (E9)");
+  assert.match(said[0], /다른 허브\(https:\/\/other-hub\.example\.com\)/);
+
+  assert.throws(() => importMacLink(JSON.stringify(link), "http://pazmo-hub.example.com", { root: other, say }), { code: "ARGUMENT" });
 });

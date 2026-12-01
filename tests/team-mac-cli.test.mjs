@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { OfficeError, locate, packageRoot } from "../src/cli/project.ts";
 import { MAC_ACTIONS, macCommand, ttyGhLogin } from "../src/cli/mac.ts";
+import { importMacLink } from "../src/cli/container-setup.ts";
 import { hubCall, readLinkConfig, writeLinkConfig } from "../src/runtime/hub-link.ts";
 import { launchAgentPath } from "../src/team/launch-agent.ts";
 import { macLinkPath, readMacLink } from "../src/team/mac.ts";
@@ -419,6 +420,37 @@ test("after a web revoke, mac connect pairs again and re-mints every Mac link; t
     assert.equal((await m.ctx.api("GET", "/api/link/work", { token: oldTokens[i] })).status, 401, "the old link stays dead");
   }
   await assert.rejects(m.real({ hub: m.hub, token: old.macToken }, "GET", "/api/mac/repos"), (e) => e.status === 401);
+});
+
+test("E4: the earlier Office's Mac connection, moved into the container, keeps the same Mac: no pairing, the repos cloned anew and linked there, the earlier clones' links dead", async (t) => {
+  const m = await world(t, ["app-be"]);
+  await m.connect();
+  const earlier = readMacLink(m.root);
+  const earlierToken = m.cfg(m.cloneOf("app-be")).token;
+  const macs = m.ctx.store.macs(m.member.id).map((k) => k.id);
+
+  // What the install line does in the container: the Mac's mac-link.json on standard input, then mac connect.
+  const volume = join(m.w.root, "volume");
+  assert.deepEqual(importMacLink(readFileSync(macLinkPath(m.root), "utf8"), m.hub, { root: volume, say: () => {} }), { macLink: "moved" });
+  m.lines.length = 0;
+  m.launches.length = 0;
+  const result = await macCommand("connect", { hub: m.hub, name: "Team-MacBook-Pro", dataDir: volume }, m.deps({
+    container: true,
+    open: async () => assert.fail("no new pairing"),
+  }));
+  assert.ok(m.lines.includes(`이미 이 허브에 연결된 Mac입니다(${earlier.name}, ${earlier.memberName}) — 다시 짝짓지 않습니다`), m.lines.join("\n"));
+  assert.deepEqual(m.ctx.store.macs(m.member.id).map((k) => k.id), macs, "the same Mac on the Hub");
+  assert.equal(result.mac, earlier.name);
+  const clone = join(reposDir(volume), "app-be");
+  assert.deepEqual(result.repos.map((r) => [r.name, r.project, r.cloned, r.registered, r.linked, r.problem]), [
+    ["app-be", clone, true, true, true, null],
+  ]);
+  assert.deepEqual(m.launches, [], "no LaunchAgent in the container");
+  const linked = readLinkConfig(locate(clone, volume).dataDir);
+  assert.equal(linked.macId, earlier.macId);
+  assert.equal((await m.ctx.api("GET", "/api/link/work", { token: linked.token })).status, 200);
+  assert.equal((await m.ctx.api("GET", "/api/link/work", { token: earlierToken })).status, 401, "the earlier Office's link is replaced");
+  m.noSecret(JSON.stringify(result) + m.lines.join("\n"), "the output");
 });
 
 test("a mac-link.json that others can read, or that is not a link, is paired again and rewritten", async (t) => {

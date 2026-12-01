@@ -5,13 +5,15 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import type { Readable, Writable } from "node:stream";
-import { fail } from "./project.ts";
+import { dataRoot, fail, OfficeError } from "./project.ts";
 import { assertOfficeContainer } from "./container.ts";
 import { ttyGhLogin } from "./mac.ts";
 import { probeClaudeLogin } from "../runners/claude-login-probe.ts";
 import type { ClaudeReach } from "../runners/claude-login-probe.ts";
 import { discoverRunner, runnerEnv } from "../runners/runner-discovery.ts";
 import { ghStatus } from "../team/gh.ts";
+import { hubOrigin, readMacLink, writeMacLink } from "../team/mac.ts";
+import type { MacLinkFile } from "../team/mac.ts";
 import {
   CONTAINER_FILES,
   CONTAINER_PATH,
@@ -25,7 +27,8 @@ import type { ContainerFiles } from "../runtime/container.ts";
 /**
  * What the install line (src/hub/installer.ts) runs in the Office container (docs/stories/office-in-container.md, T4):
  * the Mac's company certificates into the data volume (`container ca`), the member's claude token (`container
- * claude-login`) and the GitHub login (`container gh-login`). The tokens stay in the volume: none of these says one.
+ * claude-login`), the GitHub login (`container gh-login`) and, on a Mac the earlier install line set up, that Office's
+ * Mac connection (`container mac-link`, T5). The tokens stay in the volume: none of these says one.
  */
 
 const PEM = /-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+?-----END CERTIFICATE-----/g;
@@ -77,14 +80,18 @@ export function writeCompanyCa(
   return certificates.length;
 }
 
-/** Standard input as text, refused past `max` bytes. */
-export async function readInput(input: Readable = process.stdin, max = CA_INPUT_MAX): Promise<string> {
+/** Standard input as text, refused past `max` bytes with `tooBig`. */
+export async function readInput(
+  input: Readable = process.stdin,
+  max = CA_INPUT_MAX,
+  tooBig = "회사 인증서 입력이 너무 큽니다.",
+): Promise<string> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of input) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
     size += buffer.length;
-    if (size > max) fail("CA_INPUT", "회사 인증서 입력이 너무 큽니다.");
+    if (size > max) fail("CA_INPUT", tooBig);
     chunks.push(buffer);
   }
   return Buffer.concat(chunks).toString("utf8");
@@ -363,8 +370,64 @@ export async function ghLogin(host: string, d: GhLoginDeps = {}): Promise<{ gith
   return { github: host, login: "logged-in" };
 }
 
-/** `container ca|claude-login|gh-login` in the Office image. */
-export async function containerSetupCommand(action: string, o: { host?: string }): Promise<unknown> {
+// ---- the earlier Office's Mac connection ----
+
+/** Bigger than any mac-link.json. */
+const LINK_INPUT_MAX = 64 * 1024;
+const LINK_FILE_PROBLEMS = new Set(["MAC_LINK_PERMISSIONS", "MAC_LINK_INVALID"]);
+
+/**
+ * `container mac-link --hub <hub>`: the Mac connection of the Office the earlier install line ran on this Mac (its
+ * `mac-link.json`, on standard input), put in the data volume so that `mac connect` here keeps the same Mac instead of
+ * pairing again (E4). Only a connection to `hub` is taken, and only when the volume holds no usable one to it; anything
+ * that is not a connection file is left out, and `mac connect` then pairs. The file is checked and written as `mac
+ * connect` writes its own (600); nothing of it is said but the hub's origin.
+ */
+export function importMacLink(
+  text: string,
+  hub: string,
+  o: { root?: string; say?: (line: string) => void } = {},
+): { macLink: "moved" | "kept" | "other-hub" | "invalid" } {
+  const origin = hubOrigin(hub) ?? fail("ARGUMENT", "--hub must be the hub's https origin.");
+  const root = o.root ?? dataRoot();
+  const say = o.say ?? ((line: string) => console.error(line));
+  let value: unknown = null;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    // Not a connection file; its text is never quoted (it may hold the Mac token).
+  }
+  const from = typeof value === "object" && value !== null ? hubOrigin((value as { hub?: unknown }).hub) : null;
+  if (from === null) {
+    say("옛 Office의 Mac 연결 파일을 쓸 수 없어 가져오지 않았습니다 — 허브와 새로 짝짓습니다");
+    return { macLink: "invalid" };
+  }
+  if (from !== origin) {
+    say(`옛 Office는 다른 허브(${from})에 연결돼 있어 그 연결은 가져오지 않았습니다`);
+    return { macLink: "other-hub" };
+  }
+  try {
+    if (readMacLink(root)?.hub === origin) {
+      say("Office 컨테이너에 이미 이 허브의 Mac 연결이 있습니다");
+      return { macLink: "kept" };
+    }
+  } catch (error) {
+    // The volume's own file cannot be used: the earlier Office's replaces it.
+    if (!(error instanceof OfficeError) || !LINK_FILE_PROBLEMS.has(error.code)) throw error;
+  }
+  try {
+    writeMacLink(root, value as MacLinkFile);
+  } catch (error) {
+    if (!(error instanceof OfficeError) || error.code !== "MAC_LINK_INVALID") throw error;
+    say("옛 Office의 Mac 연결 파일을 쓸 수 없어 가져오지 않았습니다 — 허브와 새로 짝짓습니다");
+    return { macLink: "invalid" };
+  }
+  say("옛 Office의 Mac 연결을 Office 컨테이너로 옮겼습니다");
+  return { macLink: "moved" };
+}
+
+/** `container ca|claude-login|gh-login|mac-link` in the Office image. */
+export async function containerSetupCommand(action: string, o: { host?: string; hub?: string }): Promise<unknown> {
   assertOfficeContainer();
   mkdirSync(CONTAINER_SECRETS, { recursive: true, mode: 0o700 });
   if (action === "ca") {
@@ -374,5 +437,10 @@ export async function containerSetupCommand(action: string, o: { host?: string }
   }
   if (action === "claude-login") return claudeLogin();
   if (action === "gh-login") return ghLogin(o.host ?? fail("ARGUMENT", "--host is required."));
-  return fail("ARGUMENT", "container needs an action: run, ca, claude-login or gh-login.");
+  if (action === "mac-link")
+    return importMacLink(
+      await readInput(process.stdin, LINK_INPUT_MAX, "Mac 연결 파일 입력이 너무 큽니다."),
+      o.hub ?? fail("ARGUMENT", "--hub is required."),
+    );
+  return fail("ARGUMENT", "container needs an action: run, ca, claude-login, gh-login or mac-link.");
 }
