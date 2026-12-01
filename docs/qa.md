@@ -24,7 +24,10 @@ running ones. The QA Hub of office-in-container (below) is a separate QA-only de
     script.
   - QA Hub (office-in-container): a QA-only Hub, separate from the company Hub, deployed in the same OpenShift project
     from the branch under test, behind the real router and certificate, so the install line and Mac pairing work as
-    they do for real. Its address is written here after it is deployed (`<QA 허브>` until then). The Office commit it
+    they do for real. It is deployed (OpenShift app `pazmo-hub-qa`, its own data volume). This repository is public, so
+    its address is not written here: `<QA 허브>` is the host in `~/.pazmo-probe/qa-hub-url` on this Mac, and its first
+    admin invite link is in `~/.pazmo-probe/qa-hub-admin-invite` (mode 600, used once). The claude test token is the
+    one-line file `~/.pazmo-probe/claude-token` (mode 600; never print it). The Office commit it
     announces is the Hub container's environment variable `PAZMO_OFFICE_COMMIT` (a 40-character commit): change it and
     restart the Hub. Ready = `curl -s https://<QA 허브>/` answers. The person does only `oc login --web`; the agent
     does every other `oc` step (the deploy, changing `PAZMO_OFFICE_COMMIT` and restarting, reading the first admin
