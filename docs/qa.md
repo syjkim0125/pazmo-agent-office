@@ -26,16 +26,22 @@ running ones. The QA Hub of office-in-container (below) is a separate QA-only de
     from the branch under test, behind the real router and certificate, so the install line and Mac pairing work as
     they do for real. Its address is written here after it is deployed (`<QA 허브>` until then). The Office commit it
     announces is the Hub container's environment variable `PAZMO_OFFICE_COMMIT` (a 40-character commit): change it and
-    restart the Hub. Ready = `curl -s https://<QA 허브>/` answers.
-  - Test Office images (office-in-container): a temporary registry inside the test Colima VM at `localhost:5000`, holding
-    two images built from this branch (`docker buildx build --platform linux/arm64 -f deploy/office/Dockerfile
-    --build-arg OFFICE_COMMIT=<commit A or B> .`), pushed as `localhost:5000/pazmo-office`. The install line and the
-    Office pull from it with `PAZMO_QA_IMAGE_REPOSITORY=localhost:5000/pazmo-office`.
+    restart the Hub. Ready = `curl -s https://<QA 허브>/` answers. The person does only `oc login --web`; the agent
+    does every other `oc` step (the deploy, changing `PAZMO_OFFICE_COMMIT` and restarting, reading the first admin
+    invite link, checking the Hub's data).
+  - Test Office images (office-in-container): each test home has its own test Colima VM (profile = the
+    `PAZMO_QA_NAME` value, under `$HOME/.colima` of that home) with a temporary registry inside it at `localhost:5000`.
+    Run once per test home, before its install line: `node scripts/qa-office-images.mjs --home <test home> [--name
+    pazmo-qa] --ca ~/.pazmo-probe/corp-ca.pem` (usage on the file's first lines). It pushes the images of commit A
+    (HEAD) and commit B (HEAD^) as `localhost:5000/pazmo-office:<40-character commit>`; the company certificate PEM
+    `~/.pazmo-probe/corp-ca.pem` is passed only as a build secret. The install line and the Office pull from it with
+    `PAZMO_QA_IMAGE_REPOSITORY=localhost:5000/pazmo-office`.
 - Stop: Office `node bin/pazmo-office.mjs stop --project <git project>` (or `stop --team --data-dir <folder>`); Hub: end
   its process (`pkill -f "pazmo-office.mjs hub --host 127.0.0.1 --port <port>"`; a router-mode Hub: end the `node
   bin/pazmo-hub.mjs` process it started, and the forwarding proxy process if one was started). A test container Office:
-  remove the `pazmo-qa` container and the `pazmo-qa-data` volume in the test Colima VM, or delete that test VM; never
-  this Mac's real Office VM.
+  remove the `pazmo-qa` container and the `pazmo-qa-data` volume in that test home's Colima VM, or delete that test
+  home's VM; never this Mac's real Office VM. An earlier Office of a test home: `node scripts/qa-earlier-office.mjs stop
+  --home <test home>`. When QA ends, delete every test home with its VM (it holds a plain-text gh token file).
 - Base URL:
   - `https://127.0.0.1:<port>` (the Hub's own CA: `<data-dir>/team-hub/tls/ca.pem`; browsers and curl need
     `-k`/ignore-HTTPS-errors for a copy).
@@ -93,37 +99,53 @@ running ones. The QA Hub of office-in-container (below) is a separate QA-only de
     the copy, or a made-up id, works: the setup check answers before the route is looked up.
   - Office in a container (office-in-container), answered by the person on 2026-12-01:
     - Hub: the QA Hub above. It is shared and kept between runs, so scenarios that change its data run one at a time.
-      The announced version is changed with `PAZMO_OFFICE_COMMIT` on the Hub container and a Hub restart. The Office
-      reads the Hub's version on every heartbeat (60 s); its retry wait is shortened with
+      The announced version is changed with `PAZMO_OFFICE_COMMIT` on the Hub container and a Hub restart (done by the
+      agent with `oc`). The Office reads the Hub's version on every heartbeat (60 s); its retry wait is shortened with
       `PAZMO_QA_UPDATE_RETRY_SECONDS=60`.
-    - Images: the two test images (commits A and B) in the test VM's registry, pulled with
+    - Images: the two test images (commits A = HEAD and B = HEAD^, tags `<repository>:<40-character commit>`) in the
+      test home's VM registry, made by `scripts/qa-office-images.mjs` once per test home, pulled with
       `PAZMO_QA_IMAGE_REPOSITORY=localhost:5000/pazmo-office`.
     - Kept apart from this Mac's real Office: a separate short home (for example `HOME=/tmp/pq`), `PAZMO_QA_NAME=pazmo-qa`
-      (the VM, container, volume and auto-start names begin with `pazmo-qa`), and `PAZMO_QA_LAUNCHCTL=<fake launchctl
-      executable>` (it records its arguments instead of touching launchd). The real auto-start after a reboot (E6) is
+      (the Colima profile, container, volume and auto-start names begin with `pazmo-qa`; every test home has its own VM
+      under its `$HOME/.colima`, so VM and registry are per home), and `PAZMO_QA_LAUNCHCTL=<repository>/scripts/
+      qa-fake-launchctl` (it never reaches launchd; it appends its arguments to `$HOME/launchctl.log` and answers
+      `print` only between a `bootstrap` and a `bootout` of that label). The real auto-start after a reboot (E6) is
       checked by a person at the final review.
-    - Names: Office container `pazmo-office` (in QA, the `PAZMO_QA_NAME` value), data volume `<name>-data`, Office log
-      `docker logs <container>` (on the test VM's docker), login auto-start log `~/.pazmo/office-start.log`.
+    - Names: Office container `pazmo-office` (in QA, the `PAZMO_QA_NAME` value), data volume `<name>-data` (the claude
+      token is `/home/node/.pazmo-office/claude-oauth-token` in it), Office log `docker logs <container>` (on the test
+      VM's docker), login auto-start log `~/.pazmo/office-start.log`.
+    - Changing a running Office's QA settings (`PAZMO_QA_NO_COMPANY_CA=1`, `PAZMO_QA_FAILING_CLAUDE=1` on or off): remove
+      the container (`docker rm -f <name>`) and run the install line again with that value exported, or without it.
     - claude login: `PAZMO_QA_CLAUDE_TOKEN_FILE=~/.pazmo-probe/claude-token` (the real home of this Mac's user; one line,
-      the person's subscription token) skips the browser step. An expired or revoked token is stood in for by a file
-      with a made-up token (it shows the same login-needed state). Keep real claude calls to a few.
+      the person's subscription token) skips the browser step. An expired or revoked token is stood in for by a made-up
+      token (in the volume's token file; it shows the same login-needed state). Keep real claude calls to a few.
     - GitHub login: the github.com test repo `syjkim0125/pazmo-story-test-be` is owned by the test member;
       `PAZMO_QA_GH_TOKEN_FILE=<file>` (this Mac's github.com `gh` token, file mode 600) skips the browser code.
-    - "A Mac installed the current way": the old Office is started from the current `main` code on a test data folder
-      in the test home and paired with the QA Hub. Its login auto-start (label `com.pazmo.office`) is stood in for by
-      the fake launchctl's record. Its working state is made by giving that Office a test Task on the QA Hub.
-    - Company certificate: this Mac's network as it is (it TLS-inspects api.anthropic.com and ghcr.io). No company
-      certificate (E5) is made with `PAZMO_QA_NO_COMPANY_CA=1`.
+    - QA Hub test data: `node scripts/qa-hub-data.mjs task --kind plain|sandbox …` (a test Task; a Task that tries the
+      sandbox) and `node scripts/qa-hub-data.mjs awaiting-approval …` (waiting for result approval). Usage is on the
+      file's first lines; the last line is `RESULT: OK` or `RESULT: FAILED — <reason>`.
+    - "A Mac installed the current way": `node scripts/qa-earlier-office.mjs start|status|stop --home <test home> …`
+      starts the earlier Office from the `main` code in the test home and pairs it with the QA Hub through the Hub's Mac
+      API. Its login auto-start (label `com.pazmo.office`) is stood in for by the fake launchctl's record
+      (`PAZMO_QA_LAUNCHCTL=scripts/qa-fake-launchctl`, also given to the install line). Its working state is made by
+      giving that Office a test Task on the QA Hub. Never use the earlier code's `mac connect`: this Mac runs the
+      person's real earlier Office and `com.pazmo.office`. The earlier Office's claude runs on this Mac's keychain
+      claude login of the user (only during the test Task; the person's decision); its gh token is kept as a
+      plain-text file in the test home (the person's decision), and the test home is deleted after QA.
+    - Company certificate: this Mac's network as it is (it TLS-inspects api.anthropic.com and ghcr.io); the PEM is
+      `~/.pazmo-probe/corp-ca.pem`. No company certificate (E5) is made with `PAZMO_QA_NO_COMPANY_CA=1`.
     - Stops (E7): `PAZMO_QA_FAILING_CLAUDE=1` makes a test fake claude fail the planning step and the Task on purpose
       (no API call; the runner-ready check still makes one real haiku call).
     - Runner-ready text when the image is missing: `Office 이미지가 없습니다.` and the fix command (the install line).
     - Sandbox: a Task of the test repo on the QA Hub that tries network access and a write outside the repo; both must
       be blocked.
-    - Subscription usage: QA checks only that no API key was used (claude init `apiKeySource: none`); the usage screen
-      is checked by a person at the final review, for the times QA ran.
+    - Subscription usage: the Office checks claude init on every run and blocks the run when `apiKeySource` is not
+      `none`, so a planning step or Task whose claude run finishes shows no API key was used. The usage screen is
+      checked by a person at the final review, for the times QA ran.
     - PL upload and approval: this Mac's claude, run in the test home with the test token in `CLAUDE_CODE_OAUTH_TOKEN`
       (read from the token file), called as `claude -p`. The Story to upload is an approved test Story in a working
-      folder of the test repo; the waiting-for-result-approval state is test data on the QA Hub.
+      folder of the test repo; the waiting-for-result-approval state is test data on the QA Hub. The Hub's result is
+      checked by reading the words shown at that time on the QA Hub's Story board and that Story's screen.
 - External services:
   - GitHub test repos `syjkim0125/pazmo-story-test-be` and `syjkim0125/pazmo-story-test-fe` through the person's `gh`
     login. Writing to them (merging into `main`, making or merging into `dev`) needs the person's allowance each time.
@@ -135,8 +157,8 @@ running ones. The QA Hub of office-in-container (below) is a separate QA-only de
   - A real Mac running the install line against the company Hub (hub-setup-first E7: run the allow command and pass
     within minutes; E11: the real clone after the install line): the person checks it after the merge and redeploy, at
     the final review.
-  - office-in-container: the QA Hub deploy (`oc login --web`); the reboot and automatic restart (E6) and the claude
-    usage screen for the times QA ran, at the final review.
+  - office-in-container: only `oc login --web` for the QA Hub (the agent does the deploy and the other `oc` steps); the
+    reboot and automatic restart (E6) and the claude usage screen for the times QA ran, at the final review.
 - Organization-managed Claude plugins: a non-builtin plugin the organization turns on stops every claude run of Office
   (`CLAUDE_PLUGIN_UNEXPECTED`) until the person allows it on that Mac. The stop reason gives the allow command with
   the node and `bin/pazmo-office.mjs` of the Office that printed it (and `--data-dir <folder>` when that Office runs on
