@@ -187,6 +187,22 @@ D21. QA 전용 설정은 `PAZMO_QA_` 환경 변수로만 켜진다. 사람은 �
 - To reverse: cheap
 - Kept true by: tests/qa-settings.test.mjs, tests/hub-installer.test.mjs(D21 시험들), tests/runner-jobs.test.mjs(D21 시험)
 
+D22. QA 허브의 시험 데이터(T11 `scripts/qa-hub-data.mjs`)는 그 팀원 Office가 쓰는 것과 같은 레포 연결로 팀 Story 경로(`/api/link/story/*`)에 만든다. 연결은 Office 자신의 `hub-link.json`(컨테이너 Office는 볼륨에서 `docker exec`로, 옛 Office는 데이터 폴더에서)을 읽어 쓰고, 그 값은 출력·인자에 두지 않는다. Story는 프로젝트 `QA 시험 <레포>`(없으면 base 브랜치 `main`으로 만듦)에 둔다. 결과 승인 대기 일은 fixture가 그 Task를 가져가 머지됐다고, Story 검사가 통과했다고 보고해 만들고, 그 머지 커밋·검사 커밋·PR 주소(`https://qa-fixture.invalid/…`)는 어느 repo에도 없는 지어낸 값이다      Status: proposed
+- Chosen: Office의 연결을 빌려 씀(`--office-container`·`--office-data`), Office가 아직 없는 팀원만 Mac API로 새로 짝지음(`--pair`). 결과 승인 대기 Story는 PL이 승인하면 PL Office의 머지가 없는 Story base(`feature/story-<N>/base`)에서 멈춰 repo에 아무것도 쓰지 않는다
+- Instead of: fixture가 Mac API로 연결을 새로 받기(허브가 같은 팀원·레포의 이전 연결을 끊어 켜진 Office의 연결이 죽고, 새 짝짓기는 그 팀원의 Mac을 바꿈); 결과 승인 대기를 `team upload`와 진짜 Task 실행으로 만들기(시험 repo에 Story base를 올리고 claude를 돌림, Q20 a가 바로 그 올리기를 봄); 진짜 커밋을 검사 커밋으로 적기(승인 뒤 PL Office가 시험 repo의 `main`에 머지할 수 있음, docs/qa.md: `main`에 쓰기는 사람의 허락)
+- Because: Q20 b(결과 승인 대기 일 하나), Q6·Q9 b·Q14(시험 repo의 Task 하나), docs/qa.md(QA 허브는 공유되고 계속 남음, 시험 repo의 `main`·`dev` 쓰기는 사람의 허락)
+- You would notice it is wrong if: fixture를 돌린 뒤 그 팀원의 `/mac`에 Mac이 바뀌거나 Office가 레포 연결을 잃거나, 시험 repo에 QA가 만들지 않은 머지·브랜치가 생기거나, `team finish --story <N>`가 그 Story를 승인하지 못함
+- To reverse: cheap (QA 허브의 시험 Story는 웹에서 취소)
+- Kept true by: tests/qa-fixtures.test.mjs(가드만), 2026-12-01 로컬 라우터 허브 사본에서 만든 Story를 이 브랜치의 `runFinish`가 승인함(수동)
+
+D23. "지금 방식으로 설치된 Mac"(T11 `scripts/qa-earlier-office.mjs`)은 시험 홈 안에 옛 설치 한 줄이 남기던 그대로 둔다: main 코드(`git archive main`)는 `<홈>/.pazmo/office`, 데이터는 `<홈>/.local/share/pazmo-agent-office`, Mac 연결 `team/mac-link.json`은 허브 Mac API(start, 팀원의 `/mac/approve` 허용, token)로 짝지어 쓰고, LaunchAgent `<홈>/Library/LaunchAgents/com.pazmo.office.plist`는 main 코드의 `launchAgentPlist`로 쓴 뒤 가짜 launchctl(`scripts/qa-fake-launchctl`)에만 올린다. 가짜 launchctl은 받은 인자를 `$HOME/launchctl.log`에 적고, `bootstrap`과 `bootout` 사이에만 `print`가 0으로 답한다      Status: proposed
+- Chosen: 옛 Office를 main 코드의 `up --team --no-open --data-dir <데이터>`로 `HOME=<시험 홈>`에서 켬. 시험 홈은 링크를 푼 경로(macOS `/tmp`는 `/private/tmp`, Office는 링크를 거친 경로를 거절)이고 이 사용자의 진짜 홈이면 거절. `/bin/launchctl`과 옛 코드의 `mac connect`·`mac disconnect`는 부르지 않음
+- Instead of: 받은 인자를 적고 늘 0으로 끝나는 가짜 launchctl(QA Story 공통 준비의 글: 설치 한 줄이 `bootout` 뒤 `print`를 세 번 보고 아직 붙들고 있다며 멈춰 Q5가 통과할 수 없음); 옛 코드의 `mac connect`(같은 라벨로 진짜 `/bin/launchctl`을 부름); 데이터 폴더를 따로 두기(설치 한 줄은 LaunchAgent가 없을 때 이 기본 자리에서 옛 Office를 찾음)
+- Because: E4·Q5·Q6, docs/qa.md("A Mac installed the current way"), D14(설치 한 줄이 옛 Office를 LaunchAgent·launchd·`status --team`으로 찾음), D21(`PAZMO_QA_LAUNCHCTL`)
+- You would notice it is wrong if: fixture나 Q5·Q6 뒤 이 Mac의 진짜 `com.pazmo.office`·`~/Library/LaunchAgents`·진짜 Office가 바뀌거나, Q5에서 설치 한 줄이 `launchd가 아직 붙들고 있습니다`로 멈추거나, 옮긴 뒤 `/mac`에 같은 사람의 Mac이 둘 보임
+- To reverse: cheap
+- Kept true by: tests/qa-fixtures.test.mjs
+
 ## Flags
 - F1. Task 화면의 "쉬는 중" 문구(`src/hub/story-pages.ts` `waitText`, `src/hub/store.ts` `WAIT_DETAIL`)는 계획이 그대로 두는 화면인데, 이번 변경으로 틀리거나 날것이 된다. `claude: login`·`not_ready`는 여전히 "Mac 터미널에서 claude를 실행해 로그인…"이라고 하고, 새 `image`·`ca`·`network`는 "쉬는 중입니다(claude: ca)"처럼 나온다.
   - Options: (a) 그 문구가 `/mac`과 설치 한 줄을 가리키게 고치고 새 종류를 `WAIT_DETAIL`에 더함 / (b) 그대로 둠

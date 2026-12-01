@@ -1,0 +1,73 @@
+#!/bin/sh
+# QA fixture: a stand-in for launchctl that never reaches launchd (office-in-container, docs/qa.md "Office in a
+# container"). Give its absolute path as PAZMO_QA_LAUNCHCTL, with HOME set to the test home:
+#   PAZMO_QA_LAUNCHCTL=<repository>/scripts/qa-fake-launchctl
+# Every call appends its arguments as one line to $HOME/launchctl.log and keeps a record of the jobs it "loaded" in
+# $HOME/.qa-launchd/<label>, so that `print` answers like launchd would:
+#   bootstrap gui/<uid> <plist>   records the plist's Label as loaded (exit 0)
+#   bootout gui/<uid>/<label>     removes that record (exit 0; 3 when it was not loaded, as launchctl says No such process)
+#   print gui/<uid>/<label>       exit 0 and one line when loaded, else exit 113 (Could not find service)
+#   anything else (enable, disable, kickstart, ...)  exit 0
+# It refuses to run with HOME at this user's own home, so a test can never record into the real one.
+set -eu
+
+ACCOUNT_HOME="$(dscl . -read "/Users/$(id -un)" NFSHomeDirectory 2>/dev/null | sed -n 's/^NFSHomeDirectory: //p')"
+if [ -z "${HOME:-}" ] || [ -z "$ACCOUNT_HOME" ] ||
+  [ "$(cd "$HOME" 2>/dev/null && pwd -P)" = "$(cd "$ACCOUNT_HOME" 2>/dev/null && pwd -P)" ]; then
+  echo "qa-fake-launchctl: HOME must be a test home, not this user's own" >&2
+  exit 64
+fi
+
+STATE="$HOME/.qa-launchd"
+mkdir -p "$STATE"
+printf '%s\n' "$*" >>"$HOME/launchctl.log"
+
+# The label of gui/<uid>/<label>, or nothing.
+label_of() {
+  case "$1" in
+    */*/*) printf '%s\n' "${1##*/}" ;;
+  esac
+}
+
+# A label holds letters, digits, dots, dashes and underscores only: it names a file here.
+safe() {
+  case "$1" in
+    "" | *[!A-Za-z0-9._-]* | .*) return 1 ;;
+  esac
+}
+
+case "${1:-}" in
+  bootstrap)
+    PLIST="${3:-}"
+    LABEL="$(sed -n '/<key>Label<\/key>/{n;s/^[[:space:]]*<string>\(.*\)<\/string>[[:space:]]*$/\1/p;}' "$PLIST" 2>/dev/null | head -n 1)"
+    if ! safe "$LABEL"; then
+      echo "Bootstrap failed: 5: Input/output error" >&2
+      exit 5
+    fi
+    : >"$STATE/$LABEL"
+    ;;
+  bootout)
+    if [ $# -ge 3 ]; then
+      LABEL="$(sed -n '/<key>Label<\/key>/{n;s/^[[:space:]]*<string>\(.*\)<\/string>[[:space:]]*$/\1/p;}' "$3" 2>/dev/null | head -n 1)"
+    else
+      LABEL="$(label_of "${2:-}")"
+    fi
+    if safe "$LABEL" && [ -f "$STATE/$LABEL" ]; then
+      rm -f "$STATE/$LABEL"
+    else
+      echo "Boot-out failed: 3: No such process" >&2
+      exit 3
+    fi
+    ;;
+  print)
+    LABEL="$(label_of "${2:-}")"
+    if safe "$LABEL" && [ -f "$STATE/$LABEL" ]; then
+      echo "${2} = { state = not running (qa-fake-launchctl) }"
+    else
+      echo "Bad request." >&2
+      echo "Could not find service \"$LABEL\" in domain for user gui: $(id -u)" >&2
+      exit 113
+    fi
+    ;;
+esac
+exit 0
