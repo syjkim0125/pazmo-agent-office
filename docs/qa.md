@@ -123,7 +123,8 @@ running ones. The QA Hub of office-in-container (below) is a separate QA-only de
       the person's subscription token) skips the browser step. An expired or revoked token is stood in for by a made-up
       token (in the volume's token file; it shows the same login-needed state). Keep real claude calls to a few.
     - GitHub login: the github.com test repo `syjkim0125/pazmo-story-test-be` is owned by the test member;
-      `PAZMO_QA_GH_TOKEN_FILE=<file>` (this Mac's github.com `gh` token, file mode 600) skips the browser code.
+      `PAZMO_QA_GH_TOKEN_FILE=~/.pazmo-probe/gh-token` (this Mac's github.com `gh` token, file mode 600, made by the
+      person; QA never writes or prints it) skips the browser code.
     - QA Hub test data: `node scripts/qa-hub-data.mjs task --kind plain|sandbox …` (a test Task; a Task that tries the
       sandbox) and `node scripts/qa-hub-data.mjs awaiting-approval …` (waiting for result approval). Usage is on the
       file's first lines; the last line is `RESULT: OK` or `RESULT: FAILED — <reason>`.
