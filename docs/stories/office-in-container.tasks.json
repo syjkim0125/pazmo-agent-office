@@ -153,9 +153,11 @@
         "Unchanged",
         "E1"
       ],
-      "status": "todo",
-      "commits": [],
-      "note": "T8에서 Mac 쪽 명령 ~/.pazmo/bin/pazmo-office가 생겼다(installer.ts mac_command). 허브 올리기·결과 승인도 이 명령에 더하는 것이 자연스럽다."
+      "status": "built",
+      "commits": [
+        "a12f95d"
+      ],
+      "note": "~/.pazmo/bin/pazmo-office team upload|finish가 docker exec로 컨테이너 안에서 돈다. Office가 꺼져 있으면 OFFICE_OFF(D19). Mac 안내는 설치 한 줄을 다시 돌려야 새 글이 됨(D20). 실제 허브에 올리기는 안 해 봄."
     }
   ]
 }
