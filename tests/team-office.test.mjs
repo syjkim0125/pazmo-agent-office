@@ -1430,6 +1430,40 @@ test("office-in-container E5: the start does not wait for the image's claude che
   assert.equal(claims(f), 1);
 });
 
+test("office-in-container E5: in the image, the claude check's discovery is the image user's home and PATH the repo engines use, also when the shared discovery ran out while the check waited on docker", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const f = fixture(t);
+  f.link(await f.repo("alpha"), "a");
+  const mac = fakeMac();
+  let clock = 1_700_000_000_000;
+  const asked = [];
+  let checks = 0;
+  await f.open(
+    f.live({
+      ...mac.config,
+      now: () => clock,
+      runnerCatalog: async (home, pathEnv) => (asked.push([home, pathEnv]), claudeOnlyCatalog()),
+      createContainerRunner: (d) => async () => {
+        checks++;
+        // Two docker inspects outlast the shared discovery's 5 s before the check reads it.
+        clock += 6000;
+        await d.catalog();
+        // Not ready, so each claim tick checks again.
+        return "login";
+      },
+      driveMs: 1e9,
+    }),
+  );
+  await flush();
+  for (let i = 0; i < 2; i++) {
+    t.mock.timers.tick(30000);
+    await flush();
+  }
+  assert.ok(checks >= 2, `checked ${checks} times`);
+  assert.ok(asked.length > 0);
+  assert.deepEqual(new Set(asked.map(([home, pathEnv]) => `${home}|${pathEnv}`)), new Set([`${f.root}|`]), JSON.stringify(asked));
+});
+
 test("office-in-container E5: in the image, the runners are checked each claim tick while they are not ready even when no repo could be claimed (its Mac's row follows them)", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval"] });
   const f = fixture(t);

@@ -8,9 +8,9 @@ import { openLeanDb } from "../lean/schema.ts";
 import { printable, readLinkConfig } from "../runtime/hub-link.ts";
 import type { LiveConfig } from "../runtime/live.ts";
 import { keptClaudeBlock, loadRunnerCatalog } from "../runtime/runner-settings.ts";
-import { CONTAINER_HOME, inOfficeContainer, readClaudeToken } from "../runtime/container.ts";
+import { CONTAINER_HOME, CONTAINER_PATH, inOfficeContainer, readClaudeToken } from "../runtime/container.ts";
 import { createContainerRunnerCheck } from "../runtime/container-runner.ts";
-import type { ContainerRunnerKind } from "../runtime/container-runner.ts";
+import type { ContainerRunnerDeps, ContainerRunnerKind } from "../runtime/container-runner.ts";
 import type { RunnerCatalog } from "../runtime/runner-settings.ts";
 import { STORY_CHECKOUT, checkoutStoryBase, prepareStoryMerge, pushDevBranch, revertDevMerge, storyBaseTip } from "./branch.ts";
 import { branchOps, createExecutor, prOps } from "./executor.ts";
@@ -161,6 +161,9 @@ export type TeamConfig = {
   /** In the Office image, what keeps its claude from running Office roles besides the repos' runner check (E5); default
    * `createContainerRunnerCheck` there and none elsewhere. Tests give their own. */
   containerRunner?: () => Promise<ContainerRunnerKind | null>;
+  /** Tests only: what makes the image's check from the deps the Office gives it, in place of
+   * `createContainerRunnerCheck`; given, the Office makes that check as in the image. */
+  createContainerRunner?: (d: ContainerRunnerDeps) => () => Promise<ContainerRunnerKind | null>;
   /** In the Office image, whether the member's claude token file can be used (D6: there, 600, no link, one line),
    * read again right before a plan step or a Task is taken (H9); default `readClaudeToken` there and none elsewhere.
    * Only the answer is kept, never the token. Tests give their own. */
@@ -558,14 +561,19 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
   let runnersWaiting: string[] = [];
   /** In the Office image, why its claude could not run at the last check (`limited` names it), or null. */
   let runnersKind: ContainerRunnerKind | null = null;
+  // The image user's home and the image's PATH, where the install line probes too and every repo engine discovers:
+  // never this service's own HOME (its data folder) and short PATH. The discovery is shared, so a catalog made for
+  // those would be the one the engines reuse.
+  const imageHome = c.live?.userHome ?? CONTAINER_HOME;
+  const imagePath = c.live?.searchPath ?? CONTAINER_PATH;
+  const makeContainerRunner = c.createContainerRunner ?? (inOfficeContainer() ? createContainerRunnerCheck : undefined);
   const containerRunner =
     c.containerRunner ??
-    (live && inOfficeContainer()
-      ? createContainerRunnerCheck({
-          catalog: () => discovery.load(),
+    (live && makeContainerRunner
+      ? makeContainerRunner({
+          catalog: () => discovery.load(imageHome, imagePath),
           now: clock,
-          // The image user's home, where the install line probes too: never this service's own HOME (its data folder).
-          home: c.live?.userHome ?? CONTAINER_HOME,
+          home: imageHome,
           abort: checksStop.signal,
         })
       : undefined);
