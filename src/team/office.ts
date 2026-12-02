@@ -8,7 +8,7 @@ import { openLeanDb } from "../lean/schema.ts";
 import { printable, readLinkConfig } from "../runtime/hub-link.ts";
 import type { LiveConfig } from "../runtime/live.ts";
 import { keptClaudeBlock, loadRunnerCatalog } from "../runtime/runner-settings.ts";
-import { CONTAINER_HOME, inOfficeContainer } from "../runtime/container.ts";
+import { CONTAINER_HOME, inOfficeContainer, readClaudeToken } from "../runtime/container.ts";
 import { createContainerRunnerCheck } from "../runtime/container-runner.ts";
 import type { ContainerRunnerKind } from "../runtime/container-runner.ts";
 import type { RunnerCatalog } from "../runtime/runner-settings.ts";
@@ -161,6 +161,10 @@ export type TeamConfig = {
   /** In the Office image, what keeps its claude from running Office roles besides the repos' runner check (E5); default
    * `createContainerRunnerCheck` there and none elsewhere. Tests give their own. */
   containerRunner?: () => Promise<ContainerRunnerKind | null>;
+  /** In the Office image, whether the member's claude token file can be used (D6: there, 600, no link, one line),
+   * read again right before a plan step or a Task is taken (H9); default `readClaudeToken` there and none elsewhere.
+   * Only the answer is kept, never the token. Tests give their own. */
+  containerToken?: () => boolean;
   /** Restarts this Office apart from it; default `spawnMacRestart(root, host)`. */
   restartSelf?: () => void;
   /** Tests only: the version this Office reports; default `officeVersion()`, read once at the start. */
@@ -565,6 +569,10 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
           abort: checksStop.signal,
         })
       : undefined);
+  /** H9: in the Office image, the token file is looked at again before anything is taken (the cheap file check, no
+   * claude), so a token removed since the last runner check holds new work at once. */
+  const containerToken =
+    c.containerToken ?? (live && inOfficeContainer() ? () => readClaudeToken() !== null : undefined);
   /** The runner check under way: a second ask waits for it rather than start its CLIs again. */
   let checking: Promise<void> | null = null;
   function checkRunners(): Promise<void> {
@@ -604,6 +612,11 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
     runnersWaiting = names;
     runnersKind = kind;
     runnersCheckedAt = clock();
+    noteRunners(waiting);
+  }
+  /** The line of the runners' state, said each time it changes. */
+  function noteRunners(waiting: string[]): void {
+    const kind = runnersKind;
     const note = runnersReady
       ? "team: every repo's runners are ready; claiming again"
       : kind
@@ -612,6 +625,19 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
     // The first ready answer says nothing: claiming is what a live Office does.
     if (note !== runnersNote && !(runnersNote === null && runnersReady)) log(note);
     runnersNote = note;
+  }
+  /** Whether the runners are ready, as a plan step or a Task is about to be taken: in the Office image the token file
+   * is read again first (H9), and with none the runners are not ready from here, as `claude: login` (this Mac's next
+   * heartbeat says so), until a runner check finds them ready again. */
+  function runnersUsable(): boolean {
+    if (runnersReady && containerToken && !containerToken()) {
+      runnersReady = false;
+      runnersKind = "login";
+      runnersWaiting = [];
+      runnersCheckedAt = clock();
+      noteRunners([]);
+    }
+    return runnersReady;
   }
   /** What this Mac's heartbeat says, the first that holds: locked (not live); limited while the open record waits on
    * its runner's account, or while a live Office's runners are not ready (which runner, and why); working while an
@@ -768,7 +794,7 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
     lanes,
     store: teamStore,
     busy: () => gate.busy(),
-    canExecute: () => live && runnersReady && teamStore.openClaim() === null && !held(),
+    canExecute: () => live && teamStore.openClaim() === null && !held() && runnersUsable(),
     stageOf: (open) => ex.stageOf(open),
     onDropped: (open, reason) => ex.onDropped(open, reason),
     // Until the start's first drive has settled, a verified or merging record may hold a merged PR whose claim the
@@ -872,7 +898,7 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
       lanes: planLanes,
       engineOf: (project) => engineOf(project).office!,
       canStart: () =>
-        live && runnersReady && teamStore.openClaim() === null && !gate.busy() && !ex.busy() && !held() && !stopped,
+        live && teamStore.openClaim() === null && !gate.busy() && !ex.busy() && !held() && !stopped && runnersUsable(),
       git: c.planGit ?? planGitOps(hostEnv),
       beatMs: c.beatMs ?? BEAT_MS,
       recheckMs,
@@ -900,7 +926,7 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
   }
   /** Where a Task could run: live, runners ready, no record open, no run, no restart held, the drive idle, not stopping. */
   const canRunStory = () =>
-    live && runnersReady && teamStore.openClaim() === null && !gate.busy() && !ex.busy() && !held() && !stopped;
+    live && teamStore.openClaim() === null && !gate.busy() && !ex.busy() && !held() && !stopped && runnersUsable();
   // The PL Office's merge of a locally approved Story (D48), only when live: after the PL's own approval, so neither a
   // pause nor 자동으로 일하기 holds it; it runs where a Task could.
   finisher = live

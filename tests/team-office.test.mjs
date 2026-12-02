@@ -1452,6 +1452,97 @@ test("office-in-container E5: in the image, the runners are checked each claim t
   assert.deepEqual(mac.beats.at(-1), ["idle", null], "the next presence after the check");
 });
 
+/** The Office image's claude as the runner check sees it from the token file alone: ready while there is a token,
+ * `login` once it is gone; `checks` counts the runner checks (each one in the image may start claude). */
+const tokenRunner = () => {
+  const r = { token: true, checks: 0, reads: 0 };
+  r.config = {
+    runnerCatalog: async () => claudeOnlyCatalog(),
+    containerRunner: async () => (r.checks++, r.token ? null : "login"),
+    containerToken: () => (r.reads++, r.token),
+  };
+  return r;
+};
+
+test("office-in-container H9: right after the token file is gone, the next claim tick claims nothing, without waiting for the next runner check or starting claude, and the next heartbeat says `claude: login`; with the token back it claims", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const f = fixture(t);
+  f.link(await f.repo("alpha"), "a").claimReply = claimed("t1");
+  const mac = fakeMac();
+  const runner = tokenRunner();
+  // The runners were found ready at the start; the next scheduled runner check is 5 minutes away.
+  await f.open(f.live({ ...mac.config, ...runner.config, driveMs: 1e9 }));
+  await flush();
+  assert.deepEqual(mac.beats, [["idle", null]]);
+  const checks = runner.checks;
+
+  runner.token = false;
+  t.mock.timers.tick(30000);
+  await flush();
+  assert.equal(claims(f), 0, "no Task is claimed with the token file gone");
+  assert.equal(runner.checks, checks, "the file check alone: no runner check (no claude) in that tick");
+  assert.ok(runner.reads > 0);
+  assert.deepEqual(
+    f.logs.filter((line) => line.includes("not claiming")),
+    ["team: not claiming: claude: login: the claude token is missing, expired or revoked; run the install line again to log in to Claude"],
+  );
+  t.mock.timers.tick(30000);
+  await flush();
+  assert.deepEqual(mac.beats.at(-1), ["limited", "claude: login"], "the next heartbeat");
+  assert.equal(claims(f), 0);
+
+  // The install line logs in again: the next runner check (at once while not ready) finds it ready, and it claims.
+  runner.token = true;
+  t.mock.timers.tick(30000);
+  await flush();
+  assert.equal(claims(f), 1);
+  assert.ok(f.logs.includes("team: every repo's runners are ready; claiming again"), f.logs.join("\n"));
+});
+
+test("office-in-container H9: a waiting plan step is not leased once the token file is gone; it is with the token back", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const f = fixture(t);
+  const a = await f.repo("alpha");
+  f.link(a, "a");
+  const pa = f.planLink(a, "pa", ALPHA_ID);
+  pa.lease = planLease(true);
+  f.world.planAnswers.push(PLAN_QUESTIONS);
+  const mac = fakeMac();
+  const runner = tokenRunner();
+  await f.open(f.live({ ...mac.config, ...runner.config, driveMs: 1e9 }));
+  await flush();
+  const checks = runner.checks;
+
+  runner.token = false;
+  t.mock.timers.tick(30000);
+  await flush();
+  assert.equal(planAsked(f), 0, "no plan step is asked for");
+  assert.equal(f.calls.some(([, what]) => what === "result"), false, "and no failed plan result goes to the Hub");
+  assert.equal(runner.checks, checks);
+  t.mock.timers.tick(30000);
+  await flush();
+  assert.deepEqual(mac.beats.at(-1), ["limited", "claude: login"]);
+  assert.equal(planAsked(f), 0);
+
+  runner.token = true;
+  t.mock.timers.tick(30000);
+  await until(() => f.calls.some(([, what]) => what === "result"), "the plan result");
+  assert.equal(planAsked(f), 1);
+});
+
+test("office-in-container H9: outside the image no token file is read before a claim (a Mac Office as before)", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const f = fixture(t);
+  f.link(await f.repo("alpha"), "a").claimReply = claimed("t1");
+  const mac = fakeMac();
+  // Not in the image and no check given: there is no claude token file on this Mac, and none is needed.
+  await f.open(f.live({ ...mac.config, runnerCatalog: async () => claudeOnlyCatalog(), driveMs: 1e9 }));
+  t.mock.timers.tick(30000);
+  await flush();
+  assert.equal(claims(f), 1);
+  assert.equal(f.logs.some((line) => line.includes("claude: login")), false, f.logs.join("\n"));
+});
+
 test("a live Office whose runners are not ready is not restarted for a changed repo set, until they are; a locked one is", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval"] });
   const f = fixture(t);
