@@ -254,9 +254,11 @@
       "serves": [
         "E10"
       ],
-      "status": "todo",
-      "commits": [],
-      "note": ""
+      "status": "built",
+      "commits": [
+        "a5eaac2"
+      ],
+      "note": "D33. F6(Story 화면 머리·/tasks 제목의 승인 대기) 열림."
     }
   ]
 }
