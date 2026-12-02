@@ -217,9 +217,11 @@
       "serves": [
         "Unchanged"
       ],
-      "status": "todo",
-      "commits": [],
-      "note": ""
+      "status": "built",
+      "commits": [
+        "2dde629"
+      ],
+      "note": "D31 (table.stack, 긴 단어 줄바꿈은 /team·/account 표에도)."
     },
     {
       "id": "T14",
