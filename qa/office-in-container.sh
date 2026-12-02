@@ -146,6 +146,16 @@ q1() { local log="${QA_Q1_LOG:?}" prev=0 n line added
   if [ "${QA_Q1_EXIT:?}" = 0 ]; then echo "PASS Q1 install: exit 0"; else echo "FAIL Q1 install: exit $QA_Q1_EXIT"; failed=1; fi
   added=$( { comm -13 "${QA_BREW_BEFORE:?}/formula.before" <(brew list --formula); comm -13 "$QA_BREW_BEFORE/cask.before" <(brew list --cask); } | grep -vxE 'colima|docker' | tr '\n' ' ')
   if [ -z "$added" ]; then echo "PASS Q1 brew: nothing new besides colima, docker"; else echo "FAIL Q1 brew: new $added"; failed=1; fi
+  # D29: 내 Mac 연결 copies the test home's (the Mac's) git author into the Office's git; the values are never printed.
+  line=$(grep -nF -- "Office의 커밋 작성자로 이 Mac의 git 이름과 이메일을 넣었습니다" "$log" | head -1 | cut -d: -f1)
+  if [ -n "$line" ] && [ "$line" -gt "$prev" ]; then echo "PASS Q1 install: author copied in 내 Mac 연결 (line $line)"
+  else echo "FAIL Q1 install: no \"Office의 커밋 작성자로 이 Mac의 git 이름과 이메일을 넣었습니다\" after 내 Mac 연결"; failed=1; fi
+  local k mac office
+  for k in user.name user.email; do mac=$(cd / && HOME="$QA_HOME" git config --get "$k" 2>/dev/null); office=$(dk exec "$QA_NAME" git config --global --get "$k" 2>/dev/null)
+    if [ -z "$mac" ]; then echo "FAIL Q1 author: the test home has no git $k"; failed=1
+    elif [ "$mac" != "$office" ]; then echo "FAIL Q1 author: the Office's git $k is not the Mac's"; failed=1
+    elif grep -qF -- "$mac" "$log"; then echo "FAIL Q1 install: the terminal shows the Mac's git $k"; failed=1
+    else echo "PASS Q1 author: the Office's git $k matches the Mac's and is not in the terminal"; fi; done
   four_rows_pass Q1; }
 
 # Q2, Q16: QA_PLAN_ID (the plan started with POST /projects/<id>/plans).
@@ -259,10 +269,11 @@ q17() { a11y Q17 pl /mac; a11y Q17 admin /team; }
 # Q20: the PL's Mac claude (`claude -p`) in a working folder of the test repo. QA_Q20A_LOG / QA_Q20B_LOG (its whole
 # output), QA_Q20A_EXIT / QA_Q20B_EXIT (its exit code), QA_Q20A_TITLE (the uploaded Story's title), QA_Q20B_TITLE (the
 # waiting Story's title), QA_Q20B_TEXT (the approved wording read on the Story board at that time).
-# story_card <title>: "<board stage> | <pill> | <story path>" of that Story's card on the Story board.
-story_card() { fetch_as pl / | TITLE="$1" perl -0ne 'my $t=quotemeta($ENV{TITLE}); my $stage=""; my $found="";
+# story_card <title> [<Story number>]: "<board stage> | <pill> | <story path>" of that Story's card on the Story board (the
+# number tells apart Stories with the same title, such as the waiting Stories of earlier runs: QA_Q20A_NUMBER, QA_Q20B_NUMBER).
+story_card() { fetch_as pl / | TITLE="$1" NUM="${2:-}" perl -0ne 'my $t=quotemeta($ENV{TITLE}); my $n=$ENV{NUM} ne "" ? $ENV{NUM} : "\\d+"; my $stage=""; my $found="";
   for my $part (split /(?=<div class="stage" data-stage=")/) { ($stage)=$part=~/^<div class="stage" data-stage="([^"]+)"/ or next;
-    if ($part=~/<li class="scard[^"]*" data-story="\d+">.*?<a class="stitle" href="([^"]+)">$t<\/a><p><span class="pill [^"]*">([^<]*)<\/span>/s) { $found="$stage | $2 | $1"; last } }
+    if ($part=~/<li class="scard[^"]*" data-story="$n">.*?<a class="stitle" href="([^"]+)">$t<\/a><p><span class="pill [^"]*">([^<]*)<\/span>/s) { $found="$stage | $2 | $1"; last } }
   print $found ne "" ? "$found\n" : "(no card)\n"'; }
 q20_reply() { local id=$1 log=$2 code=$3 done_re=$4
   if [ "$code" = 0 ]; then echo "PASS $id claude: exit 0"; else echo "FAIL $id claude: exit $code"; failed=1; fi
@@ -271,14 +282,14 @@ q20_reply() { local id=$1 log=$2 code=$3 done_re=$4
   if grep -qE -- 'Office가 없|오류|Error:|실패했' "$log"; then echo "FAIL $id claude: $(grep -oE -- '.{0,40}(Office가 없|오류|Error:|실패했).{0,40}' "$log" | head -1)"; failed=1
   else echo "PASS $id claude: no error, no \"Office가 없다\""; fi; }
 q20a() { local card path
-  q20_reply Q20a "${QA_Q20A_LOG:?}" "${QA_Q20A_EXIT:?}" '올렸|올리기를 마쳤|업로드(를|가)? ?(완료|마쳤)|올라갔'
-  card=$(story_card "${QA_Q20A_TITLE:?}")
+  q20_reply Q20a "${QA_Q20A_LOG:?}" "${QA_Q20A_EXIT:?}" '올렸|올리기를 마쳤|업로드했|업로드(를|가)? ?(완료|마쳤)|올라갔'
+  card=$(story_card "${QA_Q20A_TITLE:?}" "${QA_Q20A_NUMBER:-}")
   if [ "$card" = "(no card)" ]; then echo "FAIL Q20a Story board: no card \"$QA_Q20A_TITLE\""; failed=1; return; fi
   echo "PASS Q20a Story board: \"$QA_Q20A_TITLE\" ($card)"; path=${card##* | }
   expect_as Q20a pl "$path" 200 "$QA_Q20A_TITLE"; }
 q20b() { local card path
   q20_reply Q20b "${QA_Q20B_LOG:?}" "${QA_Q20B_EXIT:?}" '승인했|승인을 마쳤|승인(이|을)? ?완료|승인되었|승인됐'
-  card=$(story_card "${QA_Q20B_TITLE:?}")
+  card=$(story_card "${QA_Q20B_TITLE:?}" "${QA_Q20B_NUMBER:-}")
   if [ "$card" = "(no card)" ]; then echo "FAIL Q20b Story board: no card \"$QA_Q20B_TITLE\""; failed=1; return; fi
   if grep -qF -- "${QA_Q20B_TEXT:?}" <<<"$card"; then echo "PASS Q20b Story board: \"$QA_Q20B_TITLE\" ($card)"
   else echo "FAIL Q20b Story board: \"$QA_Q20B_TITLE\" ($card), expected \"$QA_Q20B_TEXT\""; failed=1; fi

@@ -64,6 +64,8 @@ runner_reason() { curl -sS -b "$RUN/pl.jar" "$B/mac" | plain | grep -q "$1"; }
 log "Hub on commit A, test home $QA_HOME, images"
 hub_commit "$A"
 mkdir -p "$QA_HOME"; brew list --formula >"$RUN/formula.before"; brew list --cask >"$RUN/cask.before"
+# The test home stands in for the Mac: its git gets this Mac's git author (D29), copied without printing the values.
+for k in user.name user.email; do v=$(cd / && git config --get "$k" 2>/dev/null) && [ -n "$v" ] && HOME="$QA_HOME" git config --global -- "$k" "$v"; done
 (cd "$ROOT" && node scripts/qa-office-images.mjs --home "$QA_HOME" --name $QA_NAME --ca "$PROBE/corp-ca.pem") >"$RUN/images.log" 2>&1
 tail -1 "$RUN/images.log" | grep -q 'RESULT: OK' || { echo "Not run: test images: $(tail -1 "$RUN/images.log")"; exit 1; }
 # Q11: command lines of the Mac and the test VM every second (a sampler slows the 2-CPU VM; it runs only for Q1 and Q2).
