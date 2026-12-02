@@ -228,6 +228,11 @@ const STATE: Record<string, string> = { open: "맡을 사람 대기", accepted: 
 const STATUS: Record<string, string> = { running: "실행 중", waiting: "답변·승인 대기", done: "완료", cancelled: "취소됨" };
 const KIND: Record<string, string> = { story: "범위 승인 (G1)", questions: "PM 질문", "planning-retry": "계획 재개", G4: "최종 결과 승인 (G4)" };
 const MAC_LABEL: Record<string, string> = { working: "일하는 중", idle: "대기 중", limited: "쉬는 중(한도)", locked: "잠김", off: "꺼짐" };
+/** A resting Mac whose runners are not ready (a login, the Office image, the company certificate, the network: D8)
+ * rests for that, not for a usage limit (D27): its heartbeat detail says which (`claude: ca`). */
+const NOT_READY_DETAIL = /^[a-z0-9_.-]+(?:, [a-z0-9_.-]+)*: (?:login|not_ready|image|ca|network)$|^not_ready$/;
+const macStateLabel = (state: string, detail: string | null | undefined): string =>
+  state === "limited" && detail && NOT_READY_DETAIL.test(detail) ? "쉬는 중(실행기 준비 안 됨)" : (MAC_LABEL[state] ?? state);
 /** The zone the team's dates are read in (ASSUMED: the team works in Korea, whatever zone the Hub's server runs in). */
 export const HUB_TIME_ZONE = "Asia/Seoul";
 const DATE_PARTS = new Intl.DateTimeFormat("en-US", { timeZone: HUB_TIME_ZONE, year: "numeric", month: "numeric", day: "numeric" });
@@ -281,7 +286,7 @@ export type Chrome = {
 };
 /** The newest Mac's state in the header (and on a plan page, the PL's); a Mac whose last beat is older than the store's limit arrives as "off". */
 export const macBadgeLabel = (b: MacBadge) =>
-  b.state === "none" ? "연결된 Mac 없음" : b.state === "off" ? `꺼짐(${b.lastSeen === null ? "아직 연락 없음" : ago(b.lastSeen)})` : MAC_LABEL[b.state] ?? b.state;
+  b.state === "none" ? "연결된 Mac 없음" : b.state === "off" ? `꺼짐(${b.lastSeen === null ? "아직 연락 없음" : ago(b.lastSeen)})` : macStateLabel(b.state, b.detail);
 /**
  * The version line of a Mac row on /mac and /team (docs/stories/office-in-container.md E3): the commit its Office runs
  * and how it stands against the Hub's (`hub`, null when the Hub names none). `reason`: say why a change did not take
@@ -298,7 +303,7 @@ export function officeVersionText(office: MacOffice | null | undefined, hub: str
 }
 const versionLine = (text: string | null) => (text ? `<span class="ver">${esc(text)}</span>` : "");
 /** A Mac's state with the reason it gave, for the tables. */
-const macState = (m: MacView) => `${MAC_LABEL[m.state] ?? m.state}${m.detail ? ` — ${m.detail}` : ""}`;
+const macState = (m: MacView) => `${macStateLabel(m.state, m.detail)}${m.detail ? ` — ${m.detail}` : ""}`;
 
 /**
  * A member's round name tag. It is decorative (the name is always written beside it, so it is hidden from screen
@@ -598,7 +603,7 @@ export function mac(
 ) {
   const done = o.approved ? `<section role="status"><h2>허용했습니다. 터미널로 돌아가세요</h2><p>설치가 끝나고 Office가 켜지면 아래 표에서 내 Mac의 상태를 볼 수 있습니다.</p></section>` : "";
   const connect = o.install
-    ? `<section><h1>이 Mac 연결</h1>${o.setup && !o.setup.passed ? "<p><b>설치가 확인되면 허브를 쓸 수 있습니다.</b></p>" : ""}<p>Apple Silicon Mac의 터미널에서 아래 한 줄을 실행하세요.${info("info-install", "설치 명령 설명", "처음 한 번이면 되고, 관리자 암호는 필요 없습니다.")}</p><pre id="copy-value">${esc(o.install)}</pre><p><span aria-live="polite"><button type="button" data-copy-target="copy-value">복사</button></span></p><h3>이 명령이 하는 일</h3><ol><li>${say("필요한 프로그램(Colima, Docker)을 설치합니다. 이미 있으면 건너뛰고, Homebrew가 먼저 있어야 합니다.")}</li><li>${say("Office 전용 가상 머신을 켜고 이 허브와 같은 버전의 Office를 받아 켭니다. Office는 그 안에서 돌고, 이 Mac의 claude·git·GitHub 설정을 쓰지 않습니다.")}</li><li>${say("Claude에 로그인합니다. 터미널에 나온 주소를 브라우저에서 열어 승인하고, 브라우저에 나온 코드를 터미널에 붙여넣으세요.")}</li><li>${say("허브에 등록된 레포가 있는 GitHub(회사 GitHub 포함)에 로그인합니다. 터미널에 나온 코드를 브라우저의 GitHub 화면에 넣으세요.")}</li><li>${say("터미널에 코드와 이 허브의 허용 주소가 나옵니다. 그 주소를 브라우저에서 열고, 터미널의 코드와 같은지 확인한 뒤 허용하세요.")}</li><li>내가 담당하는 레포를 Office에 clone합니다.</li><li>이 Mac에 로그인할 때마다 Office가 자동으로 켜집니다.</li></ol><p class="muted">${say("연결된 Mac은 한 사람에 하나입니다. 새 Mac을 연결하면 이전 Mac 연결은 해제됩니다.")}</p></section><script src="/copy.js" defer></script>`
+    ? `<section><h1>이 Mac 연결</h1>${o.setup && !o.setup.passed ? "<p><b>설치가 확인되면 허브를 쓸 수 있습니다.</b></p>" : ""}<p>Apple Silicon Mac의 터미널에서 아래 한 줄을 실행하세요.${info("info-install", "설치 명령 설명", "처음 한 번이면 되고, 관리자 암호는 필요 없습니다.")}</p><pre id="copy-value">${esc(o.install)}</pre><p><span aria-live="polite"><button type="button" data-copy-target="copy-value">복사</button></span></p><h3>이 명령이 하는 일</h3><ol><li>${say("필요한 프로그램(Colima, Docker)을 설치합니다. 이미 있으면 건너뛰고, Homebrew가 먼저 있어야 합니다.")}</li><li>${say("Office 전용 가상 머신을 켜고 이 허브와 같은 버전의 Office를 받아 켭니다. Office는 그 안에서 돌고, 이 Mac의 claude·git·GitHub 설정을 쓰지 않습니다.")}</li><li>${say("Claude에 로그인합니다. 터미널에 나온 주소를 브라우저에서 열어 승인하고, 브라우저에 나온 코드를 터미널에 붙여넣으세요.")}</li><li>${say("내가 담당하는 레포가 있는 GitHub(회사 GitHub 포함)에 로그인합니다. 처음 설치할 때는 다음 단계에서 이 Mac을 허브에 연결한 뒤에 합니다. 터미널에 나온 코드를 브라우저의 GitHub 화면에 넣으세요.")}</li><li>${say("터미널에 코드와 이 허브의 허용 주소가 나옵니다. 그 주소를 브라우저에서 열고, 터미널의 코드와 같은지 확인한 뒤 허용하세요.")}</li><li>내가 담당하는 레포를 Office에 clone합니다.</li><li>이 Mac에 로그인할 때마다 Office가 자동으로 켜집니다.</li></ol><p class="muted">${say("연결된 Mac은 한 사람에 하나입니다. 새 Mac을 연결하면 이전 Mac 연결은 해제됩니다.")}</p></section><script src="/copy.js" defer></script>`
     : `<section><h1>이 Mac 연결</h1><p>${lns("이 허브는 사내 인증서를 써서 설치 한 줄을 쓸 수 없습니다.", '지금처럼 <a href="/start">내 Office 연결</a>(/start)로 레포마다 연결하세요.')}</p></section>`;
   const off = o.macs.some((k) => k.state === "off");
   const table = o.macs.length

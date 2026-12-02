@@ -438,7 +438,7 @@ test("macHeartbeat refuses an unknown state and a 201-character detail (INVALID)
   tick(5_000);
   assert.deepEqual(store.macHeartbeat(auth, "limited", "x".repeat(200)), { ok: true });
   const beat = now();
-  assert.deepEqual(store.macBadge(b.id), { state: "limited", lastSeen: beat });
+  assert.deepEqual(store.macBadge(b.id), { state: "limited", lastSeen: beat, detail: "x".repeat(200) }, "with what it rests for (D27)");
   assert.deepEqual(store.macs(b.id)[0], { id: auth.id, name: "내 Mac", state: "limited", detail: "x".repeat(200), lastSeen: beat, createdAt: born, office: null });
   store.macHeartbeat(auth, "working", null);
   assert.equal(store.macs(b.id)[0].state, "working");

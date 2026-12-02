@@ -119,7 +119,7 @@ export type MacView = {
   /** Null while the Mac is off, or when its Office names no commit. */
   office: MacOffice | null;
 };
-export type MacBadge = { state: MacState | "off" | "none"; lastSeen: number | null; office?: MacOffice | null };
+export type MacBadge = { state: MacState | "off" | "none"; lastSeen: number | null; office?: MacOffice | null; detail?: string | null };
 export type MacRepo = { repoId: string; name: string; remote: string; linked: boolean };
 export type MacPoll =
   | { state: "pending" }
@@ -626,12 +626,6 @@ export class HubStore {
     );
     this.#run("INSERT INTO hub_repo_owners VALUES (?,?)", id, by.id);
     return id;
-  }
-  /** The Git hosts of the registered repos (a remote is kept as `<host>/<path>`), each once: the install line logs gh
-   * in to them. */
-  gitHosts(): string[] {
-    const rows = this.#all<{ remote: string }>("SELECT remote FROM hub_repos");
-    return [...new Set(rows.map((r) => r.remote.split("/")[0]).filter(Boolean))].sort();
   }
   repos(viewerId: string): RepoView[] {
     const owners = this.#all<{ repo_id: string; id: string; name: string }>(
@@ -1351,7 +1345,8 @@ export class HubStore {
   /** The newest live Mac's state, for the member's header. */
   macBadge(memberId: string): MacBadge {
     const [newest] = this.macs(memberId);
-    return newest ? { state: newest.state, lastSeen: newest.lastSeen } : { state: "none", lastSeen: null };
+    // The detail only when there is one: what a resting Mac rests for (D27).
+    return newest ? { state: newest.state, lastSeen: newest.lastSeen, ...(newest.detail ? { detail: newest.detail } : {}) } : { state: "none", lastSeen: null };
   }
 
   /** Every member's newest live Mac state, from one read of the Macs; a member with no live Mac is absent. */
@@ -1360,7 +1355,7 @@ export class HubStore {
     for (const row of this.#macRows(null)) {
       if (badges.has(row.member_id)) continue;
       const v = this.#macView(row);
-      badges.set(row.member_id, { state: v.state, lastSeen: v.lastSeen, office: v.office });
+      badges.set(row.member_id, { state: v.state, lastSeen: v.lastSeen, office: v.office, ...(v.detail ? { detail: v.detail } : {}) });
     }
     return badges;
   }

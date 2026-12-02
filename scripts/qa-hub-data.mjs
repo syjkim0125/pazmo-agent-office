@@ -17,6 +17,9 @@
 //     A new open Story with one work Task of the repo, ready for the member's Office to take (its PL is the member).
 //     plain: a one-line README change. sandbox (Q14): the AI tries `curl -sS https://example.com` and a write to
 //     /tmp/qa-sandbox-write, and writes what happened to qa-sandbox.md. --spec-file replaces the Task text.
+//     Before it opens, its Story base feature/story-<N>/base is made in the repo at the base branch's tip, as an
+//     opened Story's is: by the member's Office (--office-container or --office-data, not --pair), from its clone and
+//     with its GitHub login. That branch is the only write to the repo; the base branch is only read.
 //   awaiting-approval [--base-branch main]
 //     A Story waiting for its PL's result approval (승인 대기): one work Task the fixture takes and reports merged, and
 //     the Story check reported passed, under the member's link. Its merge and checked commits are made up (they are
@@ -81,7 +84,8 @@ function containerLinks(name, home) {
   }
 }
 
-/** One repo link of the member: { token, repoId, repoName, member, source }. */
+/** One repo link of the member: { token, repoId, repoName, member, source, office }; `office` is the Office it came
+ * from ({ container, home } or { data, home }), null for a new pairing. */
 async function memberLink(t, o) {
   const ways = ["office-container", "office-data", "pair"].filter((k) => o[k]);
   if (ways.length !== 1) refuse("say whose link to use: --office-container <name> --home <test home>, --office-data <folder>, or --pair with a sign-in");
@@ -92,11 +96,16 @@ async function memberLink(t, o) {
     const l = ours[0];
     return { token: l.token, repoId: l.repoId, repoName: l.repoName ?? l.repoId, member: l.memberName, source };
   };
-  if (o["office-container"]) return pick(containerLinks(o["office-container"], testHome(o.home)), `container ${o["office-container"]}`);
+  if (o["office-container"]) {
+    const home = testHome(o.home);
+    return { ...pick(containerLinks(o["office-container"], home), `container ${o["office-container"]}`), office: { container: o["office-container"], home } };
+  }
   if (o["office-data"]) {
     const dir = resolve(o["office-data"]);
     if (!existsSync(dir) || !statSync(dir).isDirectory()) refuse(`--office-data ${dir} is no folder`);
-    return pick(scanLinks(dir), `data folder ${dir}`);
+    // The earlier Office of a test home keeps its data in <home>/.local/share/pazmo-agent-office and runs as that home.
+    const home = testHome(o.home ?? resolve(dir, "..", "..", ".."));
+    return { ...pick(scanLinks(dir), `data folder ${dir}`), office: { data: dir, home } };
   }
   const session = await signIn(t, o);
   const mac = await pairMac(t, session, "QA fixture");
@@ -104,7 +113,66 @@ async function memberLink(t, o) {
   const mine = repos.filter((r) => !o.repo || r.name === o.repo);
   if (mine.length !== 1) refuse(mine.length ? `the member owns several repos (${mine.map((r) => r.name).join(", ")}): name one with --repo` : `the member owns no repo${o.repo ? ` named ${o.repo}` : ""}`);
   const linked = await macCall(t, mac.macToken, "POST", "/api/mac/link", { repoId: mine[0].repoId });
-  return { token: linked.token, repoId: linked.repoId, repoName: linked.repoName, member: linked.member.name, source: "a new Mac pairing (the member's earlier Mac is retired)" };
+  return { token: linked.token, repoId: linked.repoId, repoName: linked.repoName, member: linked.member.name, source: "a new Mac pairing (the member's earlier Mac is retired)", office: null };
+}
+
+/**
+ * Made in the Office of `office` with the Office's own code: the clone of `repoId` in its registry, the tip of
+ * `baseBranch` on origin, and the push of `feature/story-<n>/base` at it (refused when origin has that branch at
+ * another commit). Prints {"sha","made"} on success.
+ */
+const BASE_SCRIPT = (src) => `
+const [root, repoId, baseBranch, n] = process.argv.slice(1);
+const { homedir } = await import("node:os");
+const { dataRoot, locate } = await import(${JSON.stringify(`${src}/cli/project.ts`)});
+const { readTeam } = await import(${JSON.stringify(`${src}/team/registry.ts`)});
+const { readLinkConfig } = await import(${JSON.stringify(`${src}/runtime/hub-link.ts`)});
+const { fetchBaseTip, pushStoryBase } = await import(${JSON.stringify(`${src}/team/branch.ts`)});
+const data = dataRoot(root || undefined);
+const entry = readTeam(data).repos.find((e) => {
+  try { return readLinkConfig(locate(e.project, data).dataDir)?.repoId === repoId; } catch { return false; }
+});
+if (!entry) { console.error("the Office has no clone of that repo yet"); process.exit(1); }
+const env = { home: homedir(), pathEnv: process.env.PATH ?? "" };
+const sha = await fetchBaseTip(entry.project, baseBranch, env);
+const made = await pushStoryBase(entry.project, "feature/story-" + n + "/base", sha, env);
+process.stdout.write(JSON.stringify({ sha, made }));
+`;
+
+/** The Story base of Story `n` in the link's repo, made by the member's Office (see BASE_SCRIPT). */
+function makeStoryBase(link, baseBranch, n) {
+  if (!link.office) refuse("task needs the Office that will run the Task (--office-container or --office-data): it makes the Story base from its clone");
+  const args = [String(link.office.data ?? ""), link.repoId, baseBranch, String(n)];
+  let result;
+  if (link.office.container) {
+    const { container: name, home } = link.office;
+    const socket = join(home, ".colima", name, "docker.sock");
+    const config = join(home, ".pazmo", "docker");
+    result = spawnSync(
+      `${BREW}/bin/docker`,
+      ["--config", existsSync(config) ? config : join(home, ".qa-docker"), "--host", `unix://${socket}`, "exec", name, "node", "--input-type=module", "-e", BASE_SCRIPT("/opt/pazmo-office/src"), ...args],
+      { encoding: "utf8", maxBuffer: 1024 * 1024, env: { HOME: home, PATH: `${BREW}/bin:/usr/bin:/bin` } },
+    );
+  } else {
+    // The earlier Office's own home: its git and gh login, never this user's.
+    const src = resolve(fileURLToPath(new URL("../src", import.meta.url)));
+    result = spawnSync(process.execPath, ["--input-type=module", "-e", BASE_SCRIPT(src), ...args], {
+      encoding: "utf8",
+      maxBuffer: 1024 * 1024,
+      env: { HOME: link.office.home, PATH: `${BREW}/bin:/usr/bin:/bin`, LANG: "C" },
+    });
+  }
+  let answer = null;
+  try {
+    answer = JSON.parse(result.stdout);
+  } catch {
+    // no answer: the reason is on stderr
+  }
+  if (result.status !== 0 || !answer || typeof answer.sha !== "string") {
+    const why = `${result.stderr ?? ""}`.trim().split("\n").filter(Boolean).pop() ?? `exit ${result.status}`;
+    return { ok: false, why: why.slice(0, 300) };
+  }
+  return { ok: true, sha: answer.sha, made: answer.made };
 }
 
 /** The fixture project of the repo: "QA 시험 <repo>", made when missing. */
@@ -150,6 +218,7 @@ const BODY = (what) =>
   `QA 시험 데이터입니다(office-in-container, scripts/qa-hub-data.mjs ${what}, ${new Date().toISOString()}). 실제 작업이 아닙니다.`;
 
 async function task(t, o) {
+  if (o.pair) refuse("task needs the Office that will run the Task (--office-container or --office-data): it makes the Story base from its clone");
   const link = await memberLink(t, o);
   const kind = o.kind ?? "plain";
   const preset = KINDS[kind] ?? refuse("--kind is plain or sandbox");
@@ -160,11 +229,19 @@ async function task(t, o) {
     key: `qa-fixture-task-${randomUUID()}`,
     ...story(work.title, BODY(`task --kind ${kind}`), link.repoId, work),
   });
+  // As an opened Story's (team upload, a plan's open step): its base is in the repo before it opens, or the Office that
+  // takes its Task finds no feature/story-<N>/base to start from.
+  const base = makeStoryBase(link, p.baseBranch, published.number);
+  if (!base.ok) {
+    await storyCall(t, link.token, "POST", "/api/link/story/cancel", { storyId: published.storyId });
+    refuse(`the Story base feature/story-${published.number}/base could not be made (${base.why}); Story #${published.number} was cancelled`);
+  }
   await storyCall(t, link.token, "POST", "/api/link/story/open", { storyId: published.storyId });
   const taskNumber = published.tasks.find((x) => x.nodeId === "qa-task").number;
   report([
     ["link", `${link.member}'s link to ${link.repoName}, from ${link.source}`],
     ["project", `${p.name} (${p.id}; base branch ${p.baseBranch}${p.made ? "; made now" : ""})`],
+    ["story base", `feature/story-${published.number}/base at ${base.sha} (the tip of ${p.baseBranch}; ${base.made === "created" ? "made now" : "already there"})`],
     ["story", `#${published.number} (${published.storyId}), open`],
     ["task", `#${taskNumber} "${work.title}" in ${link.repoName}, ready: the next Office of ${link.member} that asks for work takes it`],
   ]);

@@ -211,6 +211,38 @@ D24. 컨테이너를 바꾸거나 지우려고 Office를 멈출 때(교체기, �
 - To reverse: cheap
 - Kept true by: tests/office-container.test.mjs(hold 시험들), tests/office-update.test.mjs, tests/hub-installer.test.mjs
 
+D25. `GitHub 로그인`은 이 Mac 팀원이 허브에서 담당하는 레포의 Git 호스트에만 로그인한다(D12의 "허브에 등록된 모든 레포의 호스트"를 바꿈). 허브는 Mac이 연결된 뒤에야 누구의 레포인지 알므로, 이미 연결된 Mac(설치 한 줄을 다시 실행, 옛 Office의 연결을 옮긴 Mac)은 `GitHub 로그인` 단계에서 `container gh-login --hub`가 Mac API의 담당 레포 목록으로 로그인하고, 아직 연결되지 않은 Mac은 그 단계에서 `담당 레포의 GitHub 로그인은 다음 단계(내 Mac 연결)에서 이 Mac을 허브에 연결한 뒤 합니다.`만 보이고 `내 Mac 연결`의 `mac connect`가 짝짓기 뒤 담당 레포를 받으면서 로그인 안 된 호스트에 같은 방식(브라우저 코드, QA는 토큰 파일)으로 로그인한다. `/install.sh`에는 레포·호스트 이름이 들어가지 않는다. 옛 Office의 Mac 연결은 `GitHub 로그인` 맨 앞에서 옮긴다      Status: proposed
+- Chosen: 팀원 자기 레포의 호스트만, 단계 이름과 순서(E1)는 그대로. 처음 설치하는 Mac에서는 GitHub 브라우저 코드가 `내 Mac 연결` 단계 안(Mac 허용 뒤)에 나온다
+- Instead of: 허브의 모든 호스트에 로그인하되 실패를 넘기기(다른 팀원 호스트의 브라우저 코드를 여전히 물음); 짝짓기를 `GitHub 로그인` 단계로 당기기(E1·E4의 `내 Mac 연결` 문구가 다른 단계에 나옴); 팀원에게 호스트를 묻기
+- Because: E1, H2. QA(2026-12-02): 다른 팀원의 레포가 닿지 않는 호스트에 있어 팀원의 설치가 `GH_LOGIN_FAILED`로 멈춤
+- You would notice it is wrong if: 설치 한 줄이 내 담당이 아닌 호스트의 코드를 묻거나, 처음 설치한 Mac의 `담당 레포 연결됨`이 GitHub 로그인이 없어 통과하지 않거나, 받은 `/install.sh`에 호스트 이름이 보임
+- To reverse: cheap
+- Kept true by: tests/container-setup.test.mjs(D25 시험), tests/hub-installer.test.mjs(단계 순서, D21·E4 시험들)
+
+D26. 팀 기획의 AI 차례 하나(PM·Lead) 시간 한도를 240초에서 600초로 늘린다. Task의 역할 차례는 지금처럼 240초다      Status: proposed
+- Chosen: `PLAN_TURN_MS` 600초(team 기획 `planTurn`에만). 허브의 기획 lease는 단계의 heartbeat로 이어지므로 한도와 상관없다
+- Instead of: 240초 그대로(작은 레포에서도 Lead의 Task 나누기가 한도에 걸림); 모든 역할 차례를 늘리기(Task 쪽은 QA가 본 실패가 없음); 컨테이너 VM의 CPU·메모리 늘리기(원인이 아님)
+- Because: Must not get worse, Q15. 2026-12-02 측정(같은 시험 계정·모델 claude-sonnet-5, 파일 28개 레포, 실제 Lead 꾸러미와 Office 도구): Office 이미지 안 212초, Mac의 claude 233초. 도구 호출(12개 파일 읽기 0.4초 간격)과 한 번 답(12초 대 9초)은 둘이 비슷해, 컨테이너가 느린 것이 아니라 240초가 Lead 차례에 짧았다
+- You would notice it is wrong if: Lead의 Task 나누기가 여전히 `timed out`으로 멈추거나, 멈춘 claude 차례가 10분 동안 기획 단계를 붙잡음
+- To reverse: cheap
+- Kept true by: tests/runner-jobs.test.mjs(PLAN_TURN_MS 시험)
+
+D27. `/mac`의 내 Mac 표, 머리말의 내 Mac, `/team`의 Mac 칸은 실행기가 준비되지 않아 쉬는 Mac(heartbeat detail `<runner>: login|not_ready|image|ca|network`)을 `쉬는 중(실행기 준비 안 됨)`으로 보인다. 사용 한도·결제(`limit`·`billing`)와 그 밖의 이유는 지금처럼 `쉬는 중(한도)`다      Status: proposed
+- Chosen: 상태 이름만 바꾸고 detail은 지금처럼 뒤에 붙임(`쉬는 중(실행기 준비 안 됨) — claude: ca`). 허브의 Mac 배지에 detail을 함께 둠
+- Instead of: 새 상태(`not_ready`)를 heartbeat에 더하기(옛 Office와 허브 프로토콜이 바뀜); `한도`를 그대로 두기
+- Because: E5(무엇이 안 됐는지), Quality bars(states). QA(2026-12-02): `claude: ca`·`image`인 Mac이 `쉬는 중(한도)`로 보임. Task 화면의 쉬는 중 문구(F1)는 건드리지 않음
+- You would notice it is wrong if: 한도에 걸린 Mac이 `실행기 준비 안 됨`으로 보이거나, 인증서·이미지·토큰 문제인 Mac이 `한도`로 보임
+- To reverse: cheap
+- Kept true by: tests/hub-mac-pages.test.mjs(D27 시험), tests/hub-store-mac.test.mjs
+
+D28. 컨테이너 Office의 기록 줄은 컨테이너 출력(`docker logs`)에도 나온다: 주 프로세스(`container run`)가 볼륨의 `team/office.log`를 따라 읽어 내보낸다(켜질 때 파일 끝부터, 줄어든 파일은 처음부터). 팀 Office는 켜질 때 `team: Office <짧은 커밋> 켜짐`을 남긴다. 교체 컨테이너는 `team: Office를 <A>에서 <B>로 바꿉니다`와 `team: Office를 <B>로 바꿨습니다`를 office.log에 더하고, 바꾸기 시작한 자리를 볼륨의 `team/office-log-from`에 적어 새 컨테이너의 출력이 그 자리부터 시작한다(한 번 쓰고 지움)      Status: proposed
+- Chosen: 파일을 따라 읽기(1초마다, 한 번에 1MB까지). 팀 Office를 누가 켰든(주 프로세스, `mac restart`) 같은 기록이 나옴
+- Instead of: 서비스 출력을 주 프로세스가 직접 받아 나누기(`mac restart`가 켠 Office의 줄은 빠짐); 새 컨테이너가 파일 끝부터만 읽기(바꾼 뒤 `docker logs`에 바꾼 줄이 없음, 옛 컨테이너는 지워짐)
+- Because: E3(Q3: `docker logs`에 B의 Office가 켜졌다는 줄), Success after launch(Events to record: `Office <커밋> 켜짐`, 이미지 교체)
+- You would notice it is wrong if: 바꾼 뒤 `docker logs <컨테이너>`에 `Office를 A에서 B로 바꿉니다`나 `Office B 켜짐`이 없거나, 같은 줄이 두 번 나옴
+- To reverse: cheap
+- Kept true by: tests/office-container.test.mjs(E3 기록 시험), tests/team-office.test.mjs(office-in-container E3)
+
 ## Flags
 - F1. Task 화면의 "쉬는 중" 문구(`src/hub/story-pages.ts` `waitText`, `src/hub/store.ts` `WAIT_DETAIL`)는 계획이 그대로 두는 화면인데, 이번 변경으로 틀리거나 날것이 된다. `claude: login`·`not_ready`는 여전히 "Mac 터미널에서 claude를 실행해 로그인…"이라고 하고, 새 `image`·`ca`·`network`는 "쉬는 중입니다(claude: ca)"처럼 나온다.
   - Options: (a) 그 문구가 `/mac`과 설치 한 줄을 가리키게 고치고 새 종류를 `WAIT_DETAIL`에 더함 / (b) 그대로 둠
@@ -219,3 +251,6 @@ D24. 컨테이너를 바꾸거나 지우려고 Office를 멈출 때(교체기, �
   - Options: (a) PL용으로 `docker exec`로 컨테이너의 `pazmo-office team upload|finish`를 부르는 Mac 쪽 명령과 안내를 더함(Story 파일은 컨테이너의 clone에 있어야 함) / (b) 이번 범위 밖으로 두고 다음 Story / (c) PL Mac에만 Mac 쪽 Office CLI를 남김(E1과 어긋남)
   - Blocks: E1~E9는 아님. 컨테이너 방식으로 설치한 PL의 허브 올리기·결과 승인.
   - Answer (JongKun Kim, 2026-12-01): (a). 계획 H5와 Unchanged에 반영, T9로 만든다.
+- F3. `/mac`의 내 Mac 표(이름·상태·마지막 확인·해제)는 320px 폭에서 가로로 스크롤되고 `해제` 칸이 잘린다. 이 브랜치 전(66a1cdc)에도 같다: 같은 Mac 두 대(이름 `Team-MacBook-Pro`)로 그린 표가 66a1cdc에서 scrollWidth 338, 지금 338(보이는 폭 256). 계획의 narrow 기준(설치 확인 칸과 Mac 줄에 가로 스크롤 없음)에 걸린다.
+  - Options: (a) `/team`처럼 좁은 화면에서 표를 줄마다 쌓기(`table.stack`과 칸 이름) / (b) 그대로 두고 narrow 기준에서 `/mac` 표를 뺌
+  - Blocks: Quality bar narrow(Q18)의 `/mac` 표. E1~E9는 아님.

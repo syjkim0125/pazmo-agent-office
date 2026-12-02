@@ -49,14 +49,15 @@ const refused = (error: string) => ({
  * API key. A discovery before a refusal, and before every claude job, starts the CLIs briefly (D39, D40). */
 export function roleJobFactory(d: RoleJobDependencies) {
   const jobs = d.jobs ?? { codex: codexJob, claude: claudeJob };
-  return (role: ExecutingRole, taskId: string, prompt: string): RemoteJob => {
+  /** `timeoutMs`: this job's own limit instead of the factory's (a team plan turn's, PLAN_TURN_MS). */
+  return (role: ExecutingRole, taskId: string, prompt: string, timeoutMs: number = d.timeoutMs): RemoteJob => {
     const choice = d.choice(role, taskId);
-    const base = { binary: d.executor, timeoutMs: d.timeoutMs, openExecutor: d.openExecutor };
+    const base = { binary: d.executor, timeoutMs, openExecutor: d.openExecutor };
     if (choice.runner === "codex" && d.codexRuntime === "pinned")
       return jobs.codex({ ...base, controller: d.pinnedController, authHome: d.authHome }, prompt);
     return {
       binary: d.executor,
-      timeoutMs: d.timeoutMs,
+      timeoutMs,
       async supervise(handle, timeoutMs, signal) {
         const ready = (i: RunnerInstall) =>
           i.status === "ready" && i.loggedIn && !i.blocked && !!i.path && !!i.sha256 && !!i.version;

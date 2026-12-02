@@ -16,7 +16,8 @@ import {
   toolContainerEnv,
 } from "../src/runtime/container.ts";
 import { HOLD_MS, forgetEarlierContainer, serviceEnv, start, stopTeam, teamHeld } from "../src/cli/lifecycle.ts";
-import { runContainerOffice } from "../src/cli/container.ts";
+import { followOfficeLog, runContainerOffice } from "../src/cli/container.ts";
+import { noteChangeInLog, officeLogFromPath, officeLogPath } from "../src/team/office-update.ts";
 import { initTeam, OfficeError } from "../src/cli/project.ts";
 import { dockerClient } from "../src/runners/container-verifier.ts";
 import { discoverRunner, nativeBinary } from "../src/runners/runner-discovery.ts";
@@ -256,4 +257,54 @@ test("a new container forgets the team Office state an earlier container left: i
   assert.equal(existsSync(join(p.dataDir, `operator-${instance}.json`)), false);
   assert.equal(existsSync(join(p.dataDir, "start.lock")), false);
   assert.equal(existsSync(join(p.directory, "manifest.json")), true, "nothing else is touched");
+});
+
+test("E3: the main process follows the Office's own log onto the container's output, from where the file ends or the replacer's mark; a shrunk log is read from its start", async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "office-log-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "team"), { recursive: true });
+  const log = officeLogPath(root);
+  writeFileSync(log, "an earlier container's line\n");
+  const out = [];
+  let wake;
+  const looked = () => new Promise((resolve) => (wake = resolve));
+  const run = async (stop) => {
+    const sleep = async () => {
+      wake?.();
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+    return followOfficeLog({ root, write: (b) => out.push(b.toString("utf8")), sleep }, stop.signal);
+  };
+  let stop = new AbortController();
+  let next = looked();
+  let following = run(stop);
+  await next;
+  writeFileSync(log, "team: Office bbbbbbb 켜짐\n", { flag: "a" });
+  next = looked();
+  await next;
+  next = looked();
+  await next;
+  assert.deepEqual(out, ["team: Office bbbbbbb 켜짐\n"], "only what came after the start");
+  writeFileSync(log, "x\n");
+  next = looked();
+  await next;
+  next = looked();
+  await next;
+  assert.equal(out.at(-1), "x\n", "a log started again is read from its start");
+  stop.abort();
+  await following;
+
+  // The replacer notes the change in the log and marks it: the next container begins with it, and the mark is used once.
+  out.length = 0;
+  noteChangeInLog(root, "team: Office를 aaaaaaa에서 bbbbbbb로 바꿉니다");
+  writeFileSync(log, "team: the old Office stopped\n", { flag: "a" });
+  assert.equal(JSON.parse(readFileSync(officeLogFromPath(root), "utf8")), 2);
+  stop = new AbortController();
+  next = looked();
+  following = run(stop);
+  await next;
+  assert.equal(out.join(""), "team: Office를 aaaaaaa에서 bbbbbbb로 바꿉니다\nteam: the old Office stopped\n");
+  assert.equal(existsSync(officeLogFromPath(root)), false);
+  stop.abort();
+  await following;
 });

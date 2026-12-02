@@ -184,8 +184,9 @@ test("macBadges returns the newest Mac per member", () => {
   add(b, "m-b", now - 1000, now - 180_001, "idle");
   tick(0);
   const badges = store.macBadges();
-  assert.deepEqual(badges.get(pl.id), { state: "working", lastSeen: now - 10 });
-  assert.deepEqual(badges.get(b.id), { state: "off", lastSeen: now - 180_001 });
+  // office: the Office version the Mac's last heartbeat named (D16), none for these.
+  assert.deepEqual(badges.get(pl.id), { state: "working", lastSeen: now - 10, office: null });
+  assert.deepEqual(badges.get(b.id), { state: "off", lastSeen: now - 180_001, office: null });
   assert.equal(badges.has(c.id), false);
 });
 

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, statSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dataRoot, fail, liveDataRoot } from "./project.ts";
 import { OfficeError } from "./project.ts";
@@ -14,7 +14,7 @@ import {
 } from "../runtime/container.ts";
 import { checkQaSettings, officeVmDaemon } from "../runtime/qa-settings.ts";
 import { IMAGE, dockerClient } from "../runners/container-verifier.ts";
-import { replaceOfficeContainer } from "../team/office-update.ts";
+import { officeLogFromPath, officeLogPath, replaceOfficeContainer } from "../team/office-update.ts";
 
 /** How long a sandbox image pull may take on a slow network. */
 const PULL_MS = 600000;
@@ -147,6 +147,69 @@ export async function runContainerOffice(d: ContainerRunDeps, stopping: AbortSig
     await sleep(running || held ? watchMs : retryMs);
   }
   await d.stop().catch((error) => say(`팀 Office를 멈추지 못했습니다 — ${error instanceof Error ? error.message : String(error)}`));
+}
+
+/** At most this much of the log is copied in one look. */
+const FOLLOW_CHUNK = 1024 * 1024;
+
+/**
+ * The team Office's own log lines on this container's output too (`docker logs`, Events to record): its service
+ * writes them to `office.log` in the data volume, whichever process started it (this one, a `mac restart`), and this
+ * follows that file. It starts where the file ends, or where the replacer that started this container marked the change
+ * of version (then that change is this container's first lines, E3); a file that shrank is read again from its start.
+ * Resolves once `stopping` is aborted, after a last look.
+ */
+export async function followOfficeLog(
+  o: { root: string; write: (chunk: Buffer) => void; everyMs?: number; sleep?: (ms: number) => Promise<void> },
+  stopping: AbortSignal,
+): Promise<void> {
+  const file = officeLogPath(o.root);
+  const mark = officeLogFromPath(o.root);
+  const sizeOf = (): number | null => {
+    const s = lstatSync(file, { throwIfNoEntry: false });
+    return s?.isFile() ? s.size : null;
+  };
+  let offset = sizeOf() ?? 0;
+  try {
+    const from: unknown = JSON.parse(readFileSync(mark, "utf8"));
+    if (typeof from === "number" && Number.isSafeInteger(from) && from >= 0 && from <= offset) offset = from;
+  } catch {
+    // no mark: from the end
+  }
+  rmSync(mark, { force: true });
+  const look = () => {
+    const size = sizeOf();
+    if (size === null) return;
+    if (size < offset) offset = 0;
+    while (offset < size) {
+      const fd = openSync(file, "r");
+      try {
+        const chunk = Buffer.alloc(Math.min(size - offset, FOLLOW_CHUNK));
+        const read = readSync(fd, chunk, 0, chunk.length, offset);
+        if (read <= 0) return;
+        offset += read;
+        o.write(chunk.subarray(0, read));
+      } finally {
+        closeSync(fd);
+      }
+    }
+  };
+  const sleep =
+    o.sleep ??
+    ((ms: number) =>
+      new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, ms);
+        stopping.addEventListener("abort", () => (clearTimeout(timer), resolve()), { once: true });
+      }));
+  for (;;) {
+    try {
+      look();
+    } catch {
+      // a log that cannot be read now is looked at again
+    }
+    if (stopping.aborted) return;
+    await sleep(o.everyMs ?? 1000);
+  }
 }
 
 /**

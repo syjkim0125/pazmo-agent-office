@@ -9,8 +9,6 @@ export type InstallerConfig = { officeCommit: string | null };
 // The hub's own origin: https, a plain host name, at most a port. (parsePublicUrl alone lets a quote through a host.)
 const HUB = /^https:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?$/;
 const COMMIT = /^[0-9a-f]{40}$/;
-/** A Git host as gh takes it; the hub keeps its repos' remotes as `<host>/<path>` in lower case. */
-const GIT_HOST = /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/;
 
 // POSIX sh. A person runs it as `curl -fsSL '<hub>/install.sh' | sh`, so the script is the shell's standard input:
 // everything is one function called on the last line (a download that stops early defines nothing runnable), and every
@@ -27,10 +25,9 @@ set -eu
 
 main() {
   HUB='@HUB@'
-  # The Office image of the commit this hub runs (empty: the hub names none), and the Git hosts of the hub's repos.
+  # The Office image of the commit this hub runs (empty: the hub names none).
   COMMIT='@COMMIT@'
   IMAGE='@IMAGE@'
-  GIT_HOSTS='@HOSTS@'
   RERUN="curl -fsSL '$HUB/install.sh' | sh"
   BREW="\${PAZMO_BREW_PREFIX:-/opt/homebrew}"
 
@@ -695,16 +692,26 @@ COMMAND_EOF
       echo "옛 Office를 멈추고 로그인할 때 자동 실행을 지웠습니다. 이 Mac의 허브 연결은 Office 컨테이너가 이어받고, 담당 repo는 컨테이너에 새로 받습니다."
   }
 
-  # gh in the container, logged in to each Git host of the hub's repos (H2). gh keeps its token in the data volume.
+  # The earlier Office's Mac connection, when there is one, goes into the container first (E4): GitHub 로그인 then
+  # knows this member's repos, and mac connect keeps the same Mac ("이미 이 허브에 연결된 Mac입니다") instead of pairing
+  # again.
+  old_link() {
+    if [ -f "$OLD_LINK" ] && [ -r "$OLD_LINK" ]; then
+      office_docker exec -i "$CONTAINER" pazmo-office container mac-link --hub "$HUB" <"$OLD_LINK" >/dev/null || return 1
+    fi
+  }
+
+  # gh in the container, logged in to the Git hosts of the repos this member owns on the hub (H2, D25), never another
+  # member's. On a Mac not connected yet the hub cannot say whose they are: mac connect logs in to them right after
+  # pairing. gh keeps its token in the data volume.
   github_login() {
-    for H in $GIT_HOSTS; do
-      if [ -n "$QA_GH_TOKEN_FILE" ]; then
-        # QA only (D21): the token of PAZMO_QA_GH_TOKEN_FILE, on standard input, in place of the browser code.
-        office_docker exec -i -e PAZMO_QA_TOKEN_STDIN=1 "$CONTAINER" pazmo-office container gh-login --host "$H" <"$QA_GH_TOKEN_FILE" || return 1
-      else
-        office_docker exec $TERMINAL "$CONTAINER" pazmo-office container gh-login --host "$H" <"$TTY" || return 1
-      fi
-    done
+    old_link || return 1
+    if [ -n "$QA_GH_TOKEN_FILE" ]; then
+      # QA only (D21): the token of PAZMO_QA_GH_TOKEN_FILE, on standard input, in place of the browser code.
+      office_docker exec -i -e PAZMO_QA_TOKEN_STDIN=1 "$CONTAINER" pazmo-office container gh-login --hub "$HUB" <"$QA_GH_TOKEN_FILE"
+    else
+      office_docker exec $TERMINAL "$CONTAINER" pazmo-office container gh-login --hub "$HUB" <"$TTY"
+    fi
   }
 
   # The member's own claude token, made in the container through the browser and kept only in the data volume (H1).
@@ -717,13 +724,15 @@ COMMAND_EOF
     fi
   }
 
-  # The earlier Office's Mac connection, when there is one, goes first: mac connect then keeps the same Mac ("이미 이
-  # 허브에 연결된 Mac입니다") instead of pairing again, and clones the repos in the container.
+  # mac connect clones the member's repos in the container, logging in to a Git host of theirs gh is not logged in to
+  # (D25: on a Mac paired just now, GitHub 로그인 could not know them).
   connect_mac() {
-    if [ -f "$OLD_LINK" ] && [ -r "$OLD_LINK" ]; then
-      office_docker exec -i "$CONTAINER" pazmo-office container mac-link --hub "$HUB" <"$OLD_LINK" >/dev/null || return 1
+    if [ -n "$QA_GH_TOKEN_FILE" ]; then
+      # QA only (D21): that login takes the token of PAZMO_QA_GH_TOKEN_FILE, as GitHub 로그인 does.
+      office_docker exec -i -e PAZMO_QA_TOKEN_STDIN=1 "$CONTAINER" pazmo-office mac connect --hub "$HUB" --name "\${MAC_NAME:-Mac}" <"$QA_GH_TOKEN_FILE" || return 1
+    else
+      office_docker exec $TERMINAL "$CONTAINER" pazmo-office mac connect --hub "$HUB" --name "\${MAC_NAME:-Mac}" <"$TTY" || return 1
     fi
-    office_docker exec $TERMINAL "$CONTAINER" pazmo-office mac connect --hub "$HUB" --name "\${MAC_NAME:-Mac}" <"$TTY" || return 1
     hub_guides
   }
 
@@ -839,9 +848,11 @@ COMMAND_EOF
       MISSING="$MISSING $f"
     fi
   done
+  # The step is named every time, in its place (E1).
   if [ -n "$MISSING" ]; then
     run_step "필요한 프로그램 설치" $NATIVE "$BREW/bin/brew" install $MISSING </dev/null
   else
+    echo "==> 필요한 프로그램 설치"
     echo "필요한 프로그램이 이미 설치되어 있습니다."
   fi
 
@@ -854,12 +865,7 @@ COMMAND_EOF
 
   run_step "Claude 로그인" claude_login
 
-  if [ -n "$GIT_HOSTS" ]; then
-    run_step "GitHub 로그인" github_login
-  else
-    echo "==> GitHub 로그인"
-    echo "허브에 등록된 레포가 아직 없어 GitHub 로그인은 담당 레포를 받을 때 합니다."
-  fi
+  run_step "GitHub 로그인" github_login
 
   # The container's own host name is no name for this Mac: the Hub shows the Mac's, as before.
   MAC_NAME="$(hostname 2>/dev/null </dev/null || true)"
@@ -872,17 +878,15 @@ main "$@"
 
 /**
  * The installer for one hub. Its values are checked again here, so the script never carries an unvetted one: the
- * hub's origin, the Office commit it runs (none: the script says so and installs nothing) and the Git hosts of its
- * repos (one that gh could not take is left out).
+ * hub's origin and the Office commit it runs (none: the script says so and installs nothing). It names no repo or Git
+ * host: the Office asks the hub for the member's own once this Mac is connected (D25).
  */
-export function installScript(o: { hub: string; officeCommit: string | null; gitHosts?: readonly string[] }): string {
+export function installScript(o: { hub: string; officeCommit: string | null }): string {
   if (!HUB.test(o.hub)) fail("ARGUMENT", "The hub origin cannot go into the installer: it must be https://<host>[:<port>] with letters, digits, . and - only.");
   const commit = o.officeCommit !== null && COMMIT.test(o.officeCommit) ? o.officeCommit : "";
   const image = commit ? `${OFFICE_IMAGE_REPOSITORY}:${commit}` : "";
-  const hosts = [...new Set((o.gitHosts ?? []).filter((h) => GIT_HOST.test(h)))].sort().join(" ");
   // Function replacers: a value is never read as a replacement pattern.
   return SCRIPT.replaceAll("@HUB@", () => o.hub)
     .replaceAll("@COMMIT@", () => commit)
-    .replaceAll("@IMAGE@", () => image)
-    .replaceAll("@HOSTS@", () => hosts);
+    .replaceAll("@IMAGE@", () => image);
 }

@@ -8,14 +8,14 @@ import type { Readable, Writable } from "node:stream";
 import { dataRoot, fail, OfficeError } from "./project.ts";
 import { assertOfficeContainer } from "./container.ts";
 import { forgetEarlierContainer } from "./lifecycle.ts";
-import { macCommand, ttyGhLogin } from "./mac.ts";
+import { hubFailure, macCommand, ttyGhLogin } from "./mac.ts";
 import { probeClaudeLogin } from "../runners/claude-login-probe.ts";
 import type { ClaudeReach } from "../runners/claude-login-probe.ts";
 import { discoverRunner, runnerEnv } from "../runners/runner-discovery.ts";
 import { findOnPath, ghStatus } from "../team/gh.ts";
 import { qaTokenStdin } from "../runtime/qa-settings.ts";
-import { hubOrigin, readMacLink, writeMacLink } from "../team/mac.ts";
-import type { MacLinkFile } from "../team/mac.ts";
+import { hubOrigin, macClient, readMacLink, writeMacLink } from "../team/mac.ts";
+import type { MacCall, MacLinkFile } from "../team/mac.ts";
 import {
   CONTAINER_FILES,
   CONTAINER_PATH,
@@ -396,6 +396,85 @@ export async function ghLogin(host: string, d: GhLoginDeps = {}): Promise<{ gith
   return { github: host, login: "logged-in" };
 }
 
+/** `GitHub 로그인` on a Mac not connected to the hub yet: whose repos these are is known once it is (D25). */
+export const GH_AFTER_CONNECT = "담당 레포의 GitHub 로그인은 다음 단계(내 Mac 연결)에서 이 Mac을 허브에 연결한 뒤 합니다.";
+/** `GitHub 로그인` for a member who owns no repo on the hub yet. */
+export const GH_NO_REPOS = "허브에 내 담당 레포가 아직 없어 GitHub 로그인은 담당 레포를 받을 때 합니다.";
+
+/** The Git hosts of `repos` (the hub's `host/path` remotes) that gh can take, each once, in their order. */
+export function ownGitHosts(repos: readonly { remote: string }[]): string[] {
+  const hosts: string[] = [];
+  for (const { remote } of repos) {
+    const host = remote.split("/")[0];
+    if (GIT_HOST.test(host) && !hosts.includes(host)) hosts.push(host);
+  }
+  return hosts;
+}
+
+export type MemberGhLoginDeps = {
+  /** The data root; default `dataRoot()`. */
+  root?: string;
+  call?: MacCall;
+  /** One host's login; default `ghLogin` (QA's token when the install line gives one). */
+  login?: (host: string) => Promise<unknown>;
+  say?: (line: string) => void;
+};
+
+/**
+ * `container gh-login --hub <hub>` (`GitHub 로그인`, D25): gh in the Office container logged in to the Git hosts of the
+ * repos this Mac's member owns on `hub`, never another member's. The hub knows whose they are only once this Mac is
+ * connected to it: on a Mac connected already (the install line run again, or the earlier Office's connection moved
+ * in) they are logged in to here; on one that is not, `mac connect` logs in to them right after pairing (`내 Mac
+ * 연결`). A hub that no longer knows this Mac is the same as none.
+ */
+export async function ghLoginForMember(
+  hub: string,
+  d: MemberGhLoginDeps = {},
+): Promise<{ github: string[]; login: "after-connect" | "no-repos" | "logged-in" }> {
+  const origin = hubOrigin(hub) ?? fail("ARGUMENT", "--hub must be the hub's https origin.");
+  const say = d.say ?? ((line: string) => console.error(line));
+  let file: MacLinkFile | null = null;
+  try {
+    file = readMacLink(d.root ?? dataRoot());
+  } catch {
+    // A connection file that cannot be used: mac connect pairs again.
+  }
+  const later = () => {
+    say(GH_AFTER_CONNECT);
+    return { github: [], login: "after-connect" as const };
+  };
+  if (!file || file.hub !== origin) return later();
+  let hosts: string[];
+  try {
+    hosts = ownGitHosts(await macClient(file, d.call).repos());
+  } catch (error) {
+    if ((error as { status?: unknown } | null)?.status === 401) return later();
+    throw hubFailure(error, origin);
+  }
+  if (!hosts.length) {
+    say(GH_NO_REPOS);
+    return { github: [], login: "no-repos" };
+  }
+  const login = d.login ?? memberGhLogin();
+  for (const host of hosts) await login(host);
+  return { github: hosts, login: "logged-in" };
+}
+
+/**
+ * One Git host's login as `GitHub 로그인` does it (`ghLogin`): the browser code at the terminal, or, for QA (D21), the
+ * token the install line gives on standard input, read once for every host. `mac connect` in the image logs in with
+ * it to a host of the member's repos gh is not logged in to (D25).
+ */
+export function memberGhLogin(env: NodeJS.ProcessEnv = process.env): (host: string) => Promise<void> {
+  let token: Promise<string> | null = null;
+  const tokenLogin = qaTokenStdin(env)
+    ? async (host: string) => ghTokenLogin(await (token ??= readTokenInput()))(host)
+    : null;
+  return async (host) => {
+    await ghLogin(host, tokenLogin ? { tokenLogin } : {});
+  };
+}
+
 // ---- QA only (D21): a token on standard input ----
 
 /** Bigger than any claude or gh token. */
@@ -541,11 +620,14 @@ export async function containerSetupCommand(action: string, o: { host?: string; 
   // QA only (D21): the install line gives the token on standard input instead of the browser (PAZMO_QA_TOKEN_STDIN).
   const qaToken = qaTokenStdin();
   if (action === "claude-login") return claudeLogin(qaToken ? { tokenInput: () => readTokenInput() } : {});
-  if (action === "gh-login")
+  if (action === "gh-login") {
+    // The install line's GitHub 로그인: the hosts of this member's repos (D25). One named host still works.
+    if (o.hub !== undefined && o.host === undefined) return ghLoginForMember(o.hub);
     return ghLogin(
-      o.host ?? fail("ARGUMENT", "--host is required."),
+      o.host ?? fail("ARGUMENT", "container gh-login needs --hub or --host."),
       qaToken ? { tokenLogin: async (host) => ghTokenLogin(await readTokenInput())(host) } : {},
     );
+  }
   if (action === "mac-link")
     return importMacLink(
       await readInput(process.stdin, LINK_INPUT_MAX, "Mac 연결 파일 입력이 너무 큽니다."),

@@ -2182,6 +2182,7 @@ test("office-in-container E3: an Office whose Task is open gets the Hub's image,
   const office = await f.open(f.live({ ...m.config, runnerCatalog: async () => claudeOnlyCatalog(), driveMs: 1e9 }));
   await flush();
   assert.deepEqual(m.reports[0], { office: { commit: "a".repeat(40), auto: true }, update: null });
+  assert.ok(f.logs.includes("team: Office aaaaaaa 켜짐"), "the Office record says which version came on");
   t.mock.timers.tick(30000);
   await flush();
   assert.equal(claims(f), 1, "the Task is claimed before the Hub's version is known");

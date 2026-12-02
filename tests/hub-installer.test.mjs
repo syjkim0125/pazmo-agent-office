@@ -246,28 +246,28 @@ function earlierOffice(w, o = {}) {
   return { node, cli, data, plist, link, text };
 }
 
-const script = (o = {}) => installScript({ hub: PUBLIC, ...INSTALLER, gitHosts: ["github.example.com"], ...o });
+const script = (o = {}) => installScript({ hub: PUBLIC, ...INSTALLER, ...o });
 /** Colima and docker installed, the image on the VM and built from the hub's commit: a test switches one thing off. */
 const READY = { FAKE_HAVE: "colima docker", FAKE_IMAGE: "1", FAKE_LABEL: COMMIT };
 const CERT = "-----BEGIN CERTIFICATE-----\nMIIBfake\n-----END CERTIFICATE-----";
 const exec = (rest) => `docker exec -i pazmo-office pazmo-office ${rest}`;
 
-test("install.sh is served in OpenShift mode as text/plain with this hub's origin, commit and repo hosts, and is 404 in self-CA mode", async (t) => {
+test("install.sh is served in OpenShift mode as text/plain with this hub's origin and commit, no repo or Git host, and is 404 in self-CA mode", async (t) => {
   const { hub, call, store } = await proxyHub(t, INSTALLER);
   const res = await call("GET", "/install.sh");
   assert.equal(res.status, 200, "no session needed");
   assert.equal(res.headers["content-type"], "text/plain; charset=utf-8");
   assert.equal(res.headers["x-content-type-options"], "nosniff");
-  assert.equal(res.text, installScript({ hub: hub.url, ...INSTALLER, gitHosts: [] }));
+  assert.equal(res.text, installScript({ hub: hub.url, ...INSTALLER }));
   assert.match(res.text, /^\s*HUB='https:\/\/pazmo-hub\.apps\.example\.com'$/m, "the hub's own origin");
   assert.match(res.text, new RegExp(`^\\s*IMAGE='ghcr\\.io/syjkim0125/pazmo-office:${COMMIT}'$`, "m"), "the image of the hub's commit");
-  assert.match(res.text, /^\s*GIT_HOSTS=''$/m, "no repo yet");
-  // Made per request: a repo registered after the start puts its Git host in the next script.
+  // D25: the script names no repo or Git host; the Office asks the hub for the member's own once the Mac is connected.
   const admin = store.acceptInvite(store.bootstrapAdmin(), "mac").member;
   store.addRepo(admin, "app-be", "https://github.example.com/team/app-be.git");
   store.addRepo(admin, "app-fe", "git@git.corp.example.com:team/app-fe.git");
-  store.addRepo(admin, "app-api", "https://github.example.com/team/app-api.git");
-  assert.match((await call("GET", "/install.sh")).text, /^\s*GIT_HOSTS='git\.corp\.example\.com github\.example\.com'$/m);
+  const after = (await call("GET", "/install.sh")).text;
+  assert.equal(after, res.text, "a repo registered later changes nothing in it");
+  assert.doesNotMatch(after, /GIT_HOSTS|github\.example\.com|git\.corp\.example\.com|app-be/);
   assert.equal((await call("GET", "/install.sh", { host: "evil.example.com" })).status, 421, "the Host check still comes first");
   assert.equal((await call("GET", "/install.sh", { host: "10.128.2.7:8080" })).status, 421);
 
@@ -282,7 +282,7 @@ test("install.sh is served in OpenShift mode as text/plain with this hub's origi
 
 test("the script passes sh -n and its last line is main \"$@\"", async (t) => {
   const w = world(t);
-  for (const text of [script(), script({ officeCommit: null, gitHosts: [] })]) {
+  for (const text of [script(), script({ officeCommit: null })]) {
     assert.equal(text.trimEnd().split("\n").at(-1), 'main "$@"');
     assert.match(text, /^set -eu$/m);
     assert.doesNotMatch(text, /\bsudo\b(?! sh -c 'set -e; t=)/, "sudo only inside the Office VM");
@@ -397,21 +397,22 @@ test("only colima and docker are installed, only the missing ones; never node, g
   const all = await none.run(script(), { env: READY });
   assert.equal(all.code, 0, all.text);
   assert.deepEqual(none.calls().filter((c) => c.startsWith("brew install")), [], "nothing missing, nothing installed");
-  assert.match(all.stdout, /필요한 프로그램이 이미 설치되어 있습니다/);
+  // E1: the step is named in its place even when there is nothing to install.
+  assert.match(all.stdout, /^==> 필요한 프로그램 설치\n필요한 프로그램이 이미 설치되어 있습니다\.\n==> Office 준비$/m);
 });
 
 test("the steps come in the planned order, and every login and mac connect runs in the Office container", async (t) => {
   const w = world(t);
-  const r = await w.run(script({ gitHosts: ["github.example.com", "git.corp.example.com"] }), { env: { ...READY, FAKE_HAVE: "" } });
+  const r = await w.run(script(), { env: { ...READY, FAKE_HAVE: "" } });
   assert.equal(r.code, 0, r.text);
   const steps = r.stdout.split("\n").filter((l) => l.startsWith("==> "));
   assert.deepEqual(steps, ["==> 필요한 프로그램 설치", "==> Office 준비", "==> Claude 로그인", "==> GitHub 로그인", "==> 내 Mac 연결"]);
   const docker = w.docker();
-  const last = docker.slice(-6);
+  const last = docker.slice(-5);
   assert.deepEqual(last, [
     exec("container claude-login"),
-    exec("container gh-login --host git.corp.example.com"),
-    exec("container gh-login --host github.example.com"),
+    // D25: the Git hosts of this member's repos, which the Office asks the hub for (none before the Mac is connected).
+    exec(`container gh-login --hub ${PUBLIC}`),
     exec(`mac connect --hub ${PUBLIC} --name Team-MacBook-Pro`),
     // The claude guides for the PL's hub upload and result approval, from the image (T9).
     "docker exec pazmo-office pazmo-office team upload --guide",
@@ -423,12 +424,22 @@ test("the steps come in the planned order, and every login and mac connect runs 
   assert.ok(unnamed.docker().includes(exec(`mac connect --hub ${PUBLIC} --name Mac`)), unnamed.docker().join("\n"));
   // Without a terminal there is none to give the container (-it needs one): -i only.
   assert.equal(docker.some((c) => c.includes(" -it ")), false);
+  // E1: every step is named, in order, also when colima and docker are there already.
+  const ready = world(t);
+  const again = await ready.run(script(), { env: READY });
+  assert.equal(again.code, 0, again.text);
+  assert.deepEqual(
+    again.stdout.split("\n").filter((l) => l.startsWith("==> ")),
+    ["==> 필요한 프로그램 설치", "==> Office 준비", "==> Claude 로그인", "==> GitHub 로그인", "==> 내 Mac 연결"],
+  );
+});
 
-  const empty = world(t);
-  const none = await empty.run(script({ gitHosts: [] }), { env: READY });
-  assert.equal(none.code, 0, none.text);
-  assert.match(none.stdout, /==> GitHub 로그인\n허브에 등록된 레포가 아직 없어 GitHub 로그인은 담당 레포를 받을 때 합니다/);
-  assert.equal(empty.docker().some((c) => c.includes("gh-login")), false);
+test("D25: a GitHub login that fails stops the install at its step, before mac connect", async (t) => {
+  const w = world(t);
+  const r = await w.run(script(), { env: { ...READY, FAKE_FAIL_IN: "container gh-login" } });
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /\[GitHub 로그인\] 단계에서 멈췄습니다/);
+  assert.equal(w.docker().some((c) => c.includes("mac connect")), false);
 });
 
 test("Office 준비: the Office's own Colima VM, the company certificates, the hub's image and the Office container", async (t) => {
@@ -1060,10 +1071,12 @@ test("T9: team finish keeps the PL's record on the Mac in ~/.pazmo/approvals, ha
 const BUSY = "옛 Office가 일하는 중이라 옮기지 않았습니다. 일이 끝난 뒤 설치 한 줄을 다시 실행하세요";
 const macLinkImport = exec(`container mac-link --hub ${PUBLIC}`);
 const macConnect = exec(`mac connect --hub ${PUBLIC} --name Team-MacBook-Pro`);
+/** GitHub 로그인 (D25): after the earlier Office's connection went in, so the hub tells this member's repos. */
+const ghLogin = exec(`container gh-login --hub ${PUBLIC}`);
 /** The docker calls but the claude guides' (T9), which come last. */
 const noGuides = (calls) => calls.filter((c) => !c.endsWith(" --guide"));
 
-test("E4: the earlier Office is stopped and its LaunchAgent removed before the container starts, and its Mac connection goes to the container before mac connect", async (t) => {
+test("E4: the earlier Office is stopped and its LaunchAgent removed before the container starts, and its Mac connection goes to the container before GitHub 로그인", async (t) => {
   const w = world(t);
   const old = earlierOffice(w);
   // Piped into sh, as a person runs it: none of the earlier Office's tools reads the script either.
@@ -1073,7 +1086,7 @@ test("E4: the earlier Office is stopped and its LaunchAgent removed before the c
   assert.ok(readers.length >= 4, readers.join("\n"));
   assert.deepEqual(readers.filter((line) => !line.endsWith(" char")), []);
   const steps = r.stdout.split("\n").filter((l) => l.startsWith("==> "));
-  assert.deepEqual(steps, ["==> 옛 Office 옮기기", "==> Office 준비", "==> Claude 로그인", "==> GitHub 로그인", "==> 내 Mac 연결"]);
+  assert.deepEqual(steps, ["==> 필요한 프로그램 설치", "==> 옛 Office 옮기기", "==> Office 준비", "==> Claude 로그인", "==> GitHub 로그인", "==> 내 Mac 연결"]);
   assert.match(r.stdout, /옛 Office를 멈추고 로그인할 때 자동 실행을 지웠습니다/);
 
   const calls = w.calls();
@@ -1090,7 +1103,7 @@ test("E4: the earlier Office is stopped and its LaunchAgent removed before the c
   // The same Mac: its connection goes into the container's volume (on standard input, never an argument), then mac
   // connect keeps it.
   const docker = w.docker();
-  assert.deepEqual(noGuides(docker).slice(-2), [macLinkImport, macConnect]);
+  assert.deepEqual(noGuides(docker).slice(-3), [macLinkImport, ghLogin, macConnect]);
   assert.equal(w.input("docker"), old.text);
   assert.equal(calls.some((c) => c.includes(MAC_LINK.macToken)), false, "no Mac token on a command line (E9)");
   assert.equal(r.text.includes(MAC_LINK.macToken), false, "nor on the terminal");
@@ -1121,7 +1134,7 @@ test("E4: the LaunchAgent names the earlier Office's node, code and data folder,
   const r = await w.run(script(), { env: { ...READY, FAKE_LOADED: "1" } });
   assert.equal(r.code, 0, r.text);
   assert.ok(w.calls().includes(`node ${old.cli} stop --team --data-dir ${old.data}`), w.calls().join("\n"));
-  assert.deepEqual(noGuides(w.docker()).slice(-2), [macLinkImport, macConnect], "the connection from that data folder");
+  assert.deepEqual(noGuides(w.docker()).slice(-3), [macLinkImport, ghLogin, macConnect], "the connection from that data folder");
 });
 
 test("E4: an earlier Office that is on without its LaunchAgent is moved too; a stop refused for another reason stops the install", async (t) => {
@@ -1159,7 +1172,7 @@ test("E4: run again after the move (the earlier Office off, its LaunchAgent gone
   assert.doesNotMatch(r.stdout, /옛 Office 옮기기/);
   assert.equal(w.calls().some((c) => c.startsWith("node ") && c.includes(" stop ")), false);
   assert.equal(w.calls().some((c) => c.startsWith("launchctl bootout")), false);
-  assert.deepEqual(noGuides(w.docker()).slice(-2), [macLinkImport, macConnect]);
+  assert.deepEqual(noGuides(w.docker()).slice(-3), [macLinkImport, ghLogin, macConnect]);
   assert.equal(w.input("docker"), old.text);
 
   // A Mac with no earlier Office: only launchd is asked, nothing is moved or offered.
@@ -1185,15 +1198,9 @@ test("piped into sh (curl | sh), no step reads the script and the dialogs read t
   assert.deepEqual(readers.filter((line) => !line.endsWith(" char") && !line.endsWith(" file")), [], "no tool inherits the stream that carries the script");
 });
 
-test("installScript refuses an unsafe hub origin, leaves out a Git host gh could not take; main serves PAZMO_OFFICE_COMMIT and refuses a malformed one", async () => {
+test("installScript refuses an unsafe hub origin; main serves PAZMO_OFFICE_COMMIT and refuses a malformed one", async () => {
   assert.throws(() => installScript({ hub: "https://pazmo'hub.example.com", ...INSTALLER }), { code: "ARGUMENT" }, "a quote in the hub origin");
   assert.throws(() => installScript({ hub: "http://pazmo-hub.example.com", ...INSTALLER }), { code: "ARGUMENT" });
-  const hosts = installScript({
-    hub: PUBLIC,
-    ...INSTALLER,
-    gitHosts: ["github.example.com", "a'b.example.com", "x y", "$(id)", "-evil", "github.example.com", "Upper.example.com", ""],
-  });
-  assert.match(hosts, /^\s*GIT_HOSTS='github\.example\.com'$/m);
   for (const officeCommit of ["main", "0123", `${COMMIT}0`, "'; id; '", COMMIT.toUpperCase()])
     assert.match(installScript({ hub: PUBLIC, officeCommit }), /^\s*IMAGE=''$/m, officeCommit);
 
@@ -1236,7 +1243,7 @@ test("installScript refuses an unsafe hub origin, leaves out a Git host gh could
         res.on("end", () => resolve(body));
       }).on("error", reject).end();
     });
-    assert.equal(text, installScript({ hub: PUBLIC, officeCommit: COMMIT, gitHosts: [] }));
+    assert.equal(text, installScript({ hub: PUBLIC, officeCommit: COMMIT }));
   } finally {
     try {
       // Stop the hub in every outcome, and keep the stub until its shutdown has called process.exit: a late call
@@ -1272,7 +1279,7 @@ test("startHub in proxy mode serves the installer of its commit (none from a che
       res.on("end", () => resolve(body));
     }).on("error", reject).end();
   });
-  assert.equal(text, installScript({ hub: PUBLIC, officeCommit: null, gitHosts: [] }), "a hub run from a checkout names no commit");
+  assert.equal(text, installScript({ hub: PUBLIC, officeCommit: null }), "a hub run from a checkout names no commit");
 
   // parsePublicUrl lets a quote through a host name; the installer must not.
   const db = new DatabaseSync(":memory:");
@@ -1408,15 +1415,16 @@ test("D21: Claude and GitHub log in with the token files instead of the browser,
   const ghToken = `ghp_${"g".repeat(36)}`;
   writeFileSync(claude, `${claudeToken}\n`, { mode: 0o600 });
   writeFileSync(gh, `${ghToken}\n`, { mode: 0o600 });
-  const r = await w.run(script({ gitHosts: ["github.com", "github.example.com"] }), {
+  const r = await w.run(script(), {
     env: { ...READY, FAKE_CERTS: CERT, PAZMO_QA_CLAUDE_TOKEN_FILE: claude, PAZMO_QA_GH_TOKEN_FILE: gh, PAZMO_QA_NO_COMPANY_CA: "1" },
   });
   assert.equal(r.code, 0, r.text);
   const docker = w.docker();
-  assert.deepEqual(docker.filter((c) => c.includes("-login")), [
+  assert.deepEqual(docker.filter((c) => c.includes("-login") || c.includes("mac connect")), [
     "docker exec -i -e PAZMO_QA_TOKEN_STDIN=1 pazmo-office pazmo-office container claude-login",
-    "docker exec -i -e PAZMO_QA_TOKEN_STDIN=1 pazmo-office pazmo-office container gh-login --host github.com",
-    "docker exec -i -e PAZMO_QA_TOKEN_STDIN=1 pazmo-office pazmo-office container gh-login --host github.example.com",
+    `docker exec -i -e PAZMO_QA_TOKEN_STDIN=1 pazmo-office pazmo-office container gh-login --hub ${PUBLIC}`,
+    // D25: on a Mac paired just now, mac connect logs in to the member's Git hosts, with the same token.
+    `docker exec -i -e PAZMO_QA_TOKEN_STDIN=1 pazmo-office pazmo-office mac connect --hub ${PUBLIC} --name Team-MacBook-Pro`,
   ]);
   // The tokens are the files', on standard input: never on a command line or in the terminal (E9).
   assert.equal(w.input("docker"), `${ghToken}\n`, "the last login read the GitHub token file");
@@ -1429,6 +1437,6 @@ test("D21: Claude and GitHub log in with the token files instead of the browser,
   assert.equal(w.input("colima"), "", "the VM's docker gets none");
   // Without them the logins are the browser's, as before.
   const plain = world(t);
-  await plain.run(script({ gitHosts: ["github.com"] }), { env: READY });
-  assert.deepEqual(plain.docker().filter((c) => c.includes("-login")), [exec("container claude-login"), exec("container gh-login --host github.com")]);
+  await plain.run(script(), { env: READY });
+  assert.deepEqual(plain.docker().filter((c) => c.includes("-login")), [exec("container claude-login"), exec(`container gh-login --hub ${PUBLIC}`)]);
 });

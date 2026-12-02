@@ -23,7 +23,7 @@ import { syncMacRepos } from "./mac-sync.ts";
 import { createMacWatch, spawnMacRestart } from "./mac-watch.ts";
 import { containerImageOps, createOfficeUpdater } from "./office-update.ts";
 import type { Prepared } from "./office-update.ts";
-import { officeVersion } from "./office-version.ts";
+import { officeVersion, shortCommit } from "./office-version.ts";
 import type { OfficeVersion } from "./office-version.ts";
 import type { Presence } from "./mac-watch.ts";
 import { newPlanHolder, planLink } from "./plan-link.ts";
@@ -973,15 +973,32 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
       claimTicking = false;
     }
   }
+  /** One look of the change to the Hub's version at a time. */
+  let updateTicking = false;
+  async function updateTick(): Promise<void> {
+    if (!updater || stopped || updateTicking) return;
+    updateTicking = true;
+    try {
+      await updater.tick();
+    } finally {
+      updateTicking = false;
+    }
+  }
   every(c.claimMs ?? CLAIM_MS, "claim tick", async () => {
     try {
       return await claimTick();
     } finally {
-      // The change to the Hub's version (T6) is decided right after a claim tick, never during one: a Task the Hub
-      // gives in a tick is open by its end, and an idle Office's ticks would otherwise always overlap its beats.
-      if (!stopped) await updater?.tick();
+      // The change to the Hub's version (T6) is decided right after a claim tick: a Task the Hub gives in a tick is
+      // open by its end, and an idle Office's ticks would otherwise always overlap its beats.
+      await updateTick();
     }
   });
+  // And while a claim tick runs long (a plan step runs inside one): the image is got meanwhile, and new work held
+  // once it is here (E3). The change itself waits: no claim tick may be under way (updateIdle).
+  if (updater)
+    every(c.beatMs ?? BEAT_MS, "office version", async () => {
+      if (claimTicking) await updateTick();
+    });
   every(c.beatMs ?? BEAT_MS, "heartbeat", async () => {
     if (stopped || holdsForLive()) return;
     return scheduler.beat();
@@ -1003,6 +1020,8 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
       if (!stopped) return watch.beat();
     })
     .catch((error) => log(`team: the presence failed (${describe(error)}); trying again next cycle`));
+  // The Office record says which version came on (Events to record; in the image also the container's output, E3).
+  log(`team: Office ${version.commit ? `${shortCommit(version.commit)} ` : ""}켜짐`);
 
   return {
     status() {

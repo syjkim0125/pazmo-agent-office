@@ -20,8 +20,8 @@ import { runHub, linkOffice, linkOfficeWithConnection, unlinkOffice } from "./hu
 import { parseListen, parsePublicUrl, recoverAdmin } from "../hub/run.ts";
 import { allowPlugin, disallowPlugin, readAllowedPlugins } from "../runners/claude-plugins.ts";
 import { inOfficeContainer, prepareContainerCa } from "../runtime/container.ts";
-import { assertOfficeContainer, replaceContainerCommand, runContainerOffice } from "./container.ts";
-import { containerSetupCommand } from "./container-setup.ts";
+import { assertOfficeContainer, followOfficeLog, replaceContainerCommand, runContainerOffice } from "./container.ts";
+import { containerSetupCommand, memberGhLogin } from "./container-setup.ts";
 import { containerTeamCommand } from "./container-team.ts";
 
 const CONTAINER_ACTIONS: readonly string[] = [
@@ -82,7 +82,7 @@ export async function main(args: string[]): Promise<void> {
     const command = args.shift();
     if (command === "--help" || command === "help" || !command) {
       console.log(
-        "pazmo-office <up|setup-runtime|monitor|hub|hub-link|hub-unlink|team|mac|init|doctor|start|status|stop|remove> --project PATH [--data-dir PATH] [--apply|--dry-run] [--port N]\nOffice: up [--project PATH] [--no-open] (what ./office runs: checks the dependencies, VM and runner login, then opens the Office) or start --project PATH [--live] [--port N]; the Office has Tasks, task detail, Decisions and Agents on 127.0.0.1 (--lean is accepted and means the same)\nSetup: setup-runtime [--data-dir PATH] [--apply]\nLive startup: start --live --project PATH [--data-dir PATH] (optional paired --controller/--executor overrides)\nClaude plugins this Mac allows Office's claude runner to load (beside builtin ones; skills and descriptions only): runner plugins [--data-dir PATH]; runner allow-plugin <name@marketplace> [--data-dir PATH]; runner disallow-plugin <name@marketplace> [--data-dir PATH] (a running Office uses the list from its next run)\nTeam Office repos: team add --project PATH [--data-dir PATH]; team remove --project PATH [--data-dir PATH]; team list [--data-dir PATH] (a registered repo cannot be started as a single Office)\nTeam Office settings: team pause|resume|status [--data-dir PATH]; team cap <1-100|off> [--data-dir PATH] (daily cap on new Story Tasks, default 5; works while the Office is stopped)\nTeam Office: start --team [--live] [--port N] [--data-dir PATH] or up --team [--data-dir PATH] (one Office for every registered repo; no --project, not combinable with --lean; Story Tasks are claimed and run only with --live or up --team); status --team; stop --team [--hold] (--hold, in the Office image: no start of the team Office until the container stops, for replacing or removing it); no screen yet: monitor --team is unsupported\nTeam Office failed Task: team rerun --memo \"<text>\" [--data-dir PATH] (writes the request with the memo, also while the Office is stopped; a live team Office, started with --live or up --team, runs the Task again)\nTeam Hub upload: team upload --story <Story.md> --tasks <tasks.json> [--project <Hub project name or id>] [--data-dir PATH] (on the PL's connected Mac: checks the story-qa Story is approved (Status: Approved) and the Task file, uploads the Story, makes feature/story-<N>/base in each repo and opens it; run again to resume); team upload --guide (prints the Task file format and the error codes)\nTeam result sign-off: team finish --story <N> [--data-dir PATH] (on the PL's connected Mac: shows the Story check result and the record template, then with the PL's record posts the sign-off; the team Office merges each repo); team finish --guide\nTeam Hub admin recovery: hub recover-admin [--data-dir PATH] [--url https://<hub>] (prints a one-time password reset link for the Hub's admin; the Hub may keep running)\nThis Mac and the team Hub: mac connect --hub <https hub> [--name <Mac name>] [--data-dir PATH] (what the Hub's install line runs: pairs this Mac through the browser, clones, registers and links the repos you own, and starts the team Office at login); mac status|disconnect|restart [--data-dir PATH] (disconnect keeps the clones and the registry)\nOffice image: container run [--data-dir PATH] (the image's main process: keeps the team Office on while the container runs); container ca (the Mac's company certificates, PEM on stdin); container claude-login (the member's claude token through claude setup-token, kept in the data volume); container gh-login --host <git host> (gh's browser-code login); container mac-link --hub <https hub> (the Mac connection of the Office the earlier install line ran on this Mac, mac-link.json on stdin) — what the Hub's install line runs in the Office container; container replace --from <container id> --to <commit> (what the team Office starts beside itself on its VM to run the Hub's version); container disconnect|uninstall (what the Mac's ~/.pazmo/bin/pazmo-office mac disconnect|uninstall runs on the data volume once the Office container stopped: the Hub connection ends (disconnect only), and the member's claude and GitHub logins are removed); container upload [--project <Hub project name or id>] and container finish --story <N> --record <the Mac's record path> (what the Mac's ~/.pazmo/bin/pazmo-office team upload|finish runs in the Office container: team upload on the Story and Task files, and team finish with the PL's approval record, given on stdin)",
+        "pazmo-office <up|setup-runtime|monitor|hub|hub-link|hub-unlink|team|mac|init|doctor|start|status|stop|remove> --project PATH [--data-dir PATH] [--apply|--dry-run] [--port N]\nOffice: up [--project PATH] [--no-open] (what ./office runs: checks the dependencies, VM and runner login, then opens the Office) or start --project PATH [--live] [--port N]; the Office has Tasks, task detail, Decisions and Agents on 127.0.0.1 (--lean is accepted and means the same)\nSetup: setup-runtime [--data-dir PATH] [--apply]\nLive startup: start --live --project PATH [--data-dir PATH] (optional paired --controller/--executor overrides)\nClaude plugins this Mac allows Office's claude runner to load (beside builtin ones; skills and descriptions only): runner plugins [--data-dir PATH]; runner allow-plugin <name@marketplace> [--data-dir PATH]; runner disallow-plugin <name@marketplace> [--data-dir PATH] (a running Office uses the list from its next run)\nTeam Office repos: team add --project PATH [--data-dir PATH]; team remove --project PATH [--data-dir PATH]; team list [--data-dir PATH] (a registered repo cannot be started as a single Office)\nTeam Office settings: team pause|resume|status [--data-dir PATH]; team cap <1-100|off> [--data-dir PATH] (daily cap on new Story Tasks, default 5; works while the Office is stopped)\nTeam Office: start --team [--live] [--port N] [--data-dir PATH] or up --team [--data-dir PATH] (one Office for every registered repo; no --project, not combinable with --lean; Story Tasks are claimed and run only with --live or up --team); status --team; stop --team [--hold] (--hold, in the Office image: no start of the team Office until the container stops, for replacing or removing it); no screen yet: monitor --team is unsupported\nTeam Office failed Task: team rerun --memo \"<text>\" [--data-dir PATH] (writes the request with the memo, also while the Office is stopped; a live team Office, started with --live or up --team, runs the Task again)\nTeam Hub upload: team upload --story <Story.md> --tasks <tasks.json> [--project <Hub project name or id>] [--data-dir PATH] (on the PL's connected Mac: checks the story-qa Story is approved (Status: Approved) and the Task file, uploads the Story, makes feature/story-<N>/base in each repo and opens it; run again to resume); team upload --guide (prints the Task file format and the error codes)\nTeam result sign-off: team finish --story <N> [--data-dir PATH] (on the PL's connected Mac: shows the Story check result and the record template, then with the PL's record posts the sign-off; the team Office merges each repo); team finish --guide\nTeam Hub admin recovery: hub recover-admin [--data-dir PATH] [--url https://<hub>] (prints a one-time password reset link for the Hub's admin; the Hub may keep running)\nThis Mac and the team Hub: mac connect --hub <https hub> [--name <Mac name>] [--data-dir PATH] (what the Hub's install line runs: pairs this Mac through the browser, clones, registers and links the repos you own, and starts the team Office at login); mac status|disconnect|restart [--data-dir PATH] (disconnect keeps the clones and the registry)\nOffice image: container run [--data-dir PATH] (the image's main process: keeps the team Office on while the container runs); container ca (the Mac's company certificates, PEM on stdin); container claude-login (the member's claude token through claude setup-token, kept in the data volume); container gh-login --hub <https hub> (gh's browser-code login to the Git hosts of the repos this Mac's member owns there, once this Mac is connected; --host <git host> for one host); container mac-link --hub <https hub> (the Mac connection of the Office the earlier install line ran on this Mac, mac-link.json on stdin) — what the Hub's install line runs in the Office container; container replace --from <container id> --to <commit> (what the team Office starts beside itself on its VM to run the Hub's version); container disconnect|uninstall (what the Mac's ~/.pazmo/bin/pazmo-office mac disconnect|uninstall runs on the data volume once the Office container stopped: the Hub connection ends (disconnect only), and the member's claude and GitHub logins are removed); container upload [--project <Hub project name or id>] and container finish --story <N> --record <the Mac's record path> (what the Mac's ~/.pazmo/bin/pazmo-office team upload|finish runs in the Office container: team upload on the Story and Task files, and team finish with the PL's approval record, given on stdin)",
       );
       return;
     }
@@ -256,7 +256,7 @@ export async function main(args: string[]): Promise<void> {
       "--name": ["hub", "mac connect"],
       "--public-url": ["hub"],
       "--listen": ["hub"],
-      "--hub": ["hub-link", "mac connect", "container mac-link"],
+      "--hub": ["hub-link", "mac connect", "container mac-link", "container gh-login"],
       "--code": ["hub-link"],
       "--fingerprint": ["hub-link"],
       "--connect": ["hub-link"],
@@ -370,9 +370,9 @@ export async function main(args: string[]): Promise<void> {
       return;
     }
     if (command === "container" && containerAction !== "run") {
-      const only = containerAction === "gh-login" ? "--host" : containerAction === "mac-link" ? "--hub" : null;
-      if (Object.keys(options).some((flag) => flag !== only))
-        fail("ARGUMENT", `container ${containerAction} takes ${only ? `only ${only}` : "no option"}.`);
+      const only = containerAction === "gh-login" ? ["--hub", "--host"] : containerAction === "mac-link" ? ["--hub"] : [];
+      if (Object.keys(options).some((flag) => !only.includes(flag)) || Object.keys(options).length > 1)
+        fail("ARGUMENT", `container ${containerAction} takes ${only.length ? `only ${only.join(" or ")}` : "no option"}.`);
       console.log(
         JSON.stringify(
           await containerSetupCommand(containerAction!, {
@@ -392,6 +392,9 @@ export async function main(args: string[]): Promise<void> {
       forgetEarlierContainer(root);
       const stopping = new AbortController();
       for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => stopping.abort());
+      // The Office's own log lines on the container's output (docker logs) too, until its stop has been logged.
+      const followed = new AbortController();
+      const following = followOfficeLog({ root, write: (chunk) => process.stdout.write(chunk) }, followed.signal);
       await runContainerOffice(
         {
           up: () => up({ engine: "team", open: false, dataDir }),
@@ -401,6 +404,8 @@ export async function main(args: string[]): Promise<void> {
         },
         stopping.signal,
       );
+      followed.abort();
+      await following;
       return;
     }
     if (command === "mac") {
@@ -414,11 +419,17 @@ export async function main(args: string[]): Promise<void> {
         fail("PLATFORM", "mac connect와 mac restart는 Apple Silicon macOS에서만 실행됩니다.");
       console.log(
         JSON.stringify(
-          await macCommand(macAction!, {
-            ...(hub !== undefined ? { hub } : {}),
-            ...(typeof options["--name"] === "string" ? { name: options["--name"] } : {}),
-            dataDir: options["--data-dir"] as string | undefined,
-          }),
+          await macCommand(
+            macAction!,
+            {
+              ...(hub !== undefined ? { hub } : {}),
+              ...(typeof options["--name"] === "string" ? { name: options["--name"] } : {}),
+              dataDir: options["--data-dir"] as string | undefined,
+            },
+            // In the image, a Git host of the member's repos gh is not logged in to is logged in to as GitHub 로그인
+            // does it, right after pairing (D25).
+            macAction === "connect" && inOfficeContainer() ? { ghLogin: memberGhLogin() } : {},
+          ),
         ),
       );
       return;

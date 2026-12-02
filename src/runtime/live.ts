@@ -156,6 +156,13 @@ type Runners = {
 };
 /** The verifier's own cap (characters) on a check's captured output. */
 const OUTPUT_LIMIT = 256 * 1024;
+/**
+ * The time limit of one team plan turn (PM or Lead), beside the 240 s of a role's other turns. A Lead's Task split
+ * reads the repo through the Office tools and writes the whole split in one turn: on a small repo it took 212 s in the
+ * Office image and 233 s with claude on the Mac (2026-12-02, the same account and model), so 240 s cut it on either.
+ * The Hub's lease follows the step's heartbeats, not this limit.
+ */
+export const PLAN_TURN_MS = 600_000;
 
 /** Process ownership only. The existing ledgers remain the work-state owners. */
 export class LiveRuntime {
@@ -627,9 +634,9 @@ export async function createLiveRuntime(
         "VM_IMAGE_REQUIRED",
         "The qualified Node image is missing from the dedicated VM.",
       );
-    const job = (prompt: string) =>
+    const job = (prompt: string, timeoutMs = 240000) =>
       codexJob(
-        { ...config, timeoutMs: 240000, openExecutor: client.openExecutor },
+        { ...config, timeoutMs, openExecutor: client.openExecutor },
         prompt,
       );
     const qualifyRunner = qualifier(config, dataDir, client);
@@ -708,7 +715,7 @@ export async function createLiveRuntime(
         const prompt = planningPrompt(packet, candidate);
         const { closed, result } = await new ContainerPlanner(client.run).run(
           candidate,
-          roleJob ? roleJob(packet.role, packet.requestId, prompt) : job(prompt),
+          roleJob ? roleJob(packet.role, packet.requestId, prompt, PLAN_TURN_MS) : job(prompt, PLAN_TURN_MS),
           () => {},
           signal,
         );

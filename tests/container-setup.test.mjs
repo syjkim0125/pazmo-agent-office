@@ -13,8 +13,12 @@ import { macLinkPath, readMacLink, writeMacLink } from "../src/team/mac.ts";
 import {
   certificatesOf,
   claudeLogin,
+  GH_AFTER_CONNECT,
+  GH_NO_REPOS,
   ghLogin,
+  ghLoginForMember,
   importMacLink,
+  ownGitHosts,
   plainText,
   readInput,
   removeFromVolume,
@@ -248,6 +252,60 @@ test("gh-login keeps a login gh has, logs in at the terminal otherwise, and refu
   await assert.rejects(ghLogin("github.example.com", { status: async () => false, login: async () => {}, say: () => {} }), { code: "GH_LOGIN_FAILED" });
   for (const host of ["", "a b", "x;id", "-h", "Upper.example.com"])
     await assert.rejects(ghLogin(host, { status: async () => true, say: () => {} }), { code: "ARGUMENT" }, host);
+});
+
+test("D25: GitHub 로그인 logs in to the Git hosts of this member's own repos once the Mac is connected; before, it says mac connect will", async (t) => {
+  const { root } = scratch(t);
+  const hub = "https://pazmo-hub.example.com";
+  const data = join(root, "data");
+  const said = [];
+  const logins = [];
+  let answer = { repos: [] };
+  const asked = [];
+  const call = async (target, method, path) => {
+    asked.push([target.hub, method, path]);
+    if (answer instanceof Error) throw answer;
+    return answer;
+  };
+  const d = { root: data, call, say: (line) => said.push(line), login: async (host) => logins.push(host) };
+
+  // Not connected yet: whose repos these are is known after pairing, in mac connect.
+  assert.deepEqual(await ghLoginForMember(hub, d), { github: [], login: "after-connect" });
+  assert.deepEqual([said, logins, asked], [[GH_AFTER_CONNECT], [], []]);
+
+  const link = { version: 1, hub, macId: "mac-1", macToken: "m".repeat(43), memberId: "member-1", memberName: "팀원", name: "Team-MacBook-Pro" };
+  writeMacLink(data, link);
+  answer = {
+    repos: [
+      { repoId: "r1", name: "app-be", remote: "git.corp.example.com/team/app-be", linked: true },
+      { repoId: "r2", name: "app-fe", remote: "git.corp.example.com/team/app-fe", linked: false },
+      { repoId: "r3", name: "tools", remote: "github.com/team/tools", linked: false },
+    ],
+  };
+  said.length = 0;
+  assert.deepEqual(await ghLoginForMember(`${hub}/`, d), { github: ["git.corp.example.com", "github.com"], login: "logged-in" });
+  assert.deepEqual(logins, ["git.corp.example.com", "github.com"], "each host of my repos once; another member's never asked");
+  assert.deepEqual(asked, [[hub, "GET", "/api/mac/repos"]]);
+
+  logins.length = 0;
+  answer = { repos: [] };
+  assert.deepEqual(await ghLoginForMember(hub, d), { github: [], login: "no-repos" });
+  assert.deepEqual(said, [GH_NO_REPOS]);
+
+  // A hub that no longer knows this Mac: mac connect pairs again and logs in then.
+  said.length = 0;
+  answer = Object.assign(new Error("UNAUTHORIZED"), { status: 401, code: "UNAUTHORIZED" });
+  assert.deepEqual(await ghLoginForMember(hub, d), { github: [], login: "after-connect" });
+  assert.deepEqual(said, [GH_AFTER_CONNECT]);
+  // A connection to another hub is none.
+  assert.deepEqual(await ghLoginForMember("https://other-hub.example.com", d), { github: [], login: "after-connect" });
+  // A hub that cannot be reached stops the step, with the command to run again.
+  answer = Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+  await assert.rejects(ghLoginForMember(hub, d), (error) => error.code === "HUB_UNREACHABLE" && error.message.includes(`${hub}/install.sh`));
+  assert.equal(logins.length, 0);
+  await assert.rejects(ghLoginForMember("http://pazmo-hub.example.com", d), { code: "ARGUMENT" });
+  // Only a host gh can take.
+  assert.deepEqual(ownGitHosts([{ remote: "github.com/a/b" }, { remote: "Bad Host/a" }, { remote: "git.example.com:8443/a/b" }, { remote: "github.com/c/d" }]), ["github.com"]);
 });
 
 test("mac-link: the earlier Office's connection to this hub goes into the volume (600) unless the volume has one to it; another hub's or a broken file is left out (E4)", (t) => {

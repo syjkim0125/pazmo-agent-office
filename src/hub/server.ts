@@ -738,8 +738,8 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
       try {
         if (c.installer) {
           const { officeCommit } = c.installer;
-          installScript({ hub: base, officeCommit });
-          installer = () => installScript({ hub: base, officeCommit, gitHosts: c.store.gitHosts() });
+          const script = installScript({ hub: base, officeCommit });
+          installer = () => script;
         } else installer = null;
       } catch (error) {
         // An origin the script cannot carry safely: refuse to start rather than fail on every request.

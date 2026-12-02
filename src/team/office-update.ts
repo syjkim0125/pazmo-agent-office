@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fail, noSymlinks } from "../cli/project.ts";
 import { printable } from "../runtime/hub-link.ts";
@@ -45,6 +45,25 @@ export const updateRecordPath = (root: string): string => join(teamDir(root), RE
 export const retiredImagePath = (root: string): string => join(teamDir(root), RETIRED_FILE);
 
 export type UpdateRecord = { target: string; from: string | null; reason: string; at: number; retryAt: number };
+
+/** The team Office's log in its data (lifecycle's `office.log`), whichever process started the Office. */
+export const officeLogPath = (root: string): string => join(teamDir(root), "office.log");
+/** Where a change of version starts in that log: the Office container started next shows it from there (followOfficeLog). */
+export const officeLogFromPath = (root: string): string => join(teamDir(root), "office-log-from");
+
+/** The replacer's line in the Office's log too, marked as where the next Office container's output starts: that
+ * container's `docker logs` then begin with the change that started it (E3). A log that cannot be written is left. */
+export function noteChangeInLog(root: string, line: string): void {
+  try {
+    const file = officeLogPath(root);
+    noSymlinks(file);
+    const size = statSync(file, { throwIfNoEntry: false })?.size ?? 0;
+    writeJson(root, officeLogFromPath(root), size);
+    appendFileSync(file, `${line}\n`, { mode: 0o600 });
+  } catch {
+    // the change goes on without it
+  }
+}
 
 function readJson(file: string): Record<string, unknown> | null {
   try {
@@ -273,9 +292,12 @@ export function createOfficeUpdater(d: UpdaterDeps): OfficeUpdater {
       return waiting || inFlight();
     },
     report() {
-      if (!target) return null;
-      if (waitingOut()) return { state: "failed", target, reason: failed!.reason };
-      return { state: "waiting", target, reason: null };
+      // From the Hub's commit as last heard, not from the last tick: a plan step runs inside a claim tick, so while
+      // it works no tick has seen the Hub's new commit yet, and the Mac line must still say the change waits (E3).
+      const next = own && hub && hub !== own ? hub : null;
+      if (!next) return null;
+      if (failed && failed.target === next && now() < failed.retryAt) return { state: "failed", target: next, reason: failed.reason };
+      return { state: "waiting", target: next, reason: null };
     },
     async tick() {
       if (!own) return;
@@ -433,7 +455,9 @@ export async function replaceOfficeContainer(o: ReplaceRun): Promise<{ replaced:
   if (!good(stale) && !/no such container/i.test(`${stale.stderr}${stale.stdout}`))
     return failed(`지난번에 바꾸다 남은 컨테이너를 지우지 못했습니다(${why(stale)})`, REPLACE_RETRY_MS);
 
-  say(`Office를 ${from ? shortCommit(from) : "알 수 없는 버전"}에서 ${short}로 바꿉니다`);
+  const changing = `Office를 ${from ? shortCommit(from) : "알 수 없는 버전"}에서 ${short}로 바꿉니다`;
+  say(changing);
+  noteChangeInLog(o.root, `team: ${changing}`);
   // Held: the container's main process does not start the Office again before `docker stop` (stopTeam).
   const stopped = await run(["exec", OFFICE_CONTAINER, "pazmo-office", "stop", "--team", "--hold"], 120000);
   if (!good(stopped)) {
@@ -467,6 +491,11 @@ export async function replaceOfficeContainer(o: ReplaceRun): Promise<{ replaced:
         }
         clearUpdateRecord(o.root);
         say(`Office를 ${short}로 바꿨습니다`);
+        try {
+          appendFileSync(officeLogPath(o.root), `team: Office를 ${short}로 바꿨습니다\n`, { mode: 0o600 });
+        } catch {
+          // the change took all the same
+        }
         return { replaced: true, from, to: o.to };
       }
       if (now() >= deadline) break;

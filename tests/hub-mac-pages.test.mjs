@@ -427,6 +427,25 @@ test("/mac lists my Macs with name, state, last check and a revoke button, and s
   assert.doesNotMatch((await h.get("/mac?approved=2", b)).text, /허용했습니다/, "only approved=1 says it");
 });
 
+test("D27: a Mac resting because its runners are not ready (claude: login, not_ready, image, ca, network) says so, not 한도; a usage limit or billing still says 한도", async (t) => {
+  const h = await lan(t);
+  const { admin } = await twoMembers(h);
+  const mac = h.pair(admin.member, "회사 맥북");
+  const header = async () => /<header>.*<\/header>/.exec((await h.get("/", admin)).text)[0];
+  for (const kind of ["login", "not_ready", "image", "ca", "network"]) {
+    h.store.macHeartbeat(h.store.mac(mac.macToken), "limited", `claude: ${kind}`);
+    const page = (await h.get("/mac", admin)).text;
+    assert.ok(page.includes(`<span class="pill">쉬는 중(실행기 준비 안 됨) — claude: ${kind}</span>`), kind);
+    assert.ok((await header()).includes(PILL("쉬는 중(실행기 준비 안 됨)")), `${kind}: the header too`);
+    assert.ok((await h.get("/team", admin)).text.includes("쉬는 중(실행기 준비 안 됨)"), `${kind}: /team too`);
+  }
+  for (const detail of ["claude: limit", "codex, claude: billing", "claude 로그인이 필요합니다"]) {
+    h.store.macHeartbeat(h.store.mac(mac.macToken), "limited", detail);
+    assert.ok((await h.get("/mac", admin)).text.includes(`쉬는 중(한도) — ${detail}`), detail);
+    assert.ok((await header()).includes(PILL("쉬는 중(한도)")), detail);
+  }
+});
+
 test("/start nudges a member without a Mac to /mac in OpenShift mode only", async (t) => {
   const NUDGE = /이 Mac 연결 — 처음 한 번, 명령 한 줄/;
   const os = await openshift(t, INSTALLER);

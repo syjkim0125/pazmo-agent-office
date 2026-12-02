@@ -184,6 +184,25 @@ test("E3: a working Office gets the Hub's image while it works, then holds new w
   assert.deepEqual(u.replaced, [HUB, HUB], "tried again at the retry time");
 });
 
+test("E3: the change is reported as waiting from the heartbeat that names the Hub's commit, before any tick (a plan step runs inside a claim tick)", async (t) => {
+  const u = updater(t, { idle: false });
+  u.updater.observe(HUB);
+  assert.deepEqual(u.updater.report(), { state: "waiting", target: HUB, reason: null }, "no tick has run yet");
+  assert.deepEqual([u.prepared, u.updater.holding()], [[], false], "a report changes nothing");
+  // A failed try is reported as failed until its retry time, also before the next tick.
+  await u.tick();
+  u.prepareAnswer = { ok: false, reason: "Office 이미지 bbbbbbb를 받지 못했습니다(exit 1: manifest unknown)" };
+  u.updater.observe(OWN);
+  await u.tick();
+  u.updater.observe(HUB);
+  await u.tick();
+  assert.deepEqual(u.updater.report(), { state: "failed", target: HUB, reason: u.prepareAnswer.reason });
+  u.clock += PULL_RETRY_MS;
+  assert.deepEqual(u.updater.report(), { state: "waiting", target: HUB, reason: null });
+  u.updater.observe(OWN);
+  assert.equal(u.updater.report(), null, "the Hub back on this Office's commit");
+});
+
 test("E3: an Office on the Hub's commit, outside its image, or without a commit changes nothing and reports nothing", async (t) => {
   for (const version of [{ commit: OWN, auto: true }, { commit: OWN, auto: false }, { commit: null, auto: false }]) {
     const u = updater(t, { version });
