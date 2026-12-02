@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { X509Certificate, randomUUID } from "node:crypto";
-import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -13,11 +13,13 @@ import { probeClaudeLogin } from "../runners/claude-login-probe.ts";
 import type { ClaudeReach } from "../runners/claude-login-probe.ts";
 import { discoverRunner, runnerEnv } from "../runners/runner-discovery.ts";
 import { findOnPath, ghStatus } from "../team/gh.ts";
+import { runCommand } from "../runners/command.ts";
 import { qaTokenStdin } from "../runtime/qa-settings.ts";
 import { hubOrigin, macClient, readMacLink, writeMacLink } from "../team/mac.ts";
 import type { MacCall, MacLinkFile } from "../team/mac.ts";
 import {
   CONTAINER_FILES,
+  CONTAINER_GH_HOSTS,
   CONTAINER_PATH,
   CONTAINER_SECRETS,
   claudeContainerEnv,
@@ -509,6 +511,124 @@ export function ghTokenLogin(token: string): (host: string) => Promise<void> {
     });
 }
 
+// ---- the commit author ----
+
+/** The commit author `container git-identity` falls back to and the handover then fails without (D29). */
+export const AUTHOR_FROM_GITHUB = (host: string) =>
+  `이 Mac의 git에 이름이나 이메일이 없어, Office의 커밋 작성자로 GitHub 계정(${host})의 이름과 GitHub noreply 주소를 씁니다. 바꾸려면 Mac에서 git config --global user.name과 user.email을 정한 뒤 설치 명령을 다시 실행하세요.`;
+export const AUTHOR_KEPT = "이 Mac의 git에 이름이나 이메일이 없어, Office에 전에 넣은 커밋 작성자를 그대로 씁니다.";
+export const AUTHOR_MISSING =
+  "커밋 작성자(git 이름·이메일)를 정하지 못했습니다: 이 Mac의 git에 없고 GitHub 계정도 읽지 못했습니다. 이대로는 Task를 넘길 때 커밋하지 못하니, Mac에서 git config --global user.name과 user.email을 정한 뒤 설치 명령을 다시 실행하세요.";
+
+/** A GitHub login as gh's API names it. */
+const GH_LOGIN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;
+const AUTHOR_KEYS = ["user.name", "user.email"] as const;
+type AuthorKey = (typeof AUTHOR_KEYS)[number];
+export type GhAccount = { login: string; id: number; name: string | null };
+
+export type GitIdentityDeps = {
+  /** The data volume's home; default the image's. */
+  home?: string;
+  /** Where git and gh are; default the image's PATH. */
+  pathEnv?: string;
+  /** gh's logins file; default the image's (`~/.config/gh/hosts.yml`). */
+  ghHosts?: string;
+  /** The gh account logged in to `host`; null when gh cannot say. Default `gh api user --hostname <host>`. */
+  account?: (host: string) => Promise<GhAccount | null>;
+  say?: (line: string) => void;
+};
+
+/** The hosts gh is logged in to, in the order of its logins file (its top-level keys). */
+export function ghLoggedInHosts(text: string): string[] {
+  const hosts: string[] = [];
+  for (const line of text.split("\n")) {
+    const host = /^([a-z0-9][a-z0-9.-]*):\s*$/.exec(line)?.[1];
+    if (host && GIT_HOST.test(host) && !hosts.includes(host)) hosts.push(host);
+  }
+  return hosts;
+}
+
+/** The gh account's commit author: its name (its login when it has none) and its GitHub noreply address. */
+export function githubAuthor(host: string, account: GhAccount): Record<AuthorKey, string> {
+  return {
+    "user.name": account.name ?? account.login,
+    "user.email": `${account.id}+${account.login}@users.noreply.${host}`,
+  };
+}
+
+/** The account of `gh api user`'s answer, when it is one: a plain login, a positive id and a one-line name (if any). */
+export function ghAccountOf(text: string): GhAccount | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (typeof value !== "object" || value === null) return null;
+  const { login, id, name } = value as Record<string, unknown>;
+  if (typeof login !== "string" || !GH_LOGIN.test(login) || !Number.isSafeInteger(id) || (id as number) < 1) return null;
+  const plain = typeof name === "string" ? name.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, 200) : "";
+  return { login, id: id as number, name: plain || null };
+}
+
+/**
+ * `container git-identity` (D29): the commit author of the Office's git in the data volume (`~/.gitconfig`), for a Mac
+ * whose own git has no name or email. The install line copies the Mac's own (`git config --global` in the container,
+ * each value an argument) and runs this only for what the Mac lacks: a value the volume holds already is kept (an
+ * earlier run's); one it lacks becomes the gh account's (the first host of gh's logins whose account gh can read): its
+ * name, or its login, and its GitHub noreply address. With neither, it says how to fix it and leaves the Task's
+ * handover to fail with that reason (src/team/branch.ts). Nothing of the author is printed but the host.
+ */
+export async function gitIdentity(d: GitIdentityDeps = {}): Promise<{ gitIdentity: "kept" | "github" | "missing" }> {
+  const home = d.home ?? homedir();
+  const pathEnv = d.pathEnv ?? CONTAINER_PATH;
+  const say = d.say ?? ((line: string) => console.error(line));
+  const git = findOnPath(pathEnv, "git") ?? fail("GIT_FAILED", "git is not in the Office image.");
+  const env = { HOME: home, PATH: pathEnv, LANG: "C" };
+  const config = (args: string[]) => runCommand(git, ["config", "--global", ...args], { timeoutMs: 10000, maxBytes: 64 * 1024, env, cwd: home });
+  const missing: AuthorKey[] = [];
+  for (const key of AUTHOR_KEYS) {
+    const got = await config(["--get", key]);
+    if (got.exitCode !== 0 || !got.stdout.trim()) missing.push(key);
+  }
+  if (!missing.length) {
+    say(AUTHOR_KEPT);
+    return { gitIdentity: "kept" };
+  }
+  let hosts: string[] = [];
+  try {
+    hosts = ghLoggedInHosts(readFileSync(d.ghHosts ?? CONTAINER_GH_HOSTS, "utf8"));
+  } catch {
+    // No gh login yet: no account to fall back to.
+  }
+  const account = d.account ?? ((host: string) => ghAccount(host, { home, pathEnv }));
+  for (const host of hosts) {
+    const found = await account(host);
+    if (!found) continue;
+    const author = githubAuthor(host, found);
+    for (const key of missing) {
+      const set = await config(["--", key, author[key]]);
+      if (set.exitCode !== 0) fail("GIT_FAILED", `git config ${key} failed in the Office's data.`);
+    }
+    say(AUTHOR_FROM_GITHUB(host));
+    return { gitIdentity: "github" };
+  }
+  say(AUTHOR_MISSING);
+  return { gitIdentity: "missing" };
+}
+
+/** `gh api user --hostname <host>` in the image, with gh's own login and the company certificate: null on any failure. */
+async function ghAccount(host: string, o: { home: string; pathEnv: string }): Promise<GhAccount | null> {
+  const gh = findOnPath(o.pathEnv, "gh");
+  if (!gh) return null;
+  const result = await runCommand(gh, ["api", "user", "--hostname", host], {
+    timeoutMs: 30000,
+    maxBytes: 256 * 1024,
+    env: { HOME: o.home, PATH: o.pathEnv, LANG: "C", ...toolContainerEnv() },
+  });
+  return result.exitCode === 0 ? ghAccountOf(result.stdout) : null;
+}
+
 // ---- the earlier Office's Mac connection ----
 
 /** Bigger than any mac-link.json. */
@@ -608,7 +728,7 @@ export async function removeFromVolume(action: "disconnect" | "uninstall", d: Vo
   return { uninstalled: true, loginsRemoved: true };
 }
 
-/** `container ca|claude-login|gh-login|mac-link|disconnect|uninstall` in the Office image. */
+/** `container ca|claude-login|gh-login|mac-link|git-identity|disconnect|uninstall` in the Office image. */
 export async function containerSetupCommand(action: string, o: { host?: string; hub?: string }): Promise<unknown> {
   assertOfficeContainer();
   mkdirSync(CONTAINER_SECRETS, { recursive: true, mode: 0o700 });
@@ -633,6 +753,7 @@ export async function containerSetupCommand(action: string, o: { host?: string; 
       await readInput(process.stdin, LINK_INPUT_MAX, "Mac 연결 파일 입력이 너무 큽니다."),
       o.hub ?? fail("ARGUMENT", "--hub is required."),
     );
+  if (action === "git-identity") return gitIdentity();
   if (action === "disconnect" || action === "uninstall") return removeFromVolume(action);
-  return fail("ARGUMENT", "container needs an action: run, ca, claude-login, gh-login, mac-link, disconnect or uninstall.");
+  return fail("ARGUMENT", "container needs an action: run, ca, claude-login, gh-login, mac-link, git-identity, disconnect or uninstall.");
 }

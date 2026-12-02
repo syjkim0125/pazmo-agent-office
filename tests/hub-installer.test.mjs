@@ -91,6 +91,16 @@ case "$name" in
     case "$*" in
       *" stat -c %g /var/run/docker.sock") echo "\${FAKE_GID-991}" ;;
     esac ;;
+  git)
+    # This Mac's own git: its user.name and user.email are FAKE_GIT_NAME and FAKE_GIT_EMAIL; unset, git has none (exit 1).
+    case "$*" in
+      "config --get user.name") if [ -n "\${FAKE_GIT_NAME+set}" ]; then printf '%s\\n' "$FAKE_GIT_NAME"; else exit 1; fi ;;
+      "config --get user.email") if [ -n "\${FAKE_GIT_EMAIL+set}" ]; then printf '%s\\n' "$FAKE_GIT_EMAIL"; else exit 1; fi ;;
+    esac ;;
+  xcode-select)
+    # FAKE_NO_CLT: a Mac without the command line developer tools, whose /usr/bin/git only offers to install them.
+    if [ -n "\${FAKE_NO_CLT:-}" ]; then echo "xcode-select: error: unable to get active developer directory" >&2; exit 2; fi
+    echo /Library/Developer/CommandLineTools ;;
   launchctl)
     # launchd knows the earlier Office's agent while FAKE_LOADED is set, until a bootout (unless FAKE_STUCK).
     case "$1" in
@@ -115,6 +125,8 @@ case "$name" in
   docker)
     echo "DOCKER_CONFIG=\${DOCKER_CONFIG:-} COLIMA_HOME=\${COLIMA_HOME:-} DOCKER_HOST=\${DOCKER_HOST:-}" >> "$FAKE_LOG.env"
     shift 2
+    # git in the Office container: every argument in brackets, so that one with spaces or quotes shows as it came.
+    if [ "$1" = exec ] && [ "$3" = git ]; then printf '[%s]' "$@" >> "$FAKE_LOG.git"; echo >> "$FAKE_LOG.git"; fi
     case "$1 $2" in
       "image inspect")
         if [ "$3" = --format ]; then echo "\${FAKE_LABEL-}"; elif [ "\${FAKE_IMAGE:-}" != 1 ]; then exit 1; fi ;;
@@ -165,7 +177,7 @@ chmodSync(FAKE_FILE, 0o755);
 process.once("exit", () => rmSync(SHARED, { recursive: true, force: true }));
 
 /** A temp world: a fake Homebrew prefix, a fake uname, sysctl, arch and security first on PATH, an empty HOME. */
-function world(t) {
+function world(t, { macGit = true } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "hub-installer-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const prefix = join(root, "brew");
@@ -176,11 +188,15 @@ function world(t) {
   const put = (path) => symlinkSync(FAKE_FILE, path);
   for (const name of ["brew", "colima", "docker"]) put(join(prefix, "bin", name));
   // launchctl too: the real one would answer for this Mac's own Office.
-  for (const name of ["uname", "sysctl", "arch", "security", "hostname", "launchctl", "sleep", "dscl"]) put(join(fakebin, name));
+  for (const name of ["uname", "sysctl", "arch", "security", "hostname", "launchctl", "sleep", "dscl", "xcode-select"]) put(join(fakebin, name));
+  // This Mac's own git, unless the test reads the real one's configuration under this HOME (macGit: false).
+  if (macGit) put(join(fakebin, "git"));
   writeFileSync(log, "");
   const calls = () => readFileSync(log, "utf8").split("\n").filter(Boolean);
   const stdinKinds = () => readFileSync(`${log}.stdin`, "utf8").split("\n").filter(Boolean);
   const input = (name) => readFileSync(`${log}.in.${name}`, "utf8");
+  /** The git commands run in the Office container, each argument in brackets. */
+  const containerGit = () => (existsSync(`${log}.git`) ? readFileSync(`${log}.git`, "utf8").split("\n").filter(Boolean) : []);
   const socket = `unix://${home}/.colima/pazmo-office/docker.sock`;
   /** The docker calls, with the Office VM's --host left out (every one has it: checked once by a test). */
   const docker = () => calls().filter((c) => c.startsWith("docker ")).map((c) => c.replace(`docker --host ${socket} `, "docker "));
@@ -208,7 +224,7 @@ function world(t) {
       }
     });
   }
-  return { root, prefix, home, log, socket, calls, docker, stdinKinds, input, run };
+  return { root, prefix, home, log, socket, calls, docker, stdinKinds, input, containerGit, run };
 }
 
 const MAC_LINK = {
@@ -251,6 +267,7 @@ const script = (o = {}) => installScript({ hub: PUBLIC, ...INSTALLER, ...o });
 const READY = { FAKE_HAVE: "colima docker", FAKE_IMAGE: "1", FAKE_LABEL: COMMIT };
 const CERT = "-----BEGIN CERTIFICATE-----\nMIIBfake\n-----END CERTIFICATE-----";
 const exec = (rest) => `docker exec -i pazmo-office pazmo-office ${rest}`;
+const GIT_IDENTITY = "docker exec pazmo-office pazmo-office container git-identity";
 
 test("install.sh is served in OpenShift mode as text/plain with this hub's origin and commit, no repo or Git host, and is 404 in self-CA mode", async (t) => {
   const { hub, call, store } = await proxyHub(t, INSTALLER);
@@ -408,12 +425,14 @@ test("the steps come in the planned order, and every login and mac connect runs 
   const steps = r.stdout.split("\n").filter((l) => l.startsWith("==> "));
   assert.deepEqual(steps, ["==> 필요한 프로그램 설치", "==> Office 준비", "==> Claude 로그인", "==> GitHub 로그인", "==> 내 Mac 연결"]);
   const docker = w.docker();
-  const last = docker.slice(-5);
+  const last = docker.slice(-6);
   assert.deepEqual(last, [
     exec("container claude-login"),
     // D25: the Git hosts of this member's repos, which the Office asks the hub for (none before the Mac is connected).
     exec(`container gh-login --hub ${PUBLIC}`),
     exec(`mac connect --hub ${PUBLIC} --name Team-MacBook-Pro`),
+    // D29: this Mac's git has no author here, so the Office takes the gh account's.
+    GIT_IDENTITY,
     // The claude guides for the PL's hub upload and result approval, from the image (T9).
     "docker exec pazmo-office pazmo-office team upload --guide",
     "docker exec pazmo-office pazmo-office team finish --guide",
@@ -555,12 +574,85 @@ test("a failed step names the step and the rerun command and exits 1", async (t)
   }
 });
 
-test("no step reviews this Mac's claude plugins or uses this Mac's claude, gh or git", async (t) => {
+test("no step reviews this Mac's claude plugins or uses this Mac's claude, gh or git; of git only the author's name and email are read (D29)", async (t) => {
   const w = world(t);
   const r = await w.run(script(), { env: READY });
   assert.equal(r.code, 0, r.text);
-  assert.equal(w.calls().some((c) => /^(claude|gh|git|node|npm) /.test(c) || c.includes("runner plugins")), false, w.calls().join("\n"));
+  const own = w.calls().filter((c) => /^(claude|gh|git|node|npm) /.test(c) || c.includes("runner plugins"));
+  assert.deepEqual(own, ["git config --get user.name", "git config --get user.email"], w.calls().join("\n"));
   assert.doesNotMatch(script(), /회사 플러그인 확인/);
+});
+
+// ---- D29: the commit author of the Office's git ----
+
+const AUTHOR_COPIED = "Office의 커밋 작성자로 이 Mac의 git 이름과 이메일을 넣었습니다";
+/** A git config in the Office container as the fake docker recorded it, each argument in brackets. */
+const containerConfig = (key, value) => `[exec][pazmo-office][git][config][--global][--][${key}][${value}]`;
+
+test("D29: 내 Mac 연결 puts this Mac's git name and email in the Office's git, each value one argument as it is (spaces, quotes and shell syntax), never printed; a run again copies them again", async (t) => {
+  const w = world(t);
+  const name = `Dev "Jay" O'Neil $(touch ${w.root}/pwned) \`touch ${w.root}/pwned\` ; x`;
+  const email = `dev o'neil+"x"$HOME@author.invalid`;
+  const r = await w.run(script(), { env: { ...READY, FAKE_GIT_NAME: name, FAKE_GIT_EMAIL: email } });
+  assert.equal(r.code, 0, r.text);
+  assert.deepEqual(w.containerGit(), [containerConfig("user.name", name), containerConfig("user.email", email)]);
+  assert.equal(existsSync(join(w.root, "pwned")), false, "no value is run by a shell");
+  assert.ok(r.stdout.includes(AUTHOR_COPIED), r.stdout);
+  assert.equal(r.text.includes("author.invalid"), false, "the email is not printed");
+  assert.equal(r.text.includes("O'Neil"), false, "nor the name");
+  // Read outside any repo, after mac connect and before the claude guides; the gh account is not needed.
+  const calls = w.calls();
+  const at = (c) => calls.findIndex((line) => line.startsWith(c));
+  assert.ok(at("git config --get user.name") > at(`docker --host ${w.socket} exec -i pazmo-office pazmo-office mac connect`), calls.join("\n"));
+  assert.ok(at(`docker --host ${w.socket} exec pazmo-office pazmo-office team upload --guide`) > at(`docker --host ${w.socket} exec pazmo-office git config`));
+  assert.equal(w.docker().includes(GIT_IDENTITY), false);
+  assert.deepEqual(w.stdinKinds().filter((l) => l.startsWith("git ")), ["git char", "git char"]);
+
+  // A run again copies what the Mac's git says now.
+  writeFileSync(`${w.log}.git`, "");
+  const again = await w.run(script(), { env: { ...READY, FAKE_GIT_NAME: "Dev Two", FAKE_GIT_EMAIL: "two@example.com" } });
+  assert.equal(again.code, 0, again.text);
+  assert.deepEqual(w.containerGit(), [containerConfig("user.name", "Dev Two"), containerConfig("user.email", "two@example.com")]);
+});
+
+test("D29: the real git's own configuration under HOME is read as git reads it (quoted values included)", async (t) => {
+  if (!existsSync("/usr/bin/git")) return t.skip("no /usr/bin/git on this machine");
+  const w = world(t, { macGit: false });
+  writeFileSync(join(w.home, ".gitconfig"), '[user]\n\tname = "Dev \\"Q\\" O\'Neil  two spaces"\n\temail = dev@example.com\n');
+  const r = await w.run(script(), { env: { ...READY, GIT_CONFIG_NOSYSTEM: "1" } });
+  assert.equal(r.code, 0, r.text);
+  assert.deepEqual(w.containerGit(), [containerConfig("user.name", `Dev "Q" O'Neil  two spaces`), containerConfig("user.email", "dev@example.com")]);
+});
+
+test("D29: a Mac whose git has no name or email, only one of them, or no usable git leaves what it lacks to the gh account in the Office container; a failed copy stops 내 Mac 연결", async (t) => {
+  // None: nothing is copied, and the Office takes the gh account's (it says so itself, on the terminal).
+  const none = world(t);
+  const r = await none.run(script(), { env: READY });
+  assert.equal(r.code, 0, r.text);
+  assert.deepEqual(none.containerGit(), []);
+  assert.ok(none.docker().includes(GIT_IDENTITY), none.docker().join("\n"));
+  assert.equal(r.stdout.includes(AUTHOR_COPIED), false);
+
+  // The name alone: copied, and the email comes from the gh account.
+  const half = world(t);
+  assert.equal((await half.run(script(), { env: { ...READY, FAKE_GIT_NAME: "Dev One" } })).code, 0);
+  assert.deepEqual(half.containerGit(), [containerConfig("user.name", "Dev One")]);
+  assert.ok(half.docker().includes(GIT_IDENTITY));
+
+  // /usr/bin/git without the command line developer tools would only offer to install them: it is not run.
+  const noTools = world(t, { macGit: false });
+  writeFileSync(join(noTools.home, ".gitconfig"), "[user]\n\tname = Dev\n\temail = dev@example.com\n");
+  const bare = await noTools.run(script(), { env: { ...READY, FAKE_NO_CLT: "1", GIT_CONFIG_NOSYSTEM: "1" } });
+  assert.equal(bare.code, 0, bare.text);
+  assert.deepEqual(noTools.containerGit(), []);
+  assert.ok(noTools.docker().includes(GIT_IDENTITY));
+
+  // A copy the container refuses stops the step, before the guides.
+  const refused = world(t);
+  const stop = await refused.run(script(), { env: { ...READY, FAKE_GIT_NAME: "Dev", FAKE_GIT_EMAIL: "dev@example.com", FAKE_FAIL_IN: "git config --global -- user.email" } });
+  assert.equal(stop.code, 1);
+  assert.match(stop.stderr, /\[내 Mac 연결\] 단계에서 멈췄습니다/);
+  assert.equal(refused.docker().some((c) => c.endsWith(" --guide")), false);
 });
 
 // ---- E6: the Office starts again at login ----
@@ -1073,15 +1165,20 @@ const macLinkImport = exec(`container mac-link --hub ${PUBLIC}`);
 const macConnect = exec(`mac connect --hub ${PUBLIC} --name Team-MacBook-Pro`);
 /** GitHub 로그인 (D25): after the earlier Office's connection went in, so the hub tells this member's repos. */
 const ghLogin = exec(`container gh-login --hub ${PUBLIC}`);
-/** The docker calls but the claude guides' (T9), which come last. */
-const noGuides = (calls) => calls.filter((c) => !c.endsWith(" --guide"));
+/** The docker calls but the commit author's (D29) and the claude guides' (T9), which come last. */
+const noGuides = (calls) => calls.filter((c) => !c.endsWith(" --guide") && c !== GIT_IDENTITY && !c.startsWith("docker exec pazmo-office git "));
 
 test("E4: the earlier Office is stopped and its LaunchAgent removed before the container starts, and its Mac connection goes to the container before GitHub 로그인", async (t) => {
   const w = world(t);
   const old = earlierOffice(w);
   // Piped into sh, as a person runs it: none of the earlier Office's tools reads the script either.
-  const r = await w.run(script(), { pipe: true, env: { ...READY, FAKE_LOADED: "1", FAKE_OLD_ON: "1" } });
+  const r = await w.run(script(), {
+    pipe: true,
+    env: { ...READY, FAKE_LOADED: "1", FAKE_OLD_ON: "1", FAKE_GIT_NAME: "Dev Person", FAKE_GIT_EMAIL: "dev@example.com" },
+  });
   assert.equal(r.code, 0, r.text);
+  // D29: the commits keep the author the earlier Office's git gave them, this Mac's own.
+  assert.deepEqual(w.containerGit(), [containerConfig("user.name", "Dev Person"), containerConfig("user.email", "dev@example.com")]);
   const readers = w.stdinKinds().filter((line) => /^(node|launchctl|sleep) /.test(line));
   assert.ok(readers.length >= 4, readers.join("\n"));
   assert.deepEqual(readers.filter((line) => !line.endsWith(" char")), []);

@@ -10,13 +10,20 @@ import { PassThrough, Writable } from "node:stream";
 import { ensureHubTls } from "../src/hub/tls.ts";
 import { CONTAINER_MARKER, forgetContainerLogins, readClaudeToken } from "../src/runtime/container.ts";
 import { macLinkPath, readMacLink, writeMacLink } from "../src/team/mac.ts";
+import { execFileSync } from "node:child_process";
 import {
+  AUTHOR_FROM_GITHUB,
+  AUTHOR_KEPT,
+  AUTHOR_MISSING,
   certificatesOf,
   claudeLogin,
   GH_AFTER_CONNECT,
   GH_NO_REPOS,
+  ghAccountOf,
   ghLogin,
+  ghLoggedInHosts,
   ghLoginForMember,
+  gitIdentity,
   importMacLink,
   ownGitHosts,
   plainText,
@@ -411,4 +418,80 @@ test("container disconnect|uninstall run only as the first process of a containe
       return true;
     });
   assert.deepEqual(order, []);
+});
+
+// ---- D29: the commit author of the Office's git ----
+
+/** A data volume's home for git config, and its git and gh files. */
+function authorHome(t, gitconfig) {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "container-author-")));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  if (gitconfig !== undefined) writeFileSync(join(home, ".gitconfig"), gitconfig);
+  const hosts = join(home, "hosts.yml");
+  const get = (key) => {
+    try {
+      return execFileSync("git", ["config", "--global", "--get", key], { env: { HOME: home, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1" }, encoding: "utf8" }).replace(/\n$/, "");
+    } catch {
+      return null;
+    }
+  };
+  const run = (account, said = []) =>
+    gitIdentity({ home, pathEnv: process.env.PATH, ghHosts: hosts, account, say: (line) => said.push(line) });
+  return { home, hosts, get, run };
+}
+
+const HOSTS_YML = "github.example.com:\n    users:\n        dev:\n            oauth_token: gho_not_read\n    git_protocol: https\n    user: dev\ngithub.com:\n    git_protocol: https\n";
+
+test("D29: with no author in the Office's git, the gh account's name (as it is: spaces and quotes) and its GitHub noreply address become it, and only the host is said", async (t) => {
+  const a = authorHome(t);
+  writeFileSync(a.hosts, HOSTS_YML);
+  const asked = [];
+  const said = [];
+  const name = `Dev "Q" O'Neil $(x)`;
+  const result = await a.run(async (host) => (asked.push(host), { login: "dev-one", id: 4242, name }), said);
+  assert.deepEqual(result, { gitIdentity: "github" });
+  assert.deepEqual(asked, ["github.example.com"], "the first host of gh's logins");
+  assert.equal(a.get("user.name"), name);
+  assert.equal(a.get("user.email"), "4242+dev-one@users.noreply.github.example.com");
+  assert.deepEqual(said, [AUTHOR_FROM_GITHUB("github.example.com")]);
+  assert.equal(said.join("\n").includes("noreply.github.example.com"), false, "the address is not said");
+});
+
+test("D29: what the Office's git holds already (the Mac's, copied by the install line, or an earlier run's) is kept; only a missing value is taken from gh", async (t) => {
+  const both = authorHome(t, "[user]\n\tname = Mac Person\n\temail = mac@example.com\n");
+  writeFileSync(both.hosts, HOSTS_YML);
+  const said = [];
+  assert.deepEqual(await both.run(async () => assert.fail("gh is not asked"), said), { gitIdentity: "kept" });
+  assert.deepEqual(said, [AUTHOR_KEPT]);
+  assert.equal(both.get("user.email"), "mac@example.com");
+
+  const half = authorHome(t, "[user]\n\tname = Mac Person\n");
+  writeFileSync(half.hosts, HOSTS_YML);
+  assert.deepEqual(await half.run(async () => ({ login: "dev", id: 7, name: "GitHub Name" })), { gitIdentity: "github" });
+  assert.equal(half.get("user.name"), "Mac Person");
+  assert.equal(half.get("user.email"), "7+dev@users.noreply.github.example.com");
+});
+
+test("D29: a host whose account gh cannot read is passed over; an account without a name gives its login; no gh login at all leaves the author missing and says what to do", async (t) => {
+  const a = authorHome(t);
+  writeFileSync(a.hosts, HOSTS_YML);
+  assert.deepEqual(await a.run(async (host) => (host === "github.com" ? { login: "dev", id: 9, name: null } : null)), { gitIdentity: "github" });
+  assert.equal(a.get("user.name"), "dev");
+  assert.equal(a.get("user.email"), "9+dev@users.noreply.github.com");
+
+  const none = authorHome(t);
+  const said = [];
+  assert.deepEqual(await none.run(async () => assert.fail("no host to ask"), said), { gitIdentity: "missing" });
+  assert.deepEqual(said, [AUTHOR_MISSING]);
+  assert.equal(none.get("user.name"), null);
+  assert.equal(none.get("user.email"), null);
+});
+
+test("D29: gh's logins file gives its hosts in order; gh api user's answer is taken only as a plain login, a positive id and a one-line name", () => {
+  assert.deepEqual(ghLoggedInHosts(HOSTS_YML), ["github.example.com", "github.com"]);
+  assert.deepEqual(ghLoggedInHosts("Bad_Host:\n  x: 1\n"), []);
+  assert.deepEqual(ghAccountOf('{"login":"dev","id":3,"name":"A\\nB "}'), { login: "dev", id: 3, name: "A B" });
+  assert.deepEqual(ghAccountOf('{"login":"dev","id":3,"name":""}'), { login: "dev", id: 3, name: null });
+  for (const text of ["", "null", '{"login":"a b","id":1}', '{"login":"dev","id":0}', '{"login":"dev","id":"3"}', '{"id":3}'])
+    assert.equal(ghAccountOf(text), null, text);
 });

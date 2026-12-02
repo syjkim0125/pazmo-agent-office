@@ -54,6 +54,12 @@ const MAX_SCAN_BYTES = 8 * 1024 * 1024;
 // `.pazmo-office` ignores itself, but a commit must not depend on that file being there.
 const PATHSPEC = [".", ":(exclude).pazmo-office"];
 
+/** What git says when it has no author or committer for a commit (no user.name or user.email it can use). */
+const NO_AUTHOR = /Author identity unknown|Committer identity unknown|Please tell me who you are|unable to auto-detect email address|empty ident name/i;
+/** The reason a commit, merge or revert without one gives instead (D29): what the person does about it. */
+export const NO_AUTHOR_REASON =
+  "커밋 작성자(git user.name·user.email)가 없어 커밋하지 못했습니다. Mac에서 git config --global user.name과 user.email을 정한 뒤 설치 명령을 다시 실행하세요.";
+
 /** What git says when an https clone or fetch had no credentials it could use (prompts are off). */
 export const CREDENTIALS_REFUSED = /terminal prompts disabled|Authentication failed/i;
 
@@ -61,6 +67,7 @@ export const CREDENTIALS_REFUSED = /terminal prompts disabled|Authentication fai
  * `To <url>` header, so for a push the refusal is the line after it. A clone opens with `Cloning into`;
  * its credential refusal, when there is one, may follow a `remote:` line and is the line that matters. */
 function reason(text: string, command?: string): string {
+  if (NO_AUTHOR.test(text)) return NO_AUTHOR_REASON;
   const lines = text
     .split("\n")
     .map((line) => line.trim())

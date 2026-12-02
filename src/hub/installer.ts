@@ -733,7 +733,46 @@ COMMAND_EOF
     else
       office_docker exec $TERMINAL "$CONTAINER" pazmo-office mac connect --hub "$HUB" --name "\${MAC_NAME:-Mac}" <"$TTY" || return 1
     fi
+    git_author || return 1
     hub_guides
+  }
+
+  # One value of this Mac's own git configuration, read as the Office's git read it when the Office ran on the Mac
+  # (outside any repo); nothing when it has none.
+  mac_git_config() {
+    (cd / && "$MAC_GIT" config --get "$1" 2>/dev/null </dev/null) || :
+  }
+
+  # The commit author of the Office's git in the data volume (D29): this Mac's own git name and email, the ones the
+  # person's commits carried when the Office ran on the Mac, copied again on every run (a move from the earlier Office
+  # too). Each value is an argument of its own to git config in the container, never read by a shell, and is never
+  # printed. What the Mac's git lacks, or a Mac without git, the Office takes from the gh account (container
+  # git-identity), and that says so.
+  git_author() {
+    MAC_GIT="$(command -v git 2>/dev/null </dev/null || :)"
+    # Without the command line developer tools, /usr/bin/git only offers to install them: no git then.
+    case "$MAC_GIT" in
+      /usr/bin/git) xcode-select -p >/dev/null 2>&1 </dev/null || MAC_GIT="" ;;
+      /*) ;;
+      *) MAC_GIT="" ;;
+    esac
+    AUTHOR_NAME=""
+    AUTHOR_EMAIL=""
+    if [ -n "$MAC_GIT" ]; then
+      AUTHOR_NAME="$(mac_git_config user.name)"
+      AUTHOR_EMAIL="$(mac_git_config user.email)"
+    fi
+    if [ -n "$AUTHOR_NAME" ]; then
+      office_docker exec "$CONTAINER" git config --global -- user.name "$AUTHOR_NAME" </dev/null || return 1
+    fi
+    if [ -n "$AUTHOR_EMAIL" ]; then
+      office_docker exec "$CONTAINER" git config --global -- user.email "$AUTHOR_EMAIL" </dev/null || return 1
+    fi
+    if [ -n "$AUTHOR_NAME" ] && [ -n "$AUTHOR_EMAIL" ]; then
+      echo "Office의 커밋 작성자로 이 Mac의 git 이름과 이메일을 넣었습니다"
+      return 0
+    fi
+    office_docker exec "$CONTAINER" pazmo-office container git-identity >/dev/null </dev/null
   }
 
   sha256_of() {

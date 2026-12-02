@@ -243,6 +243,14 @@ D28. 컨테이너 Office의 기록 줄은 컨테이너 출력(`docker logs`)에�
 - To reverse: cheap
 - Kept true by: tests/office-container.test.mjs(E3 기록 시험), tests/team-office.test.mjs(office-in-container E3)
 
+D29. Office의 커밋 작성자(git `user.name`·`user.email`)는 이 Mac의 git 것을 쓴다. 설치 한 줄의 `내 Mac 연결`이 `mac connect` 뒤에 Mac의 `git config --get user.name`·`user.email`(repo 밖 `/`에서, Mac Office의 git이 읽던 그대로)을 읽어 Office 컨테이너의 `git config --global`(데이터 볼륨의 `/home/node/.gitconfig`)에 값마다 인자 하나로 넣고 `Office의 커밋 작성자로 이 Mac의 git 이름과 이메일을 넣었습니다`만 보인다. 실행마다 다시 넣는다(옮기기 E4도 같은 단계). Mac의 git에 둘 중 없는 값이 있거나 쓸 git이 없으면(명령줄 개발자 도구 없는 `/usr/bin/git`은 부르지 않음) 컨테이너 안 `pazmo-office container git-identity`가 그 값만 채운다: 볼륨에 이미 있으면 그대로, 없으면 gh 로그인 파일의 첫 호스트부터 `gh api user`로 읽은 계정의 이름(없으면 login)과 `<id>+<login>@users.noreply.<호스트>`를 넣고 그 사실을 한 줄로 말한다. 그것도 못 하면 고치는 법을 말하고 설치는 계속한다. 작성자가 없어 커밋·병합·되돌리기가 실패하면 Task의 이유는 git 원문 대신 `GIT_FAILED: 커밋 작성자(git user.name·user.email)가 없어 커밋하지 못했습니다. Mac에서 git config --global user.name과 user.email을 정한 뒤 설치 명령을 다시 실행하세요.`다      Status: proposed
+- Chosen: Mac의 값을 설치 때 복사, 빠진 값만 gh 계정(noreply)으로 채움, 이름·이메일은 터미널에 찍지 않음(gh 대체 때 호스트만). 볼륨의 작성자는 `mac disconnect`·`uninstall`이 지우지 않음(F4)
+- Instead of: Office가 커밋할 때마다 gh 계정에서 읽기(Mac에서 쓰던 이메일과 달라짐); Mac에 작성자가 없으면 설치를 멈추기(담당 레포가 아직 없는 팀원도 설치가 막힘); gh 계정의 공개 이메일 쓰기(대부분 비어 있고, 있으면 공개 범위가 사람마다 다름); 값을 `sh -c` 문자열로 넘기기(따옴표·`$()`가 해석됨)
+- Because: Unchanged(Task가 검증된 변경을 커밋·푸시해 넘김). QA(2026-12-02): 컨테이너 Office의 Task #17이 넘기기에서 `GIT_FAILED: Author identity unknown`으로 세 번 실패하고 멈춤. 컨테이너의 `~/.gitconfig`에는 gh의 credential helper뿐이었고, 이전에는 Mac Office가 Mac의 git 작성자로 커밋했다
+- You would notice it is wrong if: 설치 뒤 Task의 커밋 작성자가 그 Mac의 `git config user.name`·`user.email`과 다르거나, 설치 출력에 이메일이 보이거나, Mac에 작성자가 없는 팀원의 커밋 이메일이 GitHub Enterprise 계정에 이어지지 않음(GHE의 noreply 형식이 서버 설정에 따라 다를 수 있음), 작성자가 없는 Task의 실패 이유가 영어 `Author identity unknown`으로 보임
+- To reverse: cheap
+- Kept true by: tests/hub-installer.test.mjs(D29 시험 셋, E4 옮기기 시험), tests/container-setup.test.mjs(D29 시험 넷), tests/team-branch.test.mjs(D29 commitAll 시험)
+
 ## Flags
 - F1. Task 화면의 "쉬는 중" 문구(`src/hub/story-pages.ts` `waitText`, `src/hub/store.ts` `WAIT_DETAIL`)는 계획이 그대로 두는 화면인데, 이번 변경으로 틀리거나 날것이 된다. `claude: login`·`not_ready`는 여전히 "Mac 터미널에서 claude를 실행해 로그인…"이라고 하고, 새 `image`·`ca`·`network`는 "쉬는 중입니다(claude: ca)"처럼 나온다.
   - Options: (a) 그 문구가 `/mac`과 설치 한 줄을 가리키게 고치고 새 종류를 `WAIT_DETAIL`에 더함 / (b) 그대로 둠
@@ -254,3 +262,6 @@ D28. 컨테이너 Office의 기록 줄은 컨테이너 출력(`docker logs`)에�
 - F3. `/mac`의 내 Mac 표(이름·상태·마지막 확인·해제)는 320px 폭에서 가로로 스크롤되고 `해제` 칸이 잘린다. 이 브랜치 전(66a1cdc)에도 같다: 같은 Mac 두 대(이름 `Team-MacBook-Pro`)로 그린 표가 66a1cdc에서 scrollWidth 338, 지금 338(보이는 폭 256). 계획의 narrow 기준(설치 확인 칸과 Mac 줄에 가로 스크롤 없음)에 걸린다.
   - Options: (a) `/team`처럼 좁은 화면에서 표를 줄마다 쌓기(`table.stack`과 칸 이름) / (b) 그대로 두고 narrow 기준에서 `/mac` 표를 뺌
   - Blocks: Quality bar narrow(Q18)의 `/mac` 표. E1~E9는 아님.
+- F4. Office 데이터 볼륨에 둔 커밋 작성자(이 Mac 팀원의 git 이름·이메일, 또는 gh 계정 이름과 noreply 주소, D29)는 계획의 Personal data 줄(claude·GitHub 토큰, `mac disconnect`가 지움)에 없다. 지금은 `mac disconnect`·`uninstall`이 지우지 않고 남긴다(같은 이름·이메일이 남는 repo 사본처럼).
+  - Options: (a) 그대로 남김 / (b) `mac disconnect`·`uninstall`이 볼륨의 `user.name`·`user.email`도 지움
+  - Blocks: 없음. Personal data 줄을 정할 때 함께 정합니다.
