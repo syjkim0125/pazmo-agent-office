@@ -205,9 +205,11 @@
         "Unchanged",
         "E5"
       ],
-      "status": "todo",
-      "commits": [],
-      "note": ""
+      "status": "built",
+      "commits": [
+        "2e35eee"
+      ],
+      "note": "D30. F5(Task 실패 문구 RUNNER_LOGIN·NOT_READY) 열림."
     },
     {
       "id": "T13",
