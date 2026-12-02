@@ -3,7 +3,7 @@
   "base": "9284def",
   "examples": {
     "E1": {
-      "status": "failed",
+      "status": "passed",
       "rounds": 1
     },
     "E2": {
@@ -11,11 +11,11 @@
       "rounds": 0
     },
     "E3": {
-      "status": "failed",
+      "status": "passed",
       "rounds": 1
     },
     "E4": {
-      "status": "todo",
+      "status": "not run",
       "rounds": 0
     },
     "E5": {
@@ -23,7 +23,7 @@
       "rounds": 0
     },
     "E6": {
-      "status": "todo",
+      "status": "not run",
       "rounds": 0
     },
     "E7": {
@@ -35,7 +35,11 @@
       "rounds": 0
     },
     "E9": {
-      "status": "todo",
+      "status": "passed",
+      "rounds": 0
+    },
+    "Unchanged": {
+      "status": "failed",
       "rounds": 0
     }
   },
