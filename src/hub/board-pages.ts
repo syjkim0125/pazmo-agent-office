@@ -73,6 +73,14 @@ const boardHref = (base: Base, f: Filters) => {
   return q ? `${base}?${q}` : base;
 };
 
+/** E10: after the PL approved the result, the Story's card reads 머지 중 while the PL's Office merges each repo. */
+const MERGING = "머지 중";
+/** A Story's word and color on the Story board: 머지 중 (running) once approved, else its stage word (E10). */
+const storyWord = (s: BoardStory): { label: string; tone: Tone } =>
+  s.merging ? { label: MERGING, tone: "run" } : { label: storyStateLabel(s.state), tone: tone("story", s.state) };
+/** A Story that still waits for its PL's result approval (one being merged no longer does, E10). */
+const awaitsApproval = (s: BoardStory) => s.state === "awaiting_g4" && !s.merging;
+
 /** A taken card takes its state's color; a merged one is quiet (done); a card nobody holds has no color. */
 const cardTone = (c: BoardCard): Tone | null => (TAKEN.has(c.state) ? tone("task", c.state) : c.state === "merged" || c.state === "passed" ? "done" : null);
 
@@ -174,10 +182,11 @@ function progressOf(s: BoardStory): string {
 function storyCard(s: BoardStory): string {
   const { stopped } = counts(s);
   const gone = s.state === "cancelled";
-  const cls = gone ? "gone" : stopped ? "stop" : tone("story", s.state);
+  const w = storyWord(s);
+  const cls = gone ? "gone" : stopped ? "stop" : w.tone;
   const stop = stopped ? `<p class="sflag"><span class="pill stop">멈춘 Task ${stopped}</span></p>` : "";
   // A cancelled Story is quiet: a plain word, and what it had instead of a progress bar.
-  const word = gone ? pill(storyStateLabel(s.state)) : pill(storyStateLabel(s.state), tone("story", s.state));
+  const word = gone ? pill(w.label) : pill(w.label, w.tone);
   return `<li class="scard ${cls}" data-story="${s.number}">${stop}<p class="kind">Story #${s.number}</p><a class="stitle" href="/stories/${esc(s.id)}">${esc(s.title)}</a><p>${word}</p><p class="sprog">${progressOf(s)}</p><p class="speople">${people(s)}</p></li>`;
 }
 /** A Story published but not opened yet: a draft in 기획 중 with its Tasks ready to open. */
@@ -200,7 +209,7 @@ const waitLink = (href: string, title: string, story?: number) =>
 
 /**
  * What waits on the viewer, from what the board already shows, in every project whatever chip is chosen: a Story of
- * theirs waiting for its result approval, a stopped Task they hold or that belongs to a Story they lead, and a plan of
+ * theirs waiting for its result approval (not one already approved and being merged, E10), a stopped Task they hold or that belongs to a Story they lead, and a plan of
  * theirs waiting for their answer or stopped. Nothing is cut (D44): things with the same state word share one row
  * (the word, how many, and why once when they all wait for the same reason) with their titles as links; stopped ones
  * first, then plans waiting for an answer, then approvals. Read-only: each link only leads to the page where the
@@ -211,7 +220,7 @@ function waitingOnMe(me: Member, v: BoardView, f: Filters): string {
   for (const p of v.projects)
     for (const s of p.stories) {
       const lead = s.pl.id === me.id;
-      if (lead && s.state === "awaiting_g4") items.push({ rank: 2, tone: "need", word: storyStateLabel(s.state), why: AWAITING_G4_BOARD, link: waitLink(`/stories/${s.id}`, s.title) });
+      if (lead && awaitsApproval(s)) items.push({ rank: 2, tone: "need", word: storyStateLabel(s.state), why: AWAITING_G4_BOARD, link: waitLink(`/stories/${s.id}`, s.title) });
       for (const c of s.cards)
         if (STOPPED.has(c.state) && (lead || c.assignee?.id === me.id))
           items.push({
@@ -250,7 +259,7 @@ const NEED_FLAG = '<span class="flag need" role="img" aria-label="승인 대기 
 /**
  * The project chips (D44), only with two or more projects: 전체, then each project with how many Stories (web plans
  * too) it shows under the filters, and a mark: a square when a Task of it stopped, else a round dot when a Story of it
- * waits for its result approval. A chip keeps the filters; it wraps onto more lines on a phone instead of sliding sideways.
+ * waits for its result approval (not once approved, E10). A chip keeps the filters; it wraps onto more lines on a phone instead of sliding sideways.
  */
 function chips(me: Member, base: Base, v: BoardView, f: Filters): string {
   if (v.projects.length < 2) return "";
@@ -260,7 +269,7 @@ function chips(me: Member, base: Base, v: BoardView, f: Filters): string {
   const each = v.projects.map((p) => {
     const n = p.stories.length + plansOf(me, v, p).length;
     all += n;
-    const flag = p.stories.some((s) => counts(s).stopped) ? STOP_FLAG : p.stories.some((s) => s.state === "awaiting_g4") ? NEED_FLAG : "";
+    const flag = p.stories.some((s) => counts(s).stopped) ? STOP_FLAG : p.stories.some(awaitsApproval) ? NEED_FLAG : "";
     return chip(p.project.id, p.project.name, n, flag);
   });
   // The visible 프로젝트 label repeats the nav's name, so screen readers hear it once (from aria-label).

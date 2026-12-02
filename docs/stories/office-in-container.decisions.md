@@ -275,6 +275,14 @@ D32. `mac disconnect`와 `uninstall`(Mac 쪽 `~/.pazmo/bin/pazmo-office`가 일�
 - To reverse: cheap (설치 한 줄을 다시 실행하면 작성자를 다시 넣음)
 - Kept true by: tests/container-setup.test.mjs(H8 forgetContainerLogins 시험, container disconnect|uninstall 시험), tests/team-mac-cli.test.mjs(container disconnect 시험의 문구)
 
+D33. 결과 승인 뒤 머지 동안의 Story 보드 카드(E10)는 새로 저장하는 상태 없이, 허브가 이미 가진 승인 기록(`hub_story_finish.approval`, Story 화면의 `결과가 승인됐습니다…`와 PL Office의 머지 목록이 읽는 것)으로 정한다: 상태가 `awaiting_g4`이고 승인이 있으면 카드의 글자는 `머지 중`, 색은 진행(run)이다. 카드는 머지가 끝날 때까지 `승인 대기` 칸(단계)에 그대로 있고 그 칸의 개수에도 든다. 그 Story는 PL의 확인할 것에 `승인 대기` 줄로 나오지 않고, 프로젝트 칩의 `승인 대기 있음` 점도 만들지 않는다. 사람이 머지할 PR이 남았을 때(handed)와 머지가 계속 실패할 때(problem)도 `머지 중`이다. 승인이 끝나면(Task 추가, 다시 검사 실패, 취소) 원래 글자로 돌아가고, 머지가 끝나면 지금처럼 `완료`다      Status: proposed
+- Chosen: 승인 기록에서 끌어낸 `머지 중`(run), 칸은 `승인 대기` 그대로, 확인할 것·칩에서 뺌, handed·problem도 `머지 중`
+- Instead of: Story 상태에 `merging`을 새로 저장(같은 사실을 두 곳에 둠, 마이그레이션); 카드를 `완료` 칸이나 새 칸으로 옮김(다섯 단계 D43이 바뀜); handed일 때 `사람 머지 대기`를 따로 보임(계획에 없는 글자, 그 사람을 보드가 모름)
+- Because: H11(E10), D48·D49(승인 기록과 머지 보고)
+- You would notice it is wrong if: 승인한 Story 카드가 여전히 `승인 대기`이거나 PL의 확인할 것에 남거나, 승인을 기다리는 Story가 `머지 중`으로 보이거나, 머지가 끝난 Story가 `완료` 칸으로 가지 않음
+- To reverse: cheap
+- Kept true by: tests/hub-board-page.test.mjs(E10 시험 두 개)
+
 ## Flags
 - F1. Task 화면의 "쉬는 중" 문구(`src/hub/story-pages.ts` `waitText`, `src/hub/store.ts` `WAIT_DETAIL`)는 계획이 그대로 두는 화면인데, 이번 변경으로 틀리거나 날것이 된다. `claude: login`·`not_ready`는 여전히 "Mac 터미널에서 claude를 실행해 로그인…"이라고 하고, 새 `image`·`ca`·`network`는 "쉬는 중입니다(claude: ca)"처럼 나온다.
   - Options: (a) 그 문구가 `/mac`과 설치 한 줄을 가리키게 고치고 새 종류를 `WAIT_DETAIL`에 더함 / (b) 그대로 둠
@@ -295,3 +303,6 @@ D32. `mac disconnect`와 `uninstall`(Mac 쪽 `~/.pazmo/bin/pazmo-office`가 일�
 - F5. Task 화면의 멈춘 이유(`src/hub/story-pages.ts` `FAILURES`, `plainFailure`)는 계획이 그대로 두는 화면인데, 이번 변경으로 틀린다. 컨테이너 Office가 6시간 넘게 claude 로그인·실행기 문제로 Task를 멈추면(`RUNNER_LOGIN`·`RUNNER_NOT_READY`, `src/team/executor.ts` `ACCOUNT_CODES`) 여전히 "Mac 터미널에서 claude를 실행해 로그인한 뒤 다시 시도하세요"·"Mac에서 claude 설치와 로그인을 확인한 뒤"라고 한다. H6은 "쉬는 중" 문구만 말한다.
   - Options: (a) 그 두 문구도 D30처럼 `내 Mac 화면`의 설치 명령을 다시 실행한 뒤 다시 시도하라고 고침 / (b) 그대로 둠
   - Blocks: 없음. E1~E10은 아님.
+- F6. 결과 승인 뒤 머지 동안 Story 보드 카드는 `머지 중`이지만(E10, D33), 계획이 그대로 두는 Story 화면 머리의 상태 글자와 `/tasks`(모든 Task) 보드의 Story 줄 머리 글자는 여전히 `승인 대기`다(Story 화면 본문은 `결과가 승인됐습니다. PL의 Mac이 레포마다 머지하고 있습니다.`라고 함). 같은 Story가 화면마다 다른 글자로 보인다.
+  - Options: (a) 두 곳도 승인 뒤에는 `머지 중`(run)으로 보임(Story 화면의 단계 줄은 `승인 대기`에 그대로) / (b) 그대로 둠(E10은 Story 보드 카드만 말함)
+  - Blocks: 없음. E10의 Story 보드 카드는 만들었습니다.
