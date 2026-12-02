@@ -212,7 +212,7 @@ main{padding:16px 14px 48px}section{padding:18px}
 .cols{grid-template-columns:minmax(0,1fr);gap:16px}.col:has(>.cards:empty){flex-direction:row;align-items:center;justify-content:space-between;padding:6px 10px}.col:has(>.cards:empty) h3{flex:1}.col .cards:empty{display:none}
 .progress{margin-left:0;width:100%}
 .stages{flex-direction:column;align-items:stretch;gap:16px}.stage{flex:none}.stage:has(>.scards:empty){flex-direction:row;align-items:center;justify-content:space-between;padding:6px 10px}.stage:has(>.scards:empty) h3{flex:1}.stage>.scards:empty{display:none}.steps{font-size:12px}
-table.stack thead{display:none}table.stack,table.stack tbody,table.stack tr,table.stack td{display:block}table.stack tr{padding:10px 0;border-bottom:1px solid var(--line)}table.stack td{border:0;padding:3px 0}table.stack td[data-label]::before{content:attr(data-label) " ";color:var(--muted);font-size:13px}}
+table.stack thead{display:none}table.stack,table.stack tbody,table.stack tr,table.stack td{display:block}table.stack tr{padding:10px 0;border-bottom:1px solid var(--line)}table.stack td{border:0;padding:3px 0;overflow-wrap:anywhere}table.stack td[data-label]::before{content:attr(data-label) " ";color:var(--muted);font-size:13px}}
 @media (pointer:coarse){button.info{width:44px;height:44px;min-height:44px}.brand,summary,label:has(>input[type=checkbox]),.refresh,.cards>li:not(.card)>a{min-height:44px}nav a,.tabs a,a.person{min-width:44px;justify-content:center}.story-title{padding-block:8px}summary{padding-block:10px}}
 @media (any-pointer:coarse){.chips a,.filter,.flabel{min-height:44px}}
 p.alert{padding:10px 12px;border-radius:8px;background:var(--stop-bg);color:var(--stop);font-weight:600}
@@ -594,7 +594,10 @@ function setupPanel(me: Member, csrf: string, v: SetupView): string {
     : "";
   return `<section aria-labelledby="setup-title"><h2 id="setup-title">설치 확인</h2>${head}<ul class="work">${rows}</ul>${self}</section>`;
 }
-/** `setup`: the member's setup check, on a hub that installs a Mac in one line; null elsewhere (nothing is gated there). */
+/**
+ * `setup`: the member's setup check, on a hub that installs a Mac in one line; null elsewhere (nothing is gated there).
+ * On a phone each row of the Mac table stacks, its cells named by `data-label` like /team's (H7).
+ */
 export function mac(
   me: Member,
   csrf: string,
@@ -607,8 +610,8 @@ export function mac(
     : `<section><h1>이 Mac 연결</h1><p>${lns("이 허브는 사내 인증서를 써서 설치 한 줄을 쓸 수 없습니다.", '지금처럼 <a href="/start">내 Office 연결</a>(/start)로 레포마다 연결하세요.')}</p></section>`;
   const off = o.macs.some((k) => k.state === "off");
   const table = o.macs.length
-    ? `<div class="scroll"><table><thead><tr><th>이름</th><th>상태</th><th>마지막 확인</th><th></th></tr></thead><tbody>${o.macs
-        .map((k) => `<tr><td>${esc(k.name)}</td><td><span class="pill">${esc(macState(k))}</span>${versionLine(officeVersionText(k.office, o.officeCommit ?? null, { reason: true }))}</td><td>${ago(k.lastSeen)}</td><td>${button(`/macs/${k.id}/revoke`, csrf, "해제", "secondary")}</td></tr>`)
+    ? `<div class="scroll"><table class="stack"><thead><tr><th>이름</th><th>상태</th><th>마지막 확인</th><th></th></tr></thead><tbody>${o.macs
+        .map((k) => `<tr><td data-label="이름">${esc(k.name)}</td><td data-label="상태"><span class="pill">${esc(macState(k))}</span>${versionLine(officeVersionText(k.office, o.officeCommit ?? null, { reason: true }))}</td><td data-label="마지막 확인">${ago(k.lastSeen)}</td><td>${button(`/macs/${k.id}/revoke`, csrf, "해제", "secondary")}</td></tr>`)
         .join("")}</tbody></table></div>${off ? '<p class="muted">Mac에서 설치 명령을 다시 실행하면 켜집니다.</p>' : ""}`
     : '<p class="muted">연결된 Mac이 없습니다.</p>';
   const setup = o.setup ? setupPanel(me, csrf, o.setup) : "";

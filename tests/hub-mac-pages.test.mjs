@@ -411,7 +411,10 @@ test("/mac lists my Macs with name, state, last check and a revoke button, and s
 
   const mac = h.pair(b.member, "회사 맥북");
   const waiting = (await h.get("/mac", b)).text;
-  assert.match(waiting, /<td>회사 맥북<\/td>/);
+  assert.match(waiting, /<td data-label="이름">회사 맥북<\/td>/);
+  assert.match(waiting, /<table class="stack"><thead><tr><th>이름<\/th><th>상태<\/th><th>마지막 확인<\/th><th><\/th><\/tr><\/thead>/, "H7: on a phone each row stacks like /team's");
+  assert.match(waiting, /<td data-label="상태"><span class="pill">꺼짐<\/span>/);
+  assert.match(waiting, /<td data-label="마지막 확인">아직 없음<\/td><td><form class="inline"/, "the revoke cell has no label, its button says what it does");
   assert.match(waiting, /꺼짐/);
   assert.match(waiting, /아직 없음/, "no heartbeat yet");
   assert.match(waiting, /Mac에서 설치 명령을 다시 실행하면 켜집니다/);

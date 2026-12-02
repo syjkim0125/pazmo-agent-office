@@ -259,6 +259,14 @@ D30. Task 화면과 내 할 일(`/me`)의 "쉬는 중" 문구는 실행기가 �
 - To reverse: cheap
 - Kept true by: tests/hub-story-pages.test.mjs(inTime·waitText 시험, office-in-container H6 시험), tests/hub-store-mac.test.mjs(macWait 시험)
 
+D31. `/mac`의 내 Mac 표는 `/team`과 같은 `table.stack`이다: 860px 이하에서 머리줄을 감추고 줄마다 `이름`·`상태`·`마지막 확인`을 칸 이름과 함께 쌓고, `해제` 버튼 칸은 이름 없이 그 아래에 둔다(버튼 글자 `해제` 그대로). 쌓인 칸은 끊을 곳 없는 긴 글자(긴 Mac 이름 등)를 아무 데서나 줄바꿈한다(`overflow-wrap:anywhere`); 이것은 같은 `table.stack`을 쓰는 `/team`과 내 로그인(`/account`) 표의 좁은 화면에도 적용된다. 넓은 화면은 지금 그대로다      Status: proposed
+- Chosen: `/team`·내 로그인 표와 같은 쌓기 규칙과 칸 이름, 쌓인 칸의 긴 낱말 줄바꿈
+- Instead of: `/mac` 전용 카드 목록(같은 일을 하는 두 번째 규칙); 가로 스크롤을 두고 `해제` 칸을 앞으로 옮김(H7은 가로 스크롤 없음); `해제` 칸에도 칸 이름(버튼 글자가 이미 무엇을 하는지 말함)
+- Because: H7(F3의 (a): 320px에서 줄마다 쌓아 가로 스크롤과 잘림이 없게), Quality bar narrow(320px, 글자 200%)
+- You would notice it is wrong if: 320px(또는 160px, 글자 200%에 해당)에서 `/mac` 표가 가로로 스크롤되거나 `해제` 버튼이 잘리거나, 넓은 화면의 `/mac` 표가 바뀌었거나, `/team`·`/account` 표가 좁은 화면에서 짧은 낱말 중간에서 끊김
+- To reverse: cheap
+- Kept true by: tests/hub-mac-pages.test.mjs(/mac lists my Macs 시험의 H7 단언)
+
 ## Flags
 - F1. Task 화면의 "쉬는 중" 문구(`src/hub/story-pages.ts` `waitText`, `src/hub/store.ts` `WAIT_DETAIL`)는 계획이 그대로 두는 화면인데, 이번 변경으로 틀리거나 날것이 된다. `claude: login`·`not_ready`는 여전히 "Mac 터미널에서 claude를 실행해 로그인…"이라고 하고, 새 `image`·`ca`·`network`는 "쉬는 중입니다(claude: ca)"처럼 나온다.
   - Options: (a) 그 문구가 `/mac`과 설치 한 줄을 가리키게 고치고 새 종류를 `WAIT_DETAIL`에 더함 / (b) 그대로 둠
