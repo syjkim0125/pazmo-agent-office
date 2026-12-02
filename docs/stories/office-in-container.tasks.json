@@ -242,9 +242,11 @@
       "serves": [
         "E5"
       ],
-      "status": "todo",
-      "commits": [],
-      "note": ""
+      "status": "built",
+      "commits": [
+        "d544e34"
+      ],
+      "note": "runnersUsable 파일 확인, claude 호출 없음."
     },
     {
       "id": "T16",
