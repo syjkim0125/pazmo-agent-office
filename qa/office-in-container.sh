@@ -3,7 +3,9 @@
 # Run: BASE_URL=https://<QA 허브> QA_SECRETS=<folder> bash qa/office-in-container.sh <scenario>...
 #   QA_SECRETS: a folder outside the repository with <role>.pw (one line, mode 600) for the test members below.
 #   Scenarios that read a test home take its paths from the environment (see each function). Without arguments it runs
-#   the checks that need no test home: Q12 Q13.
+#   the checks that need no test home: Q12 Q13. Others: Q1 Q2 Q3 Q4 Q5 Q6 Q9 Q10 Q11 Q16 Q17, and Q7a..Q7d as
+#   Q7<case>:broken (after the runner broke the Office and started a plan) then Q7<case>:fixed (after the shown fix).
+#   Q17 scans through qa/office-in-container-proxy.mjs, which sends the member's session to the pinned axe CLI.
 # The script checks the QA Hub and the test Offices the runner set up: it never deploys a Hub or runs an install line.
 set -u
 BASE_URL="${BASE_URL:?set BASE_URL}"
@@ -102,9 +104,163 @@ q13() { local repo="${QA_Q13_REPO:?set QA_Q13_REPO}" n rid
   sleep 185
   reject_row Q13 member2 "Office 켜짐"; }
 
+
+# ---- Scenarios that read a test home --------------------------------------------------------------------------------
+# Common environment: QA_HOME (test home, default /tmp/pq), QA_NAME (default pazmo-qa), QA_COMMIT_A, QA_COMMIT_B (40
+# characters), QA_WAIT (seconds for "within minutes", default 900).
+QA_HOME="${QA_HOME:-/tmp/pq}"; QA_NAME="${QA_NAME:-pazmo-qa}"; QA_WAIT="${QA_WAIT:-900}"
+ROWS=("Mac 연결됨" "Office 켜짐" "실행기 준비됨" "담당 레포 연결됨")
+# dk ...: docker of that test home's VM (never this Mac's own Office VM), with an empty client config.
+dk() { mkdir -p "$TMPQ/docker"; DOCKER_CONFIG="$TMPQ/docker" docker --host "unix://$QA_HOME/.colima/$QA_NAME/docker.sock" "$@"; }
+short() { printf '%s' "${1:0:7}"; }
+# wait_absent <id> <role> <path> <text> <seconds>: the page text does not show it at any 15 s poll for that long.
+hold_absent() { local end=$((SECONDS + $5)) out
+  while :; do out=$(fetch_as "$2" "$3" | plain)
+    if grep -qF -- "$4" <<<"$out"; then echo "FAIL $1 $3: shows \"$4\" within $5 s"; failed=1; return; fi
+    [ $SECONDS -ge $end ] && { echo "PASS $1 $3: no \"$4\" for $5 s"; return; }
+    sleep 15; done; }
+# wait_row_not <id> <role> <check name> <seconds> <text>: polls until the check is not 통과 and its reason shows text.
+wait_row_not() { local end=$((SECONDS + $4)) s
+  while :; do s=$(row_state "$2" "$3")
+    if [ "${s%% | *}" != 통과 ] && grep -qF -- "$5" <<<"$s"; then echo "PASS $1 /mac $3: $s"; return; fi
+    [ $SECONDS -ge $end ] && { echo "FAIL $1 /mac $3: \"$s\" after $4 s, expected not 통과 with \"$5\""; failed=1; return; }
+    sleep 10; done; }
+four_rows_pass() { local n; for n in "${ROWS[@]}"; do wait_row "$1" pl "$n" 통과 "$QA_WAIT"; done; }
+# ai_question <id> <plan id> <seconds>: the plan page shows its AI 질문 stage with the questions posted ("2/5단계 · AI
+# 질문 질문 …"). The stage list always names every stage, and "2/5단계 · AI 질문 기획 대기" is a plan no Office has taken.
+AIQ_MARK="단계 · AI 질문 질문"
+ai_question() { local end=$((SECONDS + $3)) out
+  while :; do out=$(fetch_as pl "/plans/$2" | plain)
+    if grep -qF "$AIQ_MARK" <<<"$out"; then echo "PASS $1 /plans/$2: $(grep -oE "[0-9]+/[0-9]+$AIQ_MARK" <<<"$out" | head -1)"; return; fi
+    [ $SECONDS -ge $end ] && { echo "FAIL $1 /plans/$2: not at AI 질문 after $3 s ($(grep -oE '[0-9]+/[0-9]+단계 · [^ ]+( [^ ]+)?' <<<"$out" | head -1))"; failed=1; return; }
+    sleep 15; done; }
+
+# Q1: QA_Q1_LOG (the install line's whole terminal output), QA_Q1_EXIT (its exit code), QA_BREW_BEFORE (folder with
+# formula.before and cask.before: `brew list --formula` / `--cask` before the install line).
+q1() { local log="${QA_Q1_LOG:?}" prev=0 n line added
+  for n in "필요한 프로그램 설치" "Office 준비" "Claude 로그인" "GitHub 로그인" "내 Mac 연결"; do
+    line=$(grep -nF -- "$n" "$log" | head -1 | cut -d: -f1)
+    if [ -z "$line" ]; then echo "FAIL Q1 install: no step \"$n\""; failed=1
+    elif [ "$line" -le "$prev" ]; then echo "FAIL Q1 install: step \"$n\" (line $line) out of order"; failed=1
+    else echo "PASS Q1 install: step \"$n\" at line $line"; prev=$line; fi; done
+  if [ "${QA_Q1_EXIT:?}" = 0 ]; then echo "PASS Q1 install: exit 0"; else echo "FAIL Q1 install: exit $QA_Q1_EXIT"; failed=1; fi
+  added=$( { comm -13 "${QA_BREW_BEFORE:?}/formula.before" <(brew list --formula); comm -13 "$QA_BREW_BEFORE/cask.before" <(brew list --cask); } | grep -vxE 'colima|docker' | tr '\n' ' ')
+  if [ -z "$added" ]; then echo "PASS Q1 brew: nothing new besides colima, docker"; else echo "FAIL Q1 brew: new $added"; failed=1; fi
+  four_rows_pass Q1; }
+
+# Q2, Q16: QA_PLAN_ID (the plan started with POST /projects/<id>/plans).
+q2() { ai_question Q2 "${QA_PLAN_ID:?}" "$QA_WAIT"; }
+q16() { ai_question Q16 "${QA_PLAN_ID:?}" "$QA_WAIT"
+  if dk logs "$QA_NAME" 2>&1 | grep -qiE 'apiKeySource'; then echo "FAIL Q16 docker logs: $(dk logs "$QA_NAME" 2>&1 | grep -iE 'apiKeySource' | head -1)"; failed=1
+  else echo "PASS Q16 docker logs: no apiKeySource block"; fi; }
+
+# Q3: the Hub announces QA_COMMIT_B; the Office was on A and idle.
+q3() { local b; b=$(short "${QA_COMMIT_B:?}")
+  wait_text Q3 pl /mac "Office $b · 허브와 같음" "${QA_Q3_WAIT:-3600}"
+  expect_as Q3 admin /team 200 "Office $b · 허브와 같음"
+  expect_row Q3 pl "Office 켜짐" 통과
+  if dk inspect -f '{{.Config.Image}}' "$QA_NAME" 2>/dev/null | grep -qF "localhost:5000/pazmo-office:$QA_COMMIT_B"; then
+    echo "PASS Q3 container image: localhost:5000/pazmo-office:$QA_COMMIT_B"
+  else echo "FAIL Q3 container image: $(dk inspect -f '{{.Config.Image}}' "$QA_NAME" 2>&1)"; failed=1; fi
+  if dk logs "$QA_NAME" 2>&1 | grep -F "Office $b" | grep -qF 켜짐; then echo "PASS Q3 docker logs: $(dk logs "$QA_NAME" 2>&1 | grep -F "Office $b" | grep -F 켜짐 | tail -1)"
+  else echo "FAIL Q3 docker logs: no \"Office $b … 켜짐\" line"; failed=1; fi; }
+
+# Q4: Q3 done (Office on B); the runner switched the Hub to QA_COMMIT_A while the Office works on QA_PLAN_ID.
+q4() { local a b; a=$(short "${QA_COMMIT_A:?}"); b=$(short "${QA_COMMIT_B:?}")
+  wait_text Q4 pl /mac "Office $b · 일이 끝나면 새 버전으로 바뀜" 300
+  expect_as Q4 admin /team 200 "Office $b · 일이 끝나면 새 버전으로 바뀜"
+  ai_question Q4 "${QA_PLAN_ID:?}" "$QA_WAIT"
+  wait_text Q4 pl /mac "Office $a · 허브와 같음" "${QA_Q4_WAIT:-3600}"
+  expect_as Q4 admin /team 200 "Office $a · 허브와 같음"; }
+
+# Q7 broken/fixed per case a b c d: QA_PLAN_ID is the plan started after the Office was broken.
+q7_text() { case "$1" in a) echo "Office 이미지가 없습니다." ;; b|c) echo "아직: claude 토큰이 없거나 만료됐습니다" ;; d) echo "아직: 회사 인증서가 없어 Claude에 연결하지 못합니다" ;; esac; }
+q7_broken() { local id="Q7$1" cmd
+  wait_row_not "$id" pl "실행기 준비됨" "$QA_WAIT" "$(q7_text "$1")"
+  if [ "$1" = a ]; then expect_row "$id" pl "실행기 준비됨" "$(row_state pl "실행기 준비됨" | sed 's/ | .*//')" "curl -fsSL $BASE_URL/install.sh | sh"; fi
+  cmd=$(fetch_as pl /mac | perl -0ne 'if (/<b>실행기 준비됨<\/b>.*?<\/li>/s) { my $r=$&; print "$2\n" while $r=~/<(code|pre)[^>]*>([^<]+)<\/\1>/g }' | head -1)
+  if [ -n "$cmd" ]; then echo "PASS $id /mac 실행기 준비됨: command \"$cmd\""; else echo "FAIL $id /mac 실행기 준비됨: no command shown"; failed=1; fi
+  hold_absent "$id" pl "/plans/${QA_PLAN_ID:?}" "$AIQ_MARK" "${QA_HOLD:-300}"; }
+q7_fixed() { wait_row "Q7$1" pl "실행기 준비됨" 통과 "$QA_WAIT"; ai_question "Q7$1" "${QA_PLAN_ID:?}" "$QA_WAIT"; }
+
+# Q9: the "자세한 이유" of a stopped plan (QA_PLAN_ID) or Task page (QA_TASK_PATH, e.g. /tasks/<id>): its last line is
+# "Office <short commit>", the same commit as the Mac line on /mac.
+q9() { local path stopped last mac end=$((SECONDS + QA_WAIT))
+  if [ -n "${QA_TASK_PATH:-}" ]; then path=$QA_TASK_PATH; else path="/plans/${QA_PLAN_ID:?}"; fi
+  while :; do last=$(fetch_as pl "$path" | perl -0ne 'if (/<summary>자세한 이유<\/summary>\s*<pre[^>]*>(.*?)<\/pre>/s) { my @l=grep { /\S/ } split /\n/, $1; print $l[-1] }')
+    [ -n "$last" ] && break
+    [ $SECONDS -ge $end ] && { echo "FAIL Q9 $path: no 자세한 이유 after $QA_WAIT s"; failed=1; return; }
+    sleep 15; done
+  mac=$(fetch_as pl /mac | plain | grep -oE 'Office [0-9a-f]{7} ·' | head -1 | sed 's/ ·$//')
+  if [[ "$last" =~ ^Office\ [0-9a-f]{7}$ ]] && [ "$last" = "$mac" ]; then echo "PASS Q9 $path: 자세한 이유 last line \"$last\", /mac \"$mac\""
+  else echo "FAIL Q9 $path: 자세한 이유 last line \"$last\", /mac \"$mac\""; failed=1; fi; }
+
+# Q10: QA_HOME=/tmp/pq10 set up with the host hook, plugins, Docker config and tool shims; QA_PLAN_ID started after.
+q10() { local f; four_rows_pass Q10; ai_question Q10 "${QA_PLAN_ID:?}" "$QA_WAIT"
+  for f in host-hook-ran host-tool-ran; do
+    if [ -e "$QA_HOME/$f" ]; then echo "FAIL Q10 $QA_HOME/$f: exists ($(tr '\n' ' ' <"$QA_HOME/$f"))"; failed=1
+    else echo "PASS Q10 $QA_HOME/$f: absent"; fi; done; }
+
+# Q5, Q6: QA_HOME=/tmp/pq5; QA_INSTALL_LOG (that install line's output); QA_MAC_NAME (the earlier Office's Mac name).
+earlier_status() { node scripts/qa-earlier-office.mjs status --home "$QA_HOME" 2>&1; }
+q6() { local log="${QA_INSTALL_LOG:?}" st
+  if grep -qF "옛 Office가 일하는 중이라 옮기지 않았습니다. 일이 끝난 뒤 설치 한 줄을 다시 실행하세요" "$log"; then
+    echo "PASS Q6 install: 옛 Office가 일하는 중이라 옮기지 않았습니다. 일이 끝난 뒤 설치 한 줄을 다시 실행하세요"
+  else echo "FAIL Q6 install: no \"옛 Office가 일하는 중이라 옮기지 않았습니다…\""; failed=1; fi
+  st=$(earlier_status); echo "INFO Q6 earlier status: $(tr '\n' ' ' <<<"$st" | cut -c1-400)"
+  if grep -qE "${QA_EARLIER_RUNNING:-running|working|일하는 중}" <<<"$st"; then echo "PASS Q6 earlier Office: still running"
+  else echo "FAIL Q6 earlier Office: not running"; failed=1; fi
+  if grep -F bootout "$QA_HOME/launchctl.log" 2>/dev/null | grep -qF com.pazmo.office; then echo "FAIL Q6 launchctl.log: bootout of com.pazmo.office"; failed=1
+  else echo "PASS Q6 launchctl.log: no bootout of com.pazmo.office"; fi
+  if dk ps --format '{{.Names}}' 2>/dev/null | grep -qx "$QA_NAME"; then echo "FAIL Q6 test VM: $QA_NAME container running"; failed=1
+  else echo "PASS Q6 test VM: no $QA_NAME container running"; fi; }
+q5() { local log="${QA_INSTALL_LOG:?}" t st n
+  for t in "이미 이 허브에 연결된 Mac입니다" "다시 짝짓지 않습니다"; do
+    if grep -qF "$t" "$log"; then echo "PASS Q5 install: $t"; else echo "FAIL Q5 install: no \"$t\""; failed=1; fi; done
+  st=$(earlier_status); echo "INFO Q5 earlier status: $(tr '\n' ' ' <<<"$st" | cut -c1-400)"
+  if grep -qE "${QA_EARLIER_RUNNING:-running|working|일하는 중}" <<<"$st"; then echo "FAIL Q5 earlier Office: still running"; failed=1
+  else echo "PASS Q5 earlier Office: no process"; fi
+  if grep -F bootout "$QA_HOME/launchctl.log" 2>/dev/null | grep -qF com.pazmo.office; then echo "PASS Q5 launchctl.log: $(grep -F bootout "$QA_HOME/launchctl.log" | grep -F com.pazmo.office | head -1)"
+  else echo "FAIL Q5 launchctl.log: no bootout of com.pazmo.office"; failed=1; fi
+  n=$(fetch_as admin /team | plain | grep -oF -- "${QA_MAC_NAME:?}" | wc -l | tr -d ' ')
+  if [ "$n" = 1 ]; then echo "PASS Q5 /team: one Mac $QA_MAC_NAME"; else echo "FAIL Q5 /team: $QA_MAC_NAME shown $n times"; failed=1; fi
+  expect_row Q5 pl "Mac 연결됨" 통과 "$QA_MAC_NAME"
+  four_rows_pass Q5; }
+
+# Q11: QA_TOKEN_FILES (claude and gh token files), QA_LEAK_FILES (files to search: install output, docker logs, the
+# auto-start log, launchctl.log, ps captures, the Hub data search result), QA_PLAN_ID. Prints where a token shows,
+# never the token.
+q11() { local pats="$TMPQ/pats" f hit p
+  : >"$pats"; for f in ${QA_TOKEN_FILES:?}; do t=$(tr -d '\n' <"$f"); printf '%s\n%s\n' "$t" "${t:0:12}" >>"$pats"; done
+  for p in /mac /team "/plans/${QA_PLAN_ID:?}"; do fetch_as pl "$p" >"$TMPQ/page$(tr / _ <<<"$p")"; done
+  fetch_as admin /team >"$TMPQ/page_team_admin"
+  dk logs "$QA_NAME" >"$TMPQ/docker.log" 2>&1
+  for f in ${QA_LEAK_FILES:?} "$TMPQ/docker.log" "$TMPQ"/page_*; do
+    [ -e "$f" ] || { echo "FAIL Q11 $f: missing"; failed=1; continue; }
+    hit=$(grep -a -c -F -f "$pats" "$f")
+    if [ "$hit" = 0 ]; then echo "PASS Q11 $(basename "$f"): no token"; else echo "FAIL Q11 $(basename "$f"): $hit lines with a token or its first 12 characters"; failed=1; fi
+  done; }
+
+# Q17: the pinned axe CLI on <path> as <role>, through qa/office-in-container-proxy.mjs (the member's session).
+a11y() { local id=$1 role=$2 path=$3 major pf port pid out
+  major=$("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version 2>/dev/null | grep -oE '[0-9]+' | head -1)
+  [ -n "$major" ] || { echo "SKIP $id $path: no Chrome"; return; }
+  login "$role"; pf="$TMPQ/proxy.port"; rm -f "$pf"
+  node --use-system-ca qa/office-in-container-proxy.mjs "$BASE_URL" "$TMPQ/$role.jar" "$pf" & pid=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$pf" ] && break; sleep 0.5; done
+  port=$(cat "$pf" 2>/dev/null) || { echo "SKIP $id $path: proxy did not start"; kill $pid 2>/dev/null; return; }
+  out=$(npx -y -p "chromedriver@$major" -p @axe-core/cli@4.14.0 -c "axe \"http://127.0.0.1:$port$path\" --chromedriver-path \"\$(command -v chromedriver)\" --tags wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa --exit" 2>&1); local rc=$?
+  kill $pid 2>/dev/null; wait $pid 2>/dev/null
+  if [ $rc = 0 ] && grep -qF "0 violations found" <<<"$out"; then echo "PASS $id $path (${QA_STATE:-}): 0 violations found"
+  elif grep -qiE 'violation' <<<"$out"; then echo "FAIL $id $path (${QA_STATE:-}): $(grep -oE 'Violation of "[^"]+" with [0-9]+ occurrences' <<<"$out" | tr '\n' ' ')"; failed=1
+  else echo "SKIP $id $path: scan did not run: $(tail -2 <<<"$out" | tr '\n' ' ' | cut -c1-300)"; fi; }
+q17() { a11y Q17 pl /mac; a11y Q17 admin /team; }
+
 [ $# -eq 0 ] && set -- Q12 Q13
 for s in "$@"; do case "$s" in
-  Q12) q12 ;; Q13) q13 ;;
+  Q1) q1 ;; Q2) q2 ;; Q3) q3 ;; Q4) q4 ;; Q5) q5 ;; Q6) q6 ;; Q10) q10 ;; Q11) q11 ;; Q12) q12 ;; Q13) q13 ;;
+  Q9) q9 ;; Q16) q16 ;; Q17) q17 ;;
+  Q7[abcd]:broken) q7_broken "${s:2:1}" ;; Q7[abcd]:fixed) q7_fixed "${s:2:1}" ;;
   *) echo "FAIL $s: unknown scenario"; failed=1 ;;
 esac; done
 exit $failed
