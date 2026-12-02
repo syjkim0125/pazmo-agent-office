@@ -72,9 +72,10 @@
       ],
       "status": "passed",
       "commits": [
-        "2b4c540"
+        "2b4c540",
+        "74597c6"
       ],
-      "note": "실제 시험 1회: 이미지 안 claude가 볼륨 토큰으로 로그인해 샌드박스로 Office 역할 1턴 완료. 허브 기획 전체는 안 해 봄. mac connect의 컨테이너 실행은 T4. 지운 시험 파일을 가리키는 옛 qa/ 스크립트(installer-org-plugins, plugin-markers)는 최종 리뷰에서 다룸."
+      "note": "실제 시험 1회: 이미지 안 claude가 볼륨 토큰으로 로그인해 샌드박스로 Office 역할 1턴 완료. 허브 기획 전체는 안 해 봄. mac connect의 컨테이너 실행은 T4. 지운 시험 파일을 가리키는 옛 qa/ 스크립트(installer-org-plugins, plugin-markers)는 최종 리뷰에서 다룸. | 리뷰: 컨테이너 claude 확인의 실행기 찾기 홈·PATH."
     },
     {
       "id": "T3",
@@ -102,9 +103,10 @@
       "commits": [
         "4fecbdd",
         "911eaf0",
-        "2f82c07"
+        "2f82c07",
+        "6a1e415"
       ],
-      "note": "T3(D8)에서: 설치 한 줄을 다시 실행하면 이미지가 없을 때 다시 받고, 토큰이 없거나 거절되면 Claude 로그인을 다시 하며(토큰 파일이 있다고 건너뛰지 않음), 회사 인증서도 다시 읽어야 E5의 명령이 칸을 통과시킨다. T2에서: docker run 조건은 deploy/office/Dockerfile 주석과 D5(볼륨 /home/node, 소켓 /run/docker.sock, --group-add 소켓 gid, --init, 정지 시간 20초 넘게, 토큰은 -e로 넘기지 않음). mac connect가 컨테이너 안에서 돌게 하는 것도 T4. | 빌드 결과: 시험 VM에서 Office 준비·Claude 로그인(haiku 1회)·컨테이너 안 mac connect까지 실행. F2(PL의 team upload·finish) 열림. | QA 3차 수정: Task 넘기기의 git 작성자(D29, Mac 값 복사, 없으면 gh 계정·noreply). F4(볼륨의 작성자 정보 지우기) 열림."
+      "note": "T3(D8)에서: 설치 한 줄을 다시 실행하면 이미지가 없을 때 다시 받고, 토큰이 없거나 거절되면 Claude 로그인을 다시 하며(토큰 파일이 있다고 건너뛰지 않음), 회사 인증서도 다시 읽어야 E5의 명령이 칸을 통과시킨다. T2에서: docker run 조건은 deploy/office/Dockerfile 주석과 D5(볼륨 /home/node, 소켓 /run/docker.sock, --group-add 소켓 gid, --init, 정지 시간 20초 넘게, 토큰은 -e로 넘기지 않음). mac connect가 컨테이너 안에서 돌게 하는 것도 T4. | 빌드 결과: 시험 VM에서 Office 준비·Claude 로그인(haiku 1회)·컨테이너 안 mac connect까지 실행. F2(PL의 team upload·finish) 열림. | QA 3차 수정: Task 넘기기의 git 작성자(D29, Mac 값 복사, 없으면 gh 계정·noreply). F4(볼륨의 작성자 정보 지우기) 열림. | 리뷰: 켜진 Office가 새 회사 인증서를 허브 호출 전에 다시 읽음."
     },
     {
       "id": "T5",
@@ -129,9 +131,10 @@
       "commits": [
         "5f4fccb",
         "6475855",
-        "911eaf0"
+        "911eaf0",
+        "1614781"
       ],
-      "note": "시험 VM에서 가짜 커밋 라벨 이미지로 교체기 실제 확인: 나쁜 새 버전은 되돌림, 좋은 버전은 교체 후 옛 이미지 삭제(D15, D16). | 리뷰 6건 수정(6475855, D24 stop --team --hold)."
+      "note": "시험 VM에서 가짜 커밋 라벨 이미지로 교체기 실제 확인: 나쁜 새 버전은 되돌림, 좋은 버전은 교체 후 옛 이미지 삭제(D15, D16). | 리뷰 6건 수정(6475855, D24 stop --team --hold). | 리뷰: 교체 기록 표시는 Office가 멈춘 뒤에만."
     },
     {
       "id": "T7",
@@ -232,9 +235,10 @@
       ],
       "status": "built",
       "commits": [
-        "9df15b2"
+        "9df15b2",
+        "e7a754a"
       ],
-      "note": "D32."
+      "note": "D32. | 리뷰: 로그인·작성자를 허브 해제보다 먼저 지움(D34)."
     },
     {
       "id": "T15",
