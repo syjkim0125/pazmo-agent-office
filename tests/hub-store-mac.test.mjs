@@ -523,7 +523,7 @@ test("macHeartbeat stores until and a beat without it clears it; a negative, fra
   }
 });
 
-test("macWait reads the newest live limited Mac: limit with runners [claude] and until; not_ready with runners from 'claude, codex: not_ready'; plain 'not_ready'; other for an unreadable detail; null when the Mac is off, idle or none", () => {
+test("macWait reads the newest live limited Mac: limit with runners [claude] and until; image, ca and network of the container Office; not_ready with runners from 'claude, codex: not_ready'; plain 'not_ready'; other for an unreadable detail; null when the Mac is off, idle or none", () => {
   const { store, join, tick } = setup();
   const b = join("B");
   assert.equal(store.macWait(b.id), null, "no Mac");
@@ -539,6 +539,10 @@ test("macWait reads the newest live limited Mac: limit with runners [claude] and
   assert.equal(store.macWait(b.id).kind, "billing");
   store.macHeartbeat(auth, "limited", "claude: login");
   assert.equal(store.macWait(b.id).kind, "login");
+  for (const kind of ["image", "ca", "network"]) {
+    store.macHeartbeat(auth, "limited", `claude: ${kind}`);
+    assert.deepEqual(store.macWait(b.id), { kind, runners: ["claude"], until: null, detail: `claude: ${kind}` }, kind);
+  }
   store.macHeartbeat(auth, "limited", "not_ready");
   assert.deepEqual(store.macWait(b.id), { kind: "not_ready", runners: [], until: null, detail: "not_ready" });
   for (const odd of ["something odd", "claude: weird", "Claude: limit", "claude,codex: limit"]) {

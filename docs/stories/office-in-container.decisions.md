@@ -251,6 +251,14 @@ D29. Office의 커밋 작성자(git `user.name`·`user.email`)는 이 Mac의 git
 - To reverse: cheap
 - Kept true by: tests/hub-installer.test.mjs(D29 시험 셋, E4 옮기기 시험), tests/container-setup.test.mjs(D29 시험 넷), tests/team-branch.test.mjs(D29 commitAll 시험)
 
+D30. Task 화면과 내 할 일(`/me`)의 "쉬는 중" 문구는 실행기가 준비되지 않은 Mac(heartbeat detail `<runner>: login|not_ready|image|ca|network`)을 `Mac의 실행기가 준비되지 않아 쉬는 중입니다.` 뒤에 `/mac`의 `실행기 준비됨` 칸과 같은 이유 문장(`claude 토큰이 없거나 만료됐습니다.`, `Office 이미지가 없습니다.`, `회사 인증서가 없어 Claude에 연결하지 못합니다.`, `<runner> 실행기가 준비되지 않았습니다.` 등)으로 말하고, 설치 한 줄이 고치는 것이면 `내 Mac 화면에서 설치 명령을 복사해 Mac 터미널에서 다시 실행하세요.`(그 Mac의 팀원에게는 `내 Mac 화면`이 `/mac` 링크), 다른 사람(PL)에게는 `맡은 사람이 내 Mac 화면에서 설치 명령을 복사해 Mac 터미널에서 다시 실행하면 됩니다.`(링크 없음)를 붙인다. `network`는 설치 명령 대신 `Mac의 네트워크가 연결되면 <언제> 다시 시도합니다.`다. limit·billing과 읽을 수 없는 이유는 지금 문구 그대로다      Status: proposed
+- Chosen: 이유 문장은 `/mac` 칸의 것을 그대로 씀(`src/hub/setup.ts` `runnerProblem`을 두 화면이 함께 씀), 설치 한 줄 자체는 Task 화면에 두지 않고 `/mac`을 가리킴
+- Instead of: Task 화면에도 설치 한 줄과 [복사]를 둠(허브 주소가 든 명령이 Task마다 반복되고, 그 Mac의 팀원이 아닌 PL에게는 쓸모없음); PL이 보는 화면에도 `/mac` 링크(PL의 `/mac`은 PL 자신의 Mac이라 맡은 사람의 Mac을 고칠 수 없음); `network`에도 설치 명령(D8: 다시 설치해도 네트워크는 고쳐지지 않음)
+- Because: H6(F1의 (a): `/mac`과 설치 한 줄을 가리키고 image·ca·network를 한국어로), E5(무엇이 안 됐는지와 고치는 명령), D8의 문구
+- You would notice it is wrong if: Task 화면에 `쉬는 중입니다(claude: ca)` 같은 날것이 보이거나, 컨테이너 Office의 팀원에게 `Mac 터미널에서 claude를 실행해 로그인`이라고 하거나, `/mac` 칸과 Task 화면의 이유가 서로 다르거나, PL 화면의 링크가 PL 자신의 Mac으로 감
+- To reverse: cheap
+- Kept true by: tests/hub-story-pages.test.mjs(inTime·waitText 시험, office-in-container H6 시험), tests/hub-store-mac.test.mjs(macWait 시험)
+
 ## Flags
 - F1. Task 화면의 "쉬는 중" 문구(`src/hub/story-pages.ts` `waitText`, `src/hub/store.ts` `WAIT_DETAIL`)는 계획이 그대로 두는 화면인데, 이번 변경으로 틀리거나 날것이 된다. `claude: login`·`not_ready`는 여전히 "Mac 터미널에서 claude를 실행해 로그인…"이라고 하고, 새 `image`·`ca`·`network`는 "쉬는 중입니다(claude: ca)"처럼 나온다.
   - Options: (a) 그 문구가 `/mac`과 설치 한 줄을 가리키게 고치고 새 종류를 `WAIT_DETAIL`에 더함 / (b) 그대로 둠
@@ -268,3 +276,6 @@ D29. Office의 커밋 작성자(git `user.name`·`user.email`)는 이 Mac의 git
   - Options: (a) 그대로 남김 / (b) `mac disconnect`·`uninstall`이 볼륨의 `user.name`·`user.email`도 지움
   - Blocks: 없음. Personal data 줄을 정할 때 함께 정합니다.
   - Answer (JongKun Kim, 2026-12-02 최종 리뷰): (b). 계획 H8과 Personal data, T14.
+- F5. Task 화면의 멈춘 이유(`src/hub/story-pages.ts` `FAILURES`, `plainFailure`)는 계획이 그대로 두는 화면인데, 이번 변경으로 틀린다. 컨테이너 Office가 6시간 넘게 claude 로그인·실행기 문제로 Task를 멈추면(`RUNNER_LOGIN`·`RUNNER_NOT_READY`, `src/team/executor.ts` `ACCOUNT_CODES`) 여전히 "Mac 터미널에서 claude를 실행해 로그인한 뒤 다시 시도하세요"·"Mac에서 claude 설치와 로그인을 확인한 뒤"라고 한다. H6은 "쉬는 중" 문구만 말한다.
+  - Options: (a) 그 두 문구도 D30처럼 `내 Mac 화면`의 설치 명령을 다시 실행한 뒤 다시 시도하라고 고침 / (b) 그대로 둠
+  - Blocks: 없음. E1~E10은 아님.

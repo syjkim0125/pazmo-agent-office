@@ -45,19 +45,30 @@ const RUNNER_DETAIL = /^([a-z0-9_.-]+(?:, [a-z0-9_.-]+)*): (limit|billing|login|
  * the Mac's company certificate to the Office again. */
 export function runnerReason(state: "limited" | "locked", detail: string | null, install?: string | null): { text: string; command?: string } {
   if (state === "locked") return { text: "Office가 일을 받지 않는 상태로 켜져 있습니다. Mac 터미널에서 설치 명령을 다시 실행하세요." };
-  const fix = (text: string) => (install ? { text: `${text} Mac 터미널에서 아래 설치 명령을 다시 실행하세요.`, command: install } : { text: `${text} Mac 터미널에서 설치 명령을 다시 실행하세요.` });
+  const why = runnerProblem(detail);
+  if (why.then === "limit") return { text: `${why.text} 한도가 풀리면 통과합니다.` };
+  if (why.then === "billing") return { text: why.text };
+  if (why.then === "network") return { text: `${why.text} Mac의 네트워크가 연결되면 통과합니다.` };
+  return install ? { text: `${why.text} Mac 터미널에서 아래 설치 명령을 다시 실행하세요.`, command: install } : { text: `${why.text} Mac 터미널에서 설치 명령을 다시 실행하세요.` };
+}
+
+/** What is wrong with a resting Mac's runners, in one sentence of the 실행기 준비됨 row, from its heartbeat detail. `then`
+ * says what makes it pass: running the install line again (`install`), the network, the usage limit or billing. The
+ * Task screen's 쉬는 중 line (story-pages `waitText`, office-in-container H6) says the same sentence. */
+export function runnerProblem(detail: string | null): { text: string; then: "install" | "network" | "limit" | "billing" } {
   const hit = detail === null ? null : RUNNER_DETAIL.exec(detail);
   const runners = hit ? hit[1] : detail === "not_ready" ? "claude" : null;
   const kind = hit ? hit[2] : detail === "not_ready" ? "not_ready" : null;
-  if (runners && kind === "limit") return { text: `${runners} 사용 한도에 걸렸습니다. 한도가 풀리면 통과합니다.` };
-  if (runners && kind === "billing") return { text: `${runners} 결제나 요금제 확인이 필요합니다.` };
-  if (runners && kind === "network") return { text: "Claude에 연결하지 못합니다. Mac의 네트워크가 연결되면 통과합니다." };
-  if (kind === "image") return fix("Office 이미지가 없습니다.");
-  if (kind === "ca") return fix("회사 인증서가 없어 Claude에 연결하지 못합니다.");
-  if (runners === "claude" && kind === "login") return fix("claude 토큰이 없거나 만료됐습니다.");
-  if (runners && kind === "login") return fix(`${runners} 로그인이 필요합니다.`);
-  if (runners && kind === "not_ready") return fix(`${runners} 실행기가 준비되지 않았습니다.`);
-  return fix(detail ? `실행기가 준비되지 않았습니다(${detail}).` : "실행기가 준비되지 않았습니다.");
+  if (runners && kind === "limit") return { text: `${runners} 사용 한도에 걸렸습니다.`, then: "limit" };
+  if (runners && kind === "billing") return { text: `${runners} 결제나 요금제 확인이 필요합니다.`, then: "billing" };
+  if (runners && kind === "network") return { text: "Claude에 연결하지 못합니다.", then: "network" };
+  const install = (text: string) => ({ text, then: "install" as const });
+  if (kind === "image") return install("Office 이미지가 없습니다.");
+  if (kind === "ca") return install("회사 인증서가 없어 Claude에 연결하지 못합니다.");
+  if (runners === "claude" && kind === "login") return install("claude 토큰이 없거나 만료됐습니다.");
+  if (runners && kind === "login") return install(`${runners} 로그인이 필요합니다.`);
+  if (runners && kind === "not_ready") return install(`${runners} 실행기가 준비되지 않았습니다.`);
+  return install(detail ? `실행기가 준비되지 않았습니다(${detail}).` : "실행기가 준비되지 않았습니다.");
 }
 
 /** The four rows, each passing only when the one before it does (a later row says what it waits for). */

@@ -5,6 +5,7 @@ import type { ApprovalCard, DevCard, DevPr, FinishApproval, FinishRepo, MemberWo
 import { INSTALL_NOTE, LOCAL_RUN_NOTE, approvalPlan, compareUrl, mergeTarget } from "./story-approve.ts";
 import { LIMITS, type StoryState, type TaskViewState } from "./story-protocol.ts";
 import type { PlanCard } from "./plan-store.ts";
+import { runnerProblem } from "./setup.ts";
 import { planStateLabel } from "./plan-pages.ts";
 
 const STAGE: Record<string, string> = { build: "진행 중(구현)", review: "진행 중(리뷰)", verify: "진행 중(검증)", merge: "머지 중" };
@@ -66,22 +67,39 @@ export function inTime(until: number | null, now: number): string {
     rest = minutes % 60;
   return rest ? `약 ${hours}시간 ${rest}분 뒤` : `약 ${hours}시간 뒤`;
 }
-/** Why the member's Mac is resting, as plain text (the caller escapes it: runners and detail come from the Mac). */
-export function waitText(w: MacWait, now: number): string {
+const MAC_SCREEN = "내 Mac 화면";
+/**
+ * Why the member's Mac is resting, as plain text (the caller escapes it: runners and detail come from the Mac). When its
+ * runner is not ready it says what is wrong in the words of /mac's 실행기 준비됨 row (setup.ts `runnerProblem`) and, where
+ * running the install line again fixes it, points to the 내 Mac 화면 that has that line (office-in-container H6). `mine`:
+ * the viewer is the Mac's member; anyone else reads that the assignee runs it.
+ */
+export function waitText(w: MacWait, now: number, mine = true): string {
   const at = inTime(w.until, now);
   switch (w.kind) {
     case "limit":
       return `AI 사용 한도라 쉬는 중입니다. ${at} 다시 시도합니다.`;
     case "billing":
       return `AI 결제·크레딧 문제로 쉬는 중입니다. 결제를 확인하면 ${at} 다시 시도합니다.`;
-    case "login":
-      return `Mac의 claude 로그인이 풀려 쉬는 중입니다. Mac 터미널에서 claude를 실행해 로그인하면 ${at} 다시 시도합니다.`;
-    case "not_ready":
-      return `Mac의 AI 실행기${w.runners.length ? `(${w.runners.join(", ")})` : ""}가 준비되지 않아 쉬는 중입니다. Mac 터미널에서 ${w.runners[0] ?? "claude"}를 실행해 설치와 로그인을 확인하세요.`;
-    default:
+    case "other":
       return w.detail ? `쉬는 중입니다(${w.detail})` : "쉬는 중입니다.";
+    default: {
+      const why = runnerProblem(w.detail);
+      const then =
+        why.then === "network"
+          ? `Mac의 네트워크가 연결되면 ${at} 다시 시도합니다.`
+          : mine
+            ? `${MAC_SCREEN}에서 설치 명령을 복사해 Mac 터미널에서 다시 실행하세요.`
+            : `맡은 사람이 ${MAC_SCREEN}에서 설치 명령을 복사해 Mac 터미널에서 다시 실행하면 됩니다.`;
+      return `Mac의 실행기가 준비되지 않아 쉬는 중입니다. ${why.text} ${then}`;
+    }
   }
 }
+/** `waitText` as page markup: the viewer's own 내 Mac 화면 is a link to /mac. */
+const waitHtml = (w: MacWait, mine: boolean) => {
+  const text = say(waitText(w, Date.now(), mine));
+  return mine && w.kind !== "other" ? text.replace(MAC_SCREEN, `<a href="/mac">${MAC_SCREEN}</a>`) : text;
+};
 
 const pill = (label: string) => `<span class="pill">${esc(label)}</span>`;
 const taskPill = (x: { state: TaskViewState; stage: string | null }) => tonePill(tone("task", x.state), taskStateLabel(x.state, x.stage));
@@ -177,7 +195,7 @@ export function home(
     : "새 일을 받지 않습니다. 아래에서 직접 고르세요.";
   const open = w.open;
   // Why the Mac rests goes in the open card while that Task is being worked, and right under the switch otherwise.
-  const rest = o.wait ? `<p>${say(waitText(o.wait, Date.now()))}</p>` : "";
+  const rest = o.wait ? `<p>${waitHtml(o.wait, true)}</p>` : "";
   const restInCard = open !== null && working(open.state);
   const openPart = open
     ? `<ul class="work">${card(
@@ -481,7 +499,7 @@ export function taskPage(
             true,
           )}</p>${t.failure ? `<details><summary>자세한 이유</summary><pre>${esc(t.failure)}</pre></details>` : ""}</div>`
         : "";
-  const wait = o.wait && working(t.state) ? `<p>${say(waitText(o.wait, Date.now()))}</p>` : "";
+  const wait = o.wait && working(t.state) ? `<p>${waitHtml(o.wait, mine)}</p>` : "";
   const result =
     t.summary !== null || t.assumptions.length || t.prUrl || t.mergeCommit
       ? `<section><h2>결과</h2>${t.summary !== null ? `<h3>요약</h3><pre>${esc(t.summary)}</pre>` : ""}${

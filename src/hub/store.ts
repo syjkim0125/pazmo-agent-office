@@ -224,12 +224,13 @@ type MacRow = {
 };
 /** Why a member's newest live Mac is resting, read from its limited heartbeat. */
 export type MacWait = {
-  kind: "limit" | "billing" | "login" | "not_ready" | "other";
+  kind: "limit" | "billing" | "login" | "not_ready" | "image" | "ca" | "network" | "other";
   runners: string[];
   until: number | null;
   detail: string | null;
 };
-const WAIT_DETAIL = /^([a-z0-9_.-]+(?:, [a-z0-9_.-]+)*): (limit|billing|login|not_ready)$/;
+/** The reasons a heartbeat names (setup.ts `RUNNER_DETAIL`, D8): the container Office adds image, ca and network. */
+const WAIT_DETAIL = /^([a-z0-9_.-]+(?:, [a-z0-9_.-]+)*): (limit|billing|login|not_ready|image|ca|network)$/;
 type Arg = string | number | null;
 type PairResult = { token: string; member: Member; repoId: string; repoName: string; created: boolean };
 
