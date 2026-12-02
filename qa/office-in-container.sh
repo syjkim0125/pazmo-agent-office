@@ -3,7 +3,7 @@
 # Run: BASE_URL=https://<QA 허브> QA_SECRETS=<folder> bash qa/office-in-container.sh <scenario>...
 #   QA_SECRETS: a folder outside the repository with <role>.pw (one line, mode 600) for the test members below.
 #   Scenarios that read a test home take its paths from the environment (see each function). Without arguments it runs
-#   the checks that need no test home: Q12 Q13. Others: Q1 Q2 Q3 Q4 Q5 Q6 Q9 Q10 Q11 Q16 Q17, and Q7a..Q7d as
+#   the checks that need no test home: Q12 Q13. Others: Q1 Q2 Q3 Q4 Q5 Q6 Q9 Q10 Q11 Q16 Q17 Q20a Q20b, and Q7a..Q7d as
 #   Q7<case>:broken (after the runner broke the Office and started a plan) then Q7<case>:fixed (after the shown fix).
 #   Q17 scans through qa/office-in-container-proxy.mjs, which sends the member's session to the pinned axe CLI.
 # The script checks the QA Hub and the test Offices the runner set up: it never deploys a Hub or runs an install line.
@@ -256,10 +256,39 @@ a11y() { local id=$1 role=$2 path=$3 major pf port pid out
   else echo "SKIP $id $path: scan did not run: $(tail -2 <<<"$out" | tr '\n' ' ' | cut -c1-300)"; fi; }
 q17() { a11y Q17 pl /mac; a11y Q17 admin /team; }
 
+# Q20: the PL's Mac claude (`claude -p`) in a working folder of the test repo. QA_Q20A_LOG / QA_Q20B_LOG (its whole
+# output), QA_Q20A_EXIT / QA_Q20B_EXIT (its exit code), QA_Q20A_TITLE (the uploaded Story's title), QA_Q20B_TITLE (the
+# waiting Story's title), QA_Q20B_TEXT (the approved wording read on the Story board at that time).
+# story_card <title>: "<board stage> | <pill> | <story path>" of that Story's card on the Story board.
+story_card() { fetch_as pl / | TITLE="$1" perl -0ne 'my $t=quotemeta($ENV{TITLE}); my $stage=""; my $found="";
+  for my $part (split /(?=<div class="stage" data-stage=")/) { ($stage)=$part=~/^<div class="stage" data-stage="([^"]+)"/ or next;
+    if ($part=~/<li class="scard[^"]*" data-story="\d+">.*?<a class="stitle" href="([^"]+)">$t<\/a><p><span class="pill [^"]*">([^<]*)<\/span>/s) { $found="$stage | $2 | $1"; last } }
+  print $found ne "" ? "$found\n" : "(no card)\n"'; }
+q20_reply() { local id=$1 log=$2 code=$3 done_re=$4
+  if [ "$code" = 0 ]; then echo "PASS $id claude: exit 0"; else echo "FAIL $id claude: exit $code"; failed=1; fi
+  if grep -qE -- "$done_re" "$log"; then echo "PASS $id claude: $(grep -oE -- ".{0,30}($done_re).{0,20}" "$log" | head -1)"
+  else echo "FAIL $id claude: no reply that it finished ($(tail -c 300 "$log" | tr '\n' ' '))"; failed=1; fi
+  if grep -qE -- 'Office가 없|오류|Error:|실패했' "$log"; then echo "FAIL $id claude: $(grep -oE -- '.{0,40}(Office가 없|오류|Error:|실패했).{0,40}' "$log" | head -1)"; failed=1
+  else echo "PASS $id claude: no error, no \"Office가 없다\""; fi; }
+q20a() { local card path
+  q20_reply Q20a "${QA_Q20A_LOG:?}" "${QA_Q20A_EXIT:?}" '올렸|올리기를 마쳤|업로드(를|가)? ?(완료|마쳤)|올라갔'
+  card=$(story_card "${QA_Q20A_TITLE:?}")
+  if [ "$card" = "(no card)" ]; then echo "FAIL Q20a Story board: no card \"$QA_Q20A_TITLE\""; failed=1; return; fi
+  echo "PASS Q20a Story board: \"$QA_Q20A_TITLE\" ($card)"; path=${card##* | }
+  expect_as Q20a pl "$path" 200 "$QA_Q20A_TITLE"; }
+q20b() { local card path
+  q20_reply Q20b "${QA_Q20B_LOG:?}" "${QA_Q20B_EXIT:?}" '승인했|승인을 마쳤|승인(이|을)? ?완료|승인되었|승인됐'
+  card=$(story_card "${QA_Q20B_TITLE:?}")
+  if [ "$card" = "(no card)" ]; then echo "FAIL Q20b Story board: no card \"$QA_Q20B_TITLE\""; failed=1; return; fi
+  if grep -qF -- "${QA_Q20B_TEXT:?}" <<<"$card"; then echo "PASS Q20b Story board: \"$QA_Q20B_TITLE\" ($card)"
+  else echo "FAIL Q20b Story board: \"$QA_Q20B_TITLE\" ($card), expected \"$QA_Q20B_TEXT\""; failed=1; fi
+  path=${card##* | }
+  expect_as Q20b pl "$path" 200 "$QA_Q20B_TEXT"; }
+
 [ $# -eq 0 ] && set -- Q12 Q13
 for s in "$@"; do case "$s" in
   Q1) q1 ;; Q2) q2 ;; Q3) q3 ;; Q4) q4 ;; Q5) q5 ;; Q6) q6 ;; Q10) q10 ;; Q11) q11 ;; Q12) q12 ;; Q13) q13 ;;
-  Q9) q9 ;; Q16) q16 ;; Q17) q17 ;;
+  Q9) q9 ;; Q16) q16 ;; Q17) q17 ;; Q20a) q20a ;; Q20b) q20b ;;
   Q7[abcd]:broken) q7_broken "${s:2:1}" ;; Q7[abcd]:fixed) q7_fixed "${s:2:1}" ;;
   *) echo "FAIL $s: unknown scenario"; failed=1 ;;
 esac; done
