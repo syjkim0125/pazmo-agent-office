@@ -19,7 +19,7 @@
       "rounds": 0
     },
     "E5": {
-      "status": "passed",
+      "status": "todo",
       "rounds": 0
     },
     "E6": {
@@ -39,8 +39,12 @@
       "rounds": 0
     },
     "Unchanged": {
-      "status": "passed",
+      "status": "todo",
       "rounds": 1
+    },
+    "E10": {
+      "status": "todo",
+      "rounds": 0
     }
   },
   "tasks": [
@@ -193,6 +197,58 @@
         "911eaf0"
       ],
       "note": "scripts/qa-office-images.mjs, qa-earlier-office.mjs, qa-fake-launchctl, qa-hub-data.mjs(D22, D23). 열린 것: 옛 Office의 claude 로그인(사람 계정), gh 토큰 평문 저장, 홈마다 VM·레지스트리 따로."
+    },
+    {
+      "id": "T12",
+      "title": "Task 화면 쉬는 중 문구(H6, F1 (a)): src/hub/story-pages.ts waitText와 src/hub/store.ts WAIT_DETAIL이 login·not_ready·image·ca·network를 /mac과 설치 한 줄을 가리키는 한국어로 말함",
+      "serves": [
+        "Unchanged",
+        "E5"
+      ],
+      "status": "todo",
+      "commits": [],
+      "note": ""
+    },
+    {
+      "id": "T13",
+      "title": "/mac 내 Mac 표 좁은 화면(H7, F3 (a)): 320px에서 줄마다 쌓아 가로 스크롤·잘림 없음",
+      "serves": [
+        "Unchanged"
+      ],
+      "status": "todo",
+      "commits": [],
+      "note": ""
+    },
+    {
+      "id": "T14",
+      "title": "해제·되돌리기가 커밋 작성자도 지움(H8, F4 (b)): mac disconnect·uninstall이 볼륨의 git user.name·user.email을 지움",
+      "serves": [
+        "E9",
+        "Unchanged"
+      ],
+      "status": "todo",
+      "commits": [],
+      "note": ""
+    },
+    {
+      "id": "T15",
+      "title": "E5 빈틈(H9): 기획·Task를 가져가기 전에 토큰 파일을 다시 보고 없으면 가져가지 않음",
+      "serves": [
+        "E5"
+      ],
+      "status": "todo",
+      "commits": [],
+      "note": ""
+    },
+    {
+      "id": "T16",
+      "title": "보드 머지 중(E10, H11): 결과 승인 뒤 머지 동안 Story 보드 카드가 머지 중",
+      "serves": [
+        "E10"
+      ],
+      "status": "todo",
+      "commits": [],
+      "note": ""
     }
   ]
 }

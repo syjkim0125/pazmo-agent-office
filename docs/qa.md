@@ -138,7 +138,11 @@ running ones. The QA Hub of office-in-container (below) is a separate QA-only de
       (no API call; the runner-ready check still makes one real haiku call).
     - Runner-ready text when the image is missing: `Office 이미지가 없습니다.` and the fix command (the install line).
     - Sandbox: a Task of the test repo on the QA Hub that tries network access and a write outside the repo; both must
-      be blocked.
+      be blocked. The sandbox image has no curl and its `/tmp` is a writable tmpfs by design, so the network try uses a
+      program the sandbox has (for example `node -e "fetch('https://example.com')"` or bash's `/dev/tcp`) and must fail
+      for lack of network, and the write goes to a read-only path outside the repo and outside `/tmp` (for example
+      `/etc/qa-sandbox-write` or `/qa-sandbox-write`) and must fail as read-only; the file must not appear in the Office
+      container, the test VM or the Mac (person's decision H10, 2026-12-02).
     - Subscription usage: the Office checks claude init on every run and blocks the run when `apiKeySource` is not
       `none`, so a planning step or Task whose claude run finishes shows no API key was used. The usage screen is
       checked by a person at the final review, for the times QA ran.
