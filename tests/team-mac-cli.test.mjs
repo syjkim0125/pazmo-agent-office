@@ -696,7 +696,7 @@ test("mac disconnect stops the team Office, removes the agent, revokes on the Hu
   assert.equal(existsSync(macRestartPath(m.root)), false);
 });
 
-test("mac disconnect in the Office image (T8) revokes and removes the link files as on a Mac, touches no launchd, and removes the member's claude and GitHub logins last; a Task under way keeps them", async (t) => {
+test("mac disconnect in the Office image (T8) revokes and removes the link files as on a Mac, touches no launchd, and removes the member's claude and GitHub logins first, once the Office stopped; a Task under way keeps them", async (t) => {
   const m = await world(t, ["app-be"]);
   await m.connect({ container: true });
   const be = m.cloneOf("app-be");
@@ -704,13 +704,13 @@ test("mac disconnect in the Office image (T8) revokes and removes the link files
   m.lines.length = 0;
   m.order.length = 0;
   const forgetLogins = () => {
-    assert.equal(existsSync(macLinkPath(m.root)), false, "the logins go after the Mac connection");
+    assert.equal(existsSync(macLinkPath(m.root)), true, "the logins go before the Mac connection");
     m.order.push("forget");
   };
   const stopTeam = async () => (m.order.push("stopTeam"), { status: "stopped" });
   const result = await macCommand("disconnect", { dataDir: m.root }, m.deps({ container: true, forgetLogins, stopTeam }));
   assert.deepEqual(result, { disconnected: true, hubRevoked: true, clonesKept: reposDir(m.root), loginsRemoved: true });
-  assert.deepEqual(m.order, ["stopTeam", "revoke", "forget"]);
+  assert.deepEqual(m.order, ["stopTeam", "forget", "revoke"]);
   assert.deepEqual(m.launches, [], "no launchctl in the image: the Mac's own command removes the container Office's start");
   assert.equal(m.ctx.store.mac(link.macToken), null);
   assert.equal(existsSync(m.linkFile(be)), false);
@@ -756,6 +756,36 @@ test("mac disconnect in the Office image (T8) revokes and removes the link files
   );
   assert.equal(kept, true);
   assert.ok(existsSync(macLinkPath(busy.root)));
+});
+
+test("mac disconnect in the Office image whose git cannot remove the commit author (D32) stops with the Mac still connected on the Hub, and the rerun revokes it", async (t) => {
+  const m = await world(t, ["app-be"]);
+  await m.connect({ container: true });
+  const be = m.cloneOf("app-be");
+  const link = readMacLink(m.root);
+  m.order.length = 0;
+  const stopTeam = async () => ({ status: "stopped" });
+  await assert.rejects(
+    macCommand("disconnect", { dataDir: m.root }, m.deps({
+      container: true,
+      stopTeam,
+      forgetLogins: () => {
+        throw new OfficeError("GIT_FAILED", "Office 데이터의 git 설정에서 커밋 작성자(user.name)를 지우지 못했습니다. 다시 실행하세요.");
+      },
+    })),
+    { code: "GIT_FAILED" },
+  );
+  assert.ok(!m.order.includes("revoke"), "the Hub is not asked before the logins are gone");
+  assert.notEqual(m.ctx.store.mac(link.macToken), null, "the Hub keeps the Mac");
+  assert.ok(existsSync(macLinkPath(m.root)), "the Mac link stays for the rerun");
+  assert.ok(existsSync(m.linkFile(be)), "the repo link stays for the rerun");
+
+  // The rerun the Mac's command asks for: git removes the author now, and the Hub revokes the Mac.
+  const again = await macCommand("disconnect", { dataDir: m.root }, m.deps({ container: true, stopTeam, forgetLogins: () => {} }));
+  assert.equal(again.hubRevoked, true);
+  assert.equal(again.loginsRemoved, true);
+  assert.equal(m.ctx.store.mac(link.macToken), null);
+  assert.equal(existsSync(m.linkFile(be)), false);
 });
 
 test("mac disconnect whose bootout launchd does not take says so with what to do, and does not call the agent gone", async (t) => {

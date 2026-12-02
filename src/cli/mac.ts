@@ -586,6 +586,10 @@ async function disconnect(e: Env, d: MacCliDeps) {
 
   e.say("팀 Office를 멈춥니다");
   await (d.stopTeam ?? lifecycleStopTeam)(e.root);
+  // In the image the logins and the commit author go before anything of the connection: a git that cannot remove the
+  // author (GIT_FAILED) then stops with the Mac still connected, and the rerun the Mac's command asks for takes this
+  // same path, revoke included, instead of finding no link and reporting a Hub it never asked (D32).
+  const forgotten = forget();
   if (!container) e.say("로그인할 때 Office 자동 실행을 지웁니다");
   const agentLeft = await dropAgent();
   let hubRevoked = false;
@@ -618,7 +622,6 @@ async function disconnect(e: Env, d: MacCliDeps) {
   }
   removeMacLink(e.root);
   dropGuard();
-  const forgotten = forget();
 
   const result: {
     disconnected: true;

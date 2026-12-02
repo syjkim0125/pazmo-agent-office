@@ -283,6 +283,14 @@ D33. 결과 승인 뒤 머지 동안의 Story 보드 카드(E10)는 새로 저�
 - To reverse: cheap
 - Kept true by: tests/hub-board-page.test.mjs(E10 시험 두 개)
 
+D34. 컨테이너 안 `mac disconnect`(Mac 쪽 `~/.pazmo/bin/pazmo-office mac disconnect`가 부르는 `container disconnect`)는 Office를 멈춘 바로 뒤, 허브 해제와 연결 파일 삭제보다 먼저 claude 토큰·gh 로그인·커밋 작성자를 지운다(D32의 순서를 바꿈). 그래서 git이 작성자를 지우지 못하면(`GIT_FAILED`) 허브의 이 Mac과 연결 파일은 그대로 남고, Mac 쪽 명령이 말하는 대로 다시 실행하면 같은 길로 허브에서 해제한다      Status: proposed
+- Chosen: 로그인·작성자를 먼저 지우고, 그 뒤 허브 해제와 연결 파일 삭제. D32의 문구와 git 실패 때의 동작(토큰·gh 로그인을 지운 뒤 멈춤, Mac 쪽은 컨테이너를 지우지 않고 다시 실행하라고 함)은 그대로
+- Instead of: 허브 해제 뒤에 지움(지금까지: git이 실패하면 허브는 이미 해제됐는데 연결 파일이 없어진 채라, 다시 실행하면 "연결되지 않음" 길로 가 `hubRevoked:false`를 내고 Mac 쪽 명령이 허브 /mac에서 직접 해제하라고 틀리게 말함); 실패를 무시하고 해제를 마침(D32: 지웠다고 말한 이름·이메일이 남음)
+- Because: D32, H8, D18(Mac 쪽 명령은 실패하면 다시 실행하라고 함)
+- You would notice it is wrong if: git이 작성자를 지우지 못한 뒤 다시 실행한 `mac disconnect`가 `허브에서는 이 Mac을 해제하지 못했으니 … /mac 화면에서 해제하세요`라고 하는데 허브 /mac에는 그 Mac이 이미 없음, 또는 첫 실행이 실패한 뒤 허브 /mac에서 그 Mac이 사라짐
+- To reverse: cheap
+- Kept true by: tests/team-mac-cli.test.mjs(mac disconnect in the Office image 시험 둘)
+
 ## Flags
 - F1. Task 화면의 "쉬는 중" 문구(`src/hub/story-pages.ts` `waitText`, `src/hub/store.ts` `WAIT_DETAIL`)는 계획이 그대로 두는 화면인데, 이번 변경으로 틀리거나 날것이 된다. `claude: login`·`not_ready`는 여전히 "Mac 터미널에서 claude를 실행해 로그인…"이라고 하고, 새 `image`·`ca`·`network`는 "쉬는 중입니다(claude: ca)"처럼 나온다.
   - Options: (a) 그 문구가 `/mac`과 설치 한 줄을 가리키게 고치고 새 종류를 `WAIT_DETAIL`에 더함 / (b) 그대로 둠
