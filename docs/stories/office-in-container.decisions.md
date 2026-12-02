@@ -267,6 +267,14 @@ D31. `/mac`의 내 Mac 표는 `/team`과 같은 `table.stack`이다: 860px 이�
 - To reverse: cheap
 - Kept true by: tests/hub-mac-pages.test.mjs(/mac lists my Macs 시험의 H7 단언)
 
+D32. `mac disconnect`와 `uninstall`(Mac 쪽 `~/.pazmo/bin/pazmo-office`가 일회용 컨테이너에서 부르는 `container disconnect|uninstall`, 컨테이너 안 `mac disconnect`)은 claude 토큰·gh 로그인과 함께 데이터 볼륨 git의 커밋 작성자(D29)도 지운다: `/home/node/.gitconfig`에서 git 자신의 `git config --global --unset-all user.name`·`user.email`로 지워 gh의 credential helper 등 나머지 설정은 남기고, 이미 없으면(git의 5) 그냥 넘어간다. 지운 뒤 말하는 줄은 `Office 데이터에서 claude와 GitHub 로그인, 커밋 작성자를 지웠습니다`, 허브에 닿지 않을 때의 안내는 `Office의 연결 파일과 로그인, 커밋 작성자는 지웠습니다.`다. git이 지우지 못하면(설정 파일이 깨짐 등) 토큰과 gh 로그인을 지운 뒤 `GIT_FAILED`로 멈추고, Mac 쪽 명령은 컨테이너를 지우지 않고 다시 실행하라고 한다      Status: proposed
+- Chosen: 작성자 두 값만 git으로 지움(값이 여럿이면 모두), 없으면 성공, 문구는 늘 같은 한 줄. D29 Chosen의 "볼륨의 작성자는 `mac disconnect`·`uninstall`이 지우지 않음(F4)"을 바꿈
+- Instead of: 그대로 남김(F4의 (a)); `.gitconfig` 파일째 지움(gh의 credential helper가 함께 없어짐); 지우지 못해도 성공으로 넘어감(지웠다고 말한 이름·이메일이 볼륨에 남음); 실제로 있던 것만 문구에 넣기(지금 문구도 로그인이 있었는지와 상관없이 말함)
+- Because: H8(F4의 (b)), 계획 Personal data(커밋 작성자도 `mac disconnect`가 지움), D18
+- You would notice it is wrong if: 해제나 되돌리기 뒤 볼륨의 `/home/node/.gitconfig`에 `user.name`·`user.email`이 남거나, gh의 credential helper가 없어지거나, 작성자가 없던 볼륨에서 명령이 실패함
+- To reverse: cheap (설치 한 줄을 다시 실행하면 작성자를 다시 넣음)
+- Kept true by: tests/container-setup.test.mjs(H8 forgetContainerLogins 시험, container disconnect|uninstall 시험), tests/team-mac-cli.test.mjs(container disconnect 시험의 문구)
+
 ## Flags
 - F1. Task 화면의 "쉬는 중" 문구(`src/hub/story-pages.ts` `waitText`, `src/hub/store.ts` `WAIT_DETAIL`)는 계획이 그대로 두는 화면인데, 이번 변경으로 틀리거나 날것이 된다. `claude: login`·`not_ready`는 여전히 "Mac 터미널에서 claude를 실행해 로그인…"이라고 하고, 새 `image`·`ca`·`network`는 "쉬는 중입니다(claude: ca)"처럼 나온다.
   - Options: (a) 그 문구가 `/mac`과 설치 한 줄을 가리키게 고치고 새 종류를 `WAIT_DETAIL`에 더함 / (b) 그대로 둠

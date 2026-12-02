@@ -2,6 +2,8 @@ import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync }
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { fail } from "../cli/project.ts";
 
 /**
  * The team Office in its image (docs/stories/office-in-container.md): Office, claude, git and gh run in a container on
@@ -141,17 +143,41 @@ export function prepareContainerCa(
   return certificates.length;
 }
 
+/** What `mac disconnect` and `uninstall` say they removed from the data volume (`forgetContainerLogins`). */
+export const LOGINS_REMOVED = "Office 데이터에서 claude와 GitHub 로그인, 커밋 작성자를 지웠습니다";
+/** The commit author keys the install line puts in the data volume's git (D29); `forgetContainerLogins` removes them. */
+const AUTHOR_KEYS = ["user.name", "user.email"] as const;
+
 /**
  * Removes the member's logins from the data volume (docs/stories/office-in-container.md, Personal data): the claude
- * token and gh's login. A link is removed as a link, never followed. Says which were there; nothing of them is read.
+ * token, gh's login and the commit author the install line put in git's global settings (D29, H8: `user.name` and
+ * `user.email` of `~/.gitconfig`, each removed by git itself so that the rest of that file, gh's credential helper among
+ * it, stays). A link is removed as a link, never followed. Says which were there; nothing of them is read. A git that
+ * cannot remove the author fails with GIT_FAILED once the token and the gh login are gone.
  */
 export function forgetContainerLogins(
-  o: { files?: Pick<ContainerFiles, "claudeToken">; ghHosts?: string } = {},
-): { claude: boolean; github: boolean } {
+  o: { files?: Pick<ContainerFiles, "claudeToken">; ghHosts?: string; home?: string; pathEnv?: string } = {},
+): { claude: boolean; github: boolean; author: boolean } {
   const gone = (path: string): boolean => {
     const there = lstatSync(path, { throwIfNoEntry: false }) !== undefined;
     rmSync(path, { force: true });
     return there;
   };
-  return { claude: gone((o.files ?? CONTAINER_FILES).claudeToken), github: gone(o.ghHosts ?? CONTAINER_GH_HOSTS) };
+  const claude = gone((o.files ?? CONTAINER_FILES).claudeToken);
+  const github = gone(o.ghHosts ?? CONTAINER_GH_HOSTS);
+  const home = o.home ?? CONTAINER_HOME;
+  let author = false;
+  for (const key of AUTHOR_KEYS) {
+    // The child's PATH finds git (the image's, absolute entries only); 5 is git's "no such key", already absent.
+    const unset = spawnSync("git", ["config", "--global", "--unset-all", key], {
+      cwd: home,
+      env: { HOME: home, PATH: o.pathEnv ?? CONTAINER_PATH, LANG: "C" },
+      stdio: "ignore",
+      timeout: 10000,
+    });
+    if (unset.status === 0) author = true;
+    else if (unset.status !== 5)
+      fail("GIT_FAILED", `Office 데이터의 git 설정에서 커밋 작성자(${key})를 지우지 못했습니다. 다시 실행하세요.`);
+  }
+  return { claude, github, author };
 }

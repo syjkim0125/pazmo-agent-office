@@ -24,6 +24,7 @@ import {
   CONTAINER_SECRETS,
   claudeContainerEnv,
   forgetContainerLogins,
+  LOGINS_REMOVED,
   prepareContainerCa,
   readClaudeToken,
   toolContainerEnv,
@@ -706,9 +707,9 @@ export type VolumeRemoveDeps = {
  * `~/.pazmo/bin/pazmo-office mac disconnect` and `uninstall` (src/hub/installer.ts). The Mac runs it once the Office
  * container stopped, as the first process of a container of its own on the data volume: pid 1, so no Office runs
  * beside it, and the stopped Office's saved state goes first (its pids name nothing here). `disconnect` is `mac
- * disconnect`: the Hub forgets this Mac, and its link files and the member's claude and GitHub logins leave the volume.
- * `uninstall` removes the logins alone and keeps the Mac connection, for the Office an earlier install line set up on
- * this Mac (roll back). The clones and the rest of the Office's data stay.
+ * disconnect`: the Hub forgets this Mac, and its link files, the member's claude and GitHub logins and the commit author
+ * (D29, H8) leave the volume. `uninstall` removes the logins and the author alone and keeps the Mac connection, for
+ * the Office an earlier install line set up on this Mac (roll back). The clones and the rest of the Office's data stay.
  */
 export async function removeFromVolume(action: "disconnect" | "uninstall", d: VolumeRemoveDeps = {}): Promise<unknown> {
   if ((d.pid ?? process.pid) !== 1)
@@ -724,7 +725,7 @@ export async function removeFromVolume(action: "disconnect" | "uninstall", d: Vo
     return (d.disconnect ?? ((dataDir: string) => macCommand("disconnect", { dataDir }, { container: true })))(root);
   }
   (d.forgetLogins ?? (() => forgetContainerLogins()))();
-  (d.say ?? ((line: string) => console.error(line)))("Office 데이터에서 claude와 GitHub 로그인을 지웠습니다");
+  (d.say ?? ((line: string) => console.error(line)))(LOGINS_REMOVED);
   return { uninstalled: true, loginsRemoved: true };
 }
 

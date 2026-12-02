@@ -351,7 +351,7 @@ PLIST_EOF
   # This Mac has no Office of its own, nor node: what a person runs here to disconnect the Office or remove it is a sh
   # script (docs/stories/office-in-container.md, T8, Personal data, Operability). Both stop the Office the way the
   # install line does (a Task under way refuses it, and nothing changes), stop its starting at login, take the member's
-  # claude and GitHub logins out of its data and remove the Office container. disconnect also ends this Mac's hub
+  # claude and GitHub logins and the commit author (D29, H8) out of its data and remove the Office container. disconnect also ends this Mac's hub
   # connection; uninstall keeps it, for the Office an earlier hub's install line set up (roll back). The Office VM, the
   # data volume (the clones) and the image stay: the earlier Office runs its sandboxes on the same VM. Written first,
   # so that an install that stops half way can be undone.
@@ -364,8 +364,9 @@ PLIST_EOF
 # Pazmo Office on this Mac. The hub's install line put this here: the Office runs in a container on its own Colima VM
 # (pazmo-office), and this is how a person reaches it from the Mac.
 #   ~/.pazmo/bin/pazmo-office mac disconnect
-#     Ends this Mac's connection to the hub, removes the member's claude and GitHub logins from the Office's data,
-#     removes the Office container and stops the Office starting at login. The hub's install line connects it again.
+#     Ends this Mac's connection to the hub, removes the member's claude and GitHub logins and the commit author (git
+#     user.name and user.email) from the Office's data, removes the Office container and stops the Office starting at
+#     login. The hub's install line connects it again.
 #   ~/.pazmo/bin/pazmo-office uninstall
 #     The same, but this Mac stays connected to the hub: to go back to the Office an earlier hub's install line set up.
 # A Task under way refuses both, and then nothing changes. The Office VM and the Office's data (the repos it cloned)
@@ -600,7 +601,7 @@ drop_autostart
 echo "로그인할 때 Office 자동 실행을 지웠습니다"
 
 # On the Office's data, in a container of its own where no Office runs: disconnect ends the hub connection, and the
-# member's claude and GitHub logins go. It says what it did; its result says whether the hub took the disconnect.
+# member's claude and GitHub logins and the commit author go. It says what it did; its result says whether the hub took the disconnect.
 if ! RESULT="$(office_docker run --rm -v "$VOLUME:/home/node" "$IMAGE" pazmo-office container "$WHAT")"; then
   echo "Office 데이터에서 마치지 못했습니다. 위의 메시지를 확인한 뒤 다시 실행하세요: ~/.pazmo/bin/pazmo-office $*" >&2
   exit 1

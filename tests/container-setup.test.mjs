@@ -377,18 +377,50 @@ test("forgetContainerLogins removes the claude token and gh's login, a link as a
   const config = join(root, ".config", "gh", "config.yml");
   writeFileSync(config, "git_protocol: https\n");
   writeFileSync(files.companyCa, "certificates stay\n");
-  assert.deepEqual(forgetContainerLogins({ files, ghHosts }), { claude: true, github: true });
+  const o = { files, ghHosts, home: root, pathEnv: process.env.PATH };
+  assert.deepEqual(forgetContainerLogins(o), { claude: true, github: true, author: false });
   assert.equal(existsSync(files.claudeToken), false);
   assert.equal(existsSync(ghHosts), false);
   assert.ok(existsSync(config), "gh's settings stay");
   assert.ok(existsSync(files.companyCa), "the company certificate stays");
-  assert.deepEqual(forgetContainerLogins({ files, ghHosts }), { claude: false, github: false });
+  assert.equal(existsSync(join(root, ".gitconfig")), false, "no git settings made where there were none");
+  assert.deepEqual(forgetContainerLogins(o), { claude: false, github: false, author: false });
 
   const target = join(root, "elsewhere");
   writeFileSync(target, "not ours\n");
   symlinkSync(target, files.claudeToken);
-  assert.deepEqual(forgetContainerLogins({ files, ghHosts }), { claude: true, github: false });
+  assert.deepEqual(forgetContainerLogins(o), { claude: true, github: false, author: false });
   assert.equal(readFileSync(target, "utf8"), "not ours\n", "a link is never followed");
+});
+
+test("H8: forgetContainerLogins removes the commit author the install line put in the volume's git (D29), every value of it, and leaves the rest of git's settings", (t) => {
+  const { home, get } = authorHome(
+    t,
+    '[credential "https://github.example.com"]\n\thelper = !/usr/local/bin/gh auth git-credential\n[user]\n\tname = "Dev \\"Q\\" Name"\n\temail = dev@example.com\n\temail = second@example.com\n[core]\n\tautocrlf = input\n',
+  );
+  const files = { claudeToken: join(home, ".pazmo-office", "claude-oauth-token") };
+  const o = { files, ghHosts: join(home, "hosts.yml"), home, pathEnv: process.env.PATH };
+  assert.deepEqual(forgetContainerLogins(o), { claude: false, github: false, author: true });
+  assert.equal(get("user.name"), null);
+  assert.equal(get("user.email"), null);
+  assert.equal(get("credential.https://github.example.com.helper"), "!/usr/local/bin/gh auth git-credential", "gh's credential helper stays");
+  assert.equal(get("core.autocrlf"), "input");
+  const text = readFileSync(join(home, ".gitconfig"), "utf8");
+  assert.doesNotMatch(text, /Dev|dev@|second@/);
+  // Already gone: nothing fails, nothing changes.
+  assert.deepEqual(forgetContainerLogins(o), { claude: false, github: false, author: false });
+  assert.equal(readFileSync(join(home, ".gitconfig"), "utf8"), text);
+
+  // Only one of the two there.
+  const half = authorHome(t, "[user]\n\temail = dev@example.com\n");
+  assert.deepEqual(forgetContainerLogins({ ...o, home: half.home }), { claude: false, github: false, author: true });
+  assert.equal(half.get("user.email"), null);
+
+  // A git that cannot remove it (its settings file unreadable to git) fails, after the logins went.
+  const broken = authorHome(t, "[user\n\tname = Dev\n");
+  writeFileSync(broken.hosts, "github.example.com:\n    oauth_token: test-only\n");
+  assert.throws(() => forgetContainerLogins({ ...o, ghHosts: broken.hosts, home: broken.home }), { code: "GIT_FAILED" });
+  assert.equal(existsSync(broken.hosts), false);
 });
 
 test("container disconnect|uninstall run only as the first process of a container of their own; the stopped Office's state goes first", async () => {
@@ -407,7 +439,7 @@ test("container disconnect|uninstall run only as the first process of a containe
 
   order.length = 0;
   assert.deepEqual(await removeFromVolume("uninstall", deps), { uninstalled: true, loginsRemoved: true });
-  assert.deepEqual(order, [`forgetEarlier ${deps.root}`, "forgetLogins", "say Office 데이터에서 claude와 GitHub 로그인을 지웠습니다"]);
+  assert.deepEqual(order, [`forgetEarlier ${deps.root}`, "forgetLogins", "say Office 데이터에서 claude와 GitHub 로그인, 커밋 작성자를 지웠습니다"]);
 
   // In the running Office container (docker exec) it would take the live Office's state away: refused, nothing done.
   order.length = 0;

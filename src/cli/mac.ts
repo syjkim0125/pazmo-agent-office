@@ -38,7 +38,7 @@ import { LINKED_ELSEWHERE_PROBLEM, reposDir, SYNC_BUSY, syncMacRepos } from "../
 import type { MacRepoResult } from "../team/mac-sync.ts";
 import { macRestartPath } from "../team/mac-watch.ts";
 import { readTeam, teamRunning as registryTeamRunning } from "../team/registry.ts";
-import { forgetContainerLogins, inOfficeContainer } from "../runtime/container.ts";
+import { forgetContainerLogins, inOfficeContainer, LOGINS_REMOVED } from "../runtime/container.ts";
 import type { TeamRepo } from "../team/registry.ts";
 
 export const MAC_ACTIONS: readonly string[] = ["connect", "status", "disconnect", "restart"];
@@ -66,7 +66,7 @@ export type MacCliDeps = {
   /** Whether this runs in the Office image; default `inOfficeContainer()`. */
   container?: boolean;
   /** `mac disconnect` in the Office image: removes the member's claude and GitHub logins from the data volume;
-   * default `forgetContainerLogins()`. */
+   * default `forgetContainerLogins()` (the claude token, gh's login and the commit author). */
   forgetLogins?: () => unknown;
 };
 
@@ -542,15 +542,15 @@ async function macStatus(e: Env, d: MacCliDeps) {
  *
  * In the Office image (docs/stories/office-in-container.md, T8) there is no LaunchAgent: the Mac's own
  * `~/.pazmo/bin/pazmo-office mac disconnect` runs this in a container of its own on the data volume, then removes the
- * Office container and the Mac's login-time start. Here the member's claude and GitHub logins also leave the volume
- * (Personal data), connected or not.
+ * Office container and the Mac's login-time start. Here the member's claude and GitHub logins and the commit author
+ * (D29, H8) also leave the volume (Personal data), connected or not.
  */
 async function disconnect(e: Env, d: MacCliDeps) {
   const container = d.container ?? inOfficeContainer();
   const forget = () => {
     if (!container) return {};
     (d.forgetLogins ?? (() => forgetContainerLogins()))();
-    e.say("Office 데이터에서 claude와 GitHub 로그인을 지웠습니다");
+    e.say(LOGINS_REMOVED);
     return { loginsRemoved: true as const };
   };
   let file: MacLinkFile | null = null;
@@ -637,7 +637,7 @@ async function disconnect(e: Env, d: MacCliDeps) {
   if (!hubRevoked) {
     const page = file ? `${file.hub}/mac` : "허브의 /mac";
     const removed = container
-      ? "Office의 연결 파일과 로그인은 지웠습니다."
+      ? "Office의 연결 파일과 로그인, 커밋 작성자는 지웠습니다."
       : agentLeft
         ? "이 Mac의 연결 파일은 지웠습니다."
         : "이 Mac의 연결 파일과 자동 실행은 지웠습니다.";
