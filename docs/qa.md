@@ -177,9 +177,9 @@ running ones. The QA Hub of office-in-container (below) is a separate QA-only de
 - Organization-managed Claude plugins: a non-builtin plugin the organization turns on stops every claude run of Office
   (`CLAUDE_PLUGIN_UNEXPECTED`) until the person allows it on that Mac. The stop reason gives the allow command with
   the node and `bin/pazmo-office.mjs` of the Office that printed it (and `--data-dir <folder>` when that Office runs on
-  another data folder), so it runs as printed. `runner plugins --review` finds the plugins this Mac's claude loads and,
-  on a terminal, asks which to allow (the Hub's install line runs it before `mac connect`); `runner plugins` lists,
-  `runner disallow-plugin` removes. A skill-only plugin passes; one whose folder or marketplace entry adds hooks, MCP
+  another data folder), so it runs as printed. `runner plugins` lists the allowed ones and `runner disallow-plugin`
+  removes one. The Office in the container uses the image's claude with no personal `~/.claude`, so the install line
+  has no plugin step (office-in-container); the check on every claude run stays. A skill-only plugin passes; one whose folder or marketplace entry adds hooks, MCP
   servers, agents or commands never does.
 
 - QA scripts: `qa/<slug>.sh`, run from the repository root with `BASE_URL=<base URL> bash qa/<slug>.sh` (a script that
