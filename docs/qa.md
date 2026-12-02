@@ -143,9 +143,11 @@ running ones. The QA Hub of office-in-container (below) is a separate QA-only de
       `none`, so a planning step or Task whose claude run finishes shows no API key was used. The usage screen is
       checked by a person at the final review, for the times QA ran.
     - PL upload and approval: this Mac's claude, run in the test home with the test token in `CLAUDE_CODE_OAUTH_TOKEN`
-      (read from the token file), called without a conversation as `claude -p --permission-mode acceptEdits
-      --allowedTools 'Bash(~/.pazmo/bin/pazmo-office:*)' "<prompt>"` (the allowed tool lets it run
-      `~/.pazmo/bin/pazmo-office`), with the name of the QA Hub project that holds the test repo written before the
+      (read from the token file), called without a conversation as `claude -p "<prompt>" --permission-mode acceptEdits
+      --add-dir ~/.pazmo/approvals --allowedTools 'Bash(~/.pazmo/bin/pazmo-office:*)'` (the prompt comes first,
+      because `--allowedTools` takes every word after it; the allowed tool lets it run `~/.pazmo/bin/pazmo-office`;
+      `--add-dir` lets it write the approval record; the PL's answer to its question is sent with
+      `claude -p --continue` and the same flags), with the name of the QA Hub project that holds the test repo written before the
       question in the prompt (person's decision, 2026-12-02). The Story to upload is an approved test Story in a
       working folder of the test repo; the waiting-for-result-approval state is test data on the QA Hub. The Hub's
       result is checked by reading the words shown at that time on the QA Hub's Story board and that Story's screen.
