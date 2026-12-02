@@ -120,12 +120,19 @@ export function prepareContainerCa(
   const env = o.env ?? process.env;
   if (!inOfficeContainer(env)) return 0;
   const files = o.files ?? CONTAINER_FILES;
+  // Taken before the file is read: a certificate written meanwhile is a change the next look finds.
+  const key = caFileKey(files.companyCa);
   const certificates = companyCertificates(files);
+  if (o.trust !== false) trusted = { env, files, ...(o.systemBundle ? { systemBundle: o.systemBundle } : {}), key };
   if (!certificates.length) {
     rmSync(files.caBundle, { force: true });
-    if (o.trust !== false)
+    if (o.trust !== false) {
       for (const name of [...BUNDLE_VARIABLES, "NODE_EXTRA_CA_CERTS"])
         if (env[name] === files.caBundle || env[name] === files.companyCa) delete env[name];
+      // A company certificate this process trusted before (or read from NODE_EXTRA_CA_CERTS at its start) is trusted
+      // no more.
+      if (publicRoots || getCACertificates("extra").length) setDefaultCACertificates(rootsBeforeCompany());
+    }
     return 0;
   }
   const roots = readFileSync(o.systemBundle ?? SYSTEM_CA_BUNDLE, "utf8");
@@ -138,9 +145,38 @@ export function prepareContainerCa(
     // A gh or git this process starts with its own environment (`gh auth login` at the terminal) finds them too.
     for (const name of BUNDLE_VARIABLES) env[name] = files.caBundle;
     env.NODE_EXTRA_CA_CERTS = files.companyCa;
-    setDefaultCACertificates([...getCACertificates("default"), ...certificates]);
+    setDefaultCACertificates([...rootsBeforeCompany(), ...certificates]);
   }
   return certificates.length;
+}
+
+/** What this process trusts by `prepareContainerCa`, and the company certificate file as it was then. */
+let trusted: { env: NodeJS.ProcessEnv; files: ContainerFiles; systemBundle?: string; key: string } | null = null;
+/** This process's roots before any company certificate was added: Node's default ones less those of
+ * NODE_EXTRA_CA_CERTS (the company certificate file as it was when this process started). */
+let publicRoots: string[] | null = null;
+function rootsBeforeCompany(): string[] {
+  if (!publicRoots) {
+    const extra = new Set(getCACertificates("extra"));
+    publicRoots = getCACertificates("default").filter((certificate) => !extra.has(certificate));
+  }
+  return publicRoots;
+}
+function caFileKey(path: string): string {
+  const s = lstatSync(path, { throwIfNoEntry: false });
+  return s ? `${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}` : "none";
+}
+
+/**
+ * A process that trusts the company certificate (`prepareContainerCa`) and lives on, the team Office's service, looks
+ * at its file again before a Hub call: the install line run again writes the Mac's certificates now (`container ca`, in
+ * a container of its own) and keeps the running Office, which would otherwise call the Hub with the certificates it
+ * started with, fail TLS behind the company's inspection, and show as off on /mac. A changed file is trusted again as
+ * at the start (this process, the bundle and the variables its programs get). Nothing outside the image.
+ */
+export function refreshContainerTrust(): void {
+  if (!trusted || caFileKey(trusted.files.companyCa) === trusted.key) return;
+  prepareContainerCa({ env: trusted.env, files: trusted.files, ...(trusted.systemBundle ? { systemBundle: trusted.systemBundle } : {}) });
 }
 
 /** What `mac disconnect` and `uninstall` say they removed from the data volume (`forgetContainerLogins`). */

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { HUB_LEGACY_PROTOCOL, HUB_PROTOCOL } from "../hub/protocol.ts";
 import { normalizeRemote } from "../hub/remote.ts";
+import { refreshContainerTrust } from "./container.ts";
 import { hubSnapshot, type SnapshotOffice } from "./hub-snapshot.ts";
 
 export type HubLinkConfig = {
@@ -81,6 +82,13 @@ export function hubCall(
   } catch (error) {
     return Promise.reject(error);
   }
+  // In the Office image, a company certificate written since this process trusted it is trusted first (D1).
+  if (mode === "system")
+    try {
+      refreshContainerTrust();
+    } catch {
+      // the call goes on with the certificates trusted so far
+    }
   return new Promise((resolve, reject) => {
     const payload = body === undefined ? undefined : JSON.stringify(body);
     const req = request(new URL(path, cfg.hub), {

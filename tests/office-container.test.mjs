@@ -23,6 +23,9 @@ import { dockerClient } from "../src/runners/container-verifier.ts";
 import { discoverRunner, nativeBinary } from "../src/runners/runner-discovery.ts";
 import { defaultRunnerChoice } from "../src/runtime/runner-settings.ts";
 import { claudeProfile } from "../src/runners/claude-profile.ts";
+import { hubCall } from "../src/runtime/hub-link.ts";
+import { writeCompanyCa } from "../src/cli/container-setup.ts";
+import { startTestHub } from "./hub-fixture.mjs";
 
 const IN = { [CONTAINER_MARKER]: "1" };
 const TOKEN = "sk-ant-oat01-test-only-not-a-real-token-0123456789";
@@ -100,6 +103,32 @@ test("git and gh get the bundle with the company certificate; the bundle is the 
   assert.equal(prepareContainerCa({ env, files, systemBundle: roots, trust: false }), 0);
   assert.equal(existsSync(files.caBundle), false);
   assert.equal(prepareContainerCa({ env: {}, files, systemBundle: roots }), 0, "outside the image it does nothing");
+});
+
+test("D1: a team Office running on calls the Hub with a company certificate the install line run again wrote since it started, and stops trusting one taken away", async (t) => {
+  const { root, files } = scratch(t);
+  const roots = join(root, "roots.crt");
+  writeFileSync(roots, "-----BEGIN CERTIFICATE-----\nUHVibGljUm9vdA==\n-----END CERTIFICATE-----\n");
+  // The Hub behind the company's TLS inspection: its certificate is signed by a CA the public roots do not have.
+  const ctx = await startTestHub(t);
+  const env = { ...IN };
+  const reach = (options) =>
+    hubCall({ hub: ctx.hub.url, caPem: null, fingerprint: null }, "GET", "/healthz", undefined, undefined, options).then(
+      () => "reached",
+      (error) => (error.code === "HUB_TLS_UNTRUSTED" ? "untrusted" : "reached"),
+    );
+  // The Office started with no company certificate on this Mac.
+  assert.equal(prepareContainerCa({ env, files, systemBundle: roots }), 0);
+  assert.equal(await reach(), "untrusted");
+  // The install line run again: `container ca` in a container of its own writes it; the running Office is kept.
+  assert.equal(writeCompanyCa(ctx.tls.caPem, { files, env, systemBundle: roots }), 1);
+  assert.equal(await reach(), "reached");
+  assert.equal(env.NODE_EXTRA_CA_CERTS, files.companyCa, "the programs it starts get it too");
+  assert.equal(env.GIT_SSL_CAINFO, files.caBundle);
+  // Gone from the keychain at the next run: gone from the running Office's next connection too.
+  assert.equal(writeCompanyCa("", { files, env, systemBundle: roots }), 0);
+  assert.equal(await reach({ keepAlive: false }), "untrusted");
+  assert.equal(env.NODE_EXTRA_CA_CERTS, undefined);
 });
 
 test("the team service gets the image's marker in the image only; the lean service never", () => {
