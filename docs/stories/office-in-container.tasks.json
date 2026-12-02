@@ -3,23 +3,23 @@
   "base": "9284def",
   "examples": {
     "E1": {
-      "status": "todo",
-      "rounds": 0
+      "status": "failed",
+      "rounds": 1
     },
     "E2": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E3": {
-      "status": "todo",
-      "rounds": 0
+      "status": "failed",
+      "rounds": 1
     },
     "E4": {
       "status": "todo",
       "rounds": 0
     },
     "E5": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E6": {
@@ -27,11 +27,11 @@
       "rounds": 0
     },
     "E7": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E8": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E9": {
@@ -92,7 +92,8 @@
       ],
       "status": "built",
       "commits": [
-        "4fecbdd"
+        "4fecbdd",
+        "911eaf0"
       ],
       "note": "T3(D8)에서: 설치 한 줄을 다시 실행하면 이미지가 없을 때 다시 받고, 토큰이 없거나 거절되면 Claude 로그인을 다시 하며(토큰 파일이 있다고 건너뛰지 않음), 회사 인증서도 다시 읽어야 E5의 명령이 칸을 통과시킨다. T2에서: docker run 조건은 deploy/office/Dockerfile 주석과 D5(볼륨 /home/node, 소켓 /run/docker.sock, --group-add 소켓 gid, --init, 정지 시간 20초 넘게, 토큰은 -e로 넘기지 않음). mac connect가 컨테이너 안에서 돌게 하는 것도 T4. | 빌드 결과: 시험 VM에서 Office 준비·Claude 로그인(haiku 1회)·컨테이너 안 mac connect까지 실행. F2(PL의 team upload·finish) 열림."
     },
@@ -118,7 +119,8 @@
       "status": "built",
       "commits": [
         "5f4fccb",
-        "6475855"
+        "6475855",
+        "911eaf0"
       ],
       "note": "시험 VM에서 가짜 커밋 라벨 이미지로 교체기 실제 확인: 나쁜 새 버전은 되돌림, 좋은 버전은 교체 후 옛 이미지 삭제(D15, D16). | 리뷰 6건 수정(6475855, D24 stop --team --hold)."
     },
@@ -182,7 +184,8 @@
       ],
       "status": "built",
       "commits": [
-        "28fa622"
+        "28fa622",
+        "911eaf0"
       ],
       "note": "scripts/qa-office-images.mjs, qa-earlier-office.mjs, qa-fake-launchctl, qa-hub-data.mjs(D22, D23). 열린 것: 옛 Office의 claude 로그인(사람 계정), gh 토큰 평문 저장, 홈마다 VM·레지스트리 따로."
     }
