@@ -13,6 +13,8 @@ import {
   REPLACE_RETRY_MS,
   UPDATE_HOLD_MS,
   createOfficeUpdater,
+  officeLogFromPath,
+  officeLogPath,
   prepareOfficeImage,
   readRetiredImage,
   readUpdateRecord,
@@ -325,6 +327,35 @@ test("T6: a Task that started meanwhile refuses the stop, and nothing changes; a
   assert.equal(w.replaced, false);
   assert.equal(readUpdateRecord(root).retryAt, 9 + PULL_RETRY_MS);
   assert.equal(wrong.calls.some((c) => c.startsWith("exec")), false);
+});
+
+test("D28: the change goes in the Office's log, marked for the next container, only once the Office stopped for it; a stop a Task refuses leaves neither, and a change that fails later leaves no mark", async (t) => {
+  const root = scratch(t);
+  writeFileSync(officeLogPath(root), "team: Office aaaaaaa 켜짐\n", { mode: 0o600 });
+  const busy = vm({ stop: no('{"code":"TASK_ACTIVE","message":"A Task is running."}') });
+  for (let i = 0; i < 2; i++) {
+    const r = await replaceOfficeContainer({ run: busy.run, from: SELF, to: HUB, root, gid: 991, say: () => {} });
+    assert.equal(r.replaced, false);
+  }
+  assert.equal(readFileSync(officeLogPath(root), "utf8"), "team: Office aaaaaaa 켜짐\n", "no change line while a Task refuses");
+  assert.equal(existsSync(officeLogFromPath(root)), false, "no mark for a later start to replay from");
+
+  // Stopped, but the container would not stop: the line stays (the change began), the mark goes.
+  const stuck = fakeDocker((args) => (args.join(" ") === "stop pazmo-office" ? no("timeout") : vm().run(args)));
+  const s = await replaceOfficeContainer({ run: stuck.run, from: SELF, to: HUB, root, gid: 991, say: () => {} });
+  assert.equal(s.replaced, false);
+  assert.match(readFileSync(officeLogPath(root), "utf8"), /team: Office를 aaaaaaa에서 bbbbbbb로 바꿉니다\n$/);
+  assert.equal(existsSync(officeLogFromPath(root)), false);
+
+  // A change that takes: marked where its line starts, for the new container.
+  const fresh = scratch(t);
+  writeFileSync(officeLogPath(fresh), "team: Office aaaaaaa 켜짐\n", { mode: 0o600 });
+  const before = readFileSync(officeLogPath(fresh)).length;
+  const seen = [{ status: "running", commit: HUB }];
+  const d = vm();
+  const r = await replaceOfficeContainer({ run: d.run, from: SELF, to: HUB, root: fresh, gid: 991, status: async () => seen.shift(), say: () => {}, sleep: async () => {} });
+  assert.equal(r.replaced, true);
+  assert.equal(JSON.parse(readFileSync(officeLogFromPath(fresh), "utf8")), before);
 });
 
 test("T6: a new version that does not run the Hub's commit in time is removed and the old container started again, recorded for REPLACE_RETRY_MS", async (t) => {

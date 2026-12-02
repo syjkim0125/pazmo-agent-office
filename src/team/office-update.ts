@@ -439,6 +439,13 @@ export async function replaceOfficeContainer(o: ReplaceRun): Promise<{ replaced:
   }
   const from = referenceCommit(oldImage, env);
   const failed = (reason: string, retryMs: number) => {
+    // No container starts from this change: a later start of the Office container shows its log from the end, not
+    // again from where this change began.
+    try {
+      rmSync(officeLogFromPath(o.root), { force: true });
+    } catch {
+      // a mark that cannot be removed only repeats lines in that container's output
+    }
     try {
       writeUpdateRecord(o.root, { target: o.to, from, reason, at: now(), retryAt: now() + (retryMs && retryAfter(retryMs, env)) });
     } catch (error) {
@@ -457,7 +464,6 @@ export async function replaceOfficeContainer(o: ReplaceRun): Promise<{ replaced:
 
   const changing = `Office를 ${from ? shortCommit(from) : "알 수 없는 버전"}에서 ${short}로 바꿉니다`;
   say(changing);
-  noteChangeInLog(o.root, `team: ${changing}`);
   // Held: the container's main process does not start the Office again before `docker stop` (stopTeam).
   const stopped = await run(["exec", OFFICE_CONTAINER, "pazmo-office", "stop", "--team", "--hold"], 120000);
   if (!good(stopped)) {
@@ -465,6 +471,8 @@ export async function replaceOfficeContainer(o: ReplaceRun): Promise<{ replaced:
     if (/TASK_ACTIVE/.test(`${stopped.stderr}${stopped.stdout}`)) return failed("Office가 일하는 중이라 바꾸지 않았습니다", 0);
     return failed(`Office를 멈추지 못했습니다(${why(stopped)})`, REPLACE_RETRY_MS);
   }
+  // In the Office's log once it stopped for the change, not at each try a Task refuses (D28).
+  noteChangeInLog(o.root, `team: ${changing}`);
   const down = await run(["stop", OFFICE_CONTAINER], 90000);
   if (!good(down)) return failed(`Office 컨테이너를 멈추지 못했습니다(${why(down)})`, REPLACE_RETRY_MS);
   const kept = await run(["rename", OFFICE_CONTAINER, OFFICE_PREVIOUS], 30000);
