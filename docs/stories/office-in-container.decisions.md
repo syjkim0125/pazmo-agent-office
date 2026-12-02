@@ -255,6 +255,7 @@ D29. Office의 커밋 작성자(git `user.name`·`user.email`)는 이 Mac의 git
 - F1. Task 화면의 "쉬는 중" 문구(`src/hub/story-pages.ts` `waitText`, `src/hub/store.ts` `WAIT_DETAIL`)는 계획이 그대로 두는 화면인데, 이번 변경으로 틀리거나 날것이 된다. `claude: login`·`not_ready`는 여전히 "Mac 터미널에서 claude를 실행해 로그인…"이라고 하고, 새 `image`·`ca`·`network`는 "쉬는 중입니다(claude: ca)"처럼 나온다.
   - Options: (a) 그 문구가 `/mac`과 설치 한 줄을 가리키게 고치고 새 종류를 `WAIT_DETAIL`에 더함 / (b) 그대로 둠
   - Blocks: 없음. 최종 리뷰에서 정합니다.
+  - Answer (JongKun Kim, 2026-12-02 최종 리뷰): (a). 계획 H6, T12.
 - F2. PL이 Mac에서 하는 `team upload`·`team finish`(skills `pazmo-hub-upload`·`pazmo-hub-finish`)는 Mac의 Office CLI(node)를 부르는데, 새 설치 한 줄은 Mac에 Office와 node를 두지 않는다(E1). 그래서 컨테이너 방식으로 설치한 PL의 Mac에서는 그 두 명령과 안내가 없다. 계획은 이것을 말하지 않는다. T4는 컨테이너 안 `mac connect`에서 그 안내를 두지 않는다(컨테이너의 claude용이 아님).
   - Options: (a) PL용으로 `docker exec`로 컨테이너의 `pazmo-office team upload|finish`를 부르는 Mac 쪽 명령과 안내를 더함(Story 파일은 컨테이너의 clone에 있어야 함) / (b) 이번 범위 밖으로 두고 다음 Story / (c) PL Mac에만 Mac 쪽 Office CLI를 남김(E1과 어긋남)
   - Blocks: E1~E9는 아님. 컨테이너 방식으로 설치한 PL의 허브 올리기·결과 승인.
@@ -262,6 +263,8 @@ D29. Office의 커밋 작성자(git `user.name`·`user.email`)는 이 Mac의 git
 - F3. `/mac`의 내 Mac 표(이름·상태·마지막 확인·해제)는 320px 폭에서 가로로 스크롤되고 `해제` 칸이 잘린다. 이 브랜치 전(66a1cdc)에도 같다: 같은 Mac 두 대(이름 `Team-MacBook-Pro`)로 그린 표가 66a1cdc에서 scrollWidth 338, 지금 338(보이는 폭 256). 계획의 narrow 기준(설치 확인 칸과 Mac 줄에 가로 스크롤 없음)에 걸린다.
   - Options: (a) `/team`처럼 좁은 화면에서 표를 줄마다 쌓기(`table.stack`과 칸 이름) / (b) 그대로 두고 narrow 기준에서 `/mac` 표를 뺌
   - Blocks: Quality bar narrow(Q18)의 `/mac` 표. E1~E9는 아님.
+  - Answer (JongKun Kim, 2026-12-02 최종 리뷰): (a). 계획 H7, T13.
 - F4. Office 데이터 볼륨에 둔 커밋 작성자(이 Mac 팀원의 git 이름·이메일, 또는 gh 계정 이름과 noreply 주소, D29)는 계획의 Personal data 줄(claude·GitHub 토큰, `mac disconnect`가 지움)에 없다. 지금은 `mac disconnect`·`uninstall`이 지우지 않고 남긴다(같은 이름·이메일이 남는 repo 사본처럼).
   - Options: (a) 그대로 남김 / (b) `mac disconnect`·`uninstall`이 볼륨의 `user.name`·`user.email`도 지움
   - Blocks: 없음. Personal data 줄을 정할 때 함께 정합니다.
+  - Answer (JongKun Kim, 2026-12-02 최종 리뷰): (b). 계획 H8과 Personal data, T14.
