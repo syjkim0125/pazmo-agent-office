@@ -8,7 +8,7 @@
  */
 import { ago, csrfField, esc, info, layout, lns, say, teamShortDay, teamTime, tonePill, type Chrome, type Tone } from "./pages.ts";
 import { KIT_PLAN_LIMITS as L, type KitMessage, type KitMessageKind, type KitPlanState, type KitShareStage } from "./kit-plan-protocol.ts";
-import type { KitExecutor, KitPlanView, KitShareView } from "./kit-plan-store.ts";
+import type { KitExecutor, KitPlanCard, KitPlanView, KitShareView } from "./kit-plan-store.ts";
 import type { MacBadge, Member } from "./store.ts";
 import type { ProjectView } from "./story-store.ts";
 import { PLAN_LIMITS } from "./plan-protocol.ts";
@@ -64,6 +64,45 @@ const stagePill = (s: KitShareView, isPl: boolean) => {
     s.stage === "failed" ? "stop" : s.stage === "accepted" || s.stage === "cancelled" ? "done" : s.waitingOn === "pl" && isPl ? "need" : "run";
   return tonePill(t, stageLabel(s));
 };
+/**
+ * A kit plan on the board and on /me (F4), where old plans showed: its word is the running share's stage (시작하는 중
+ * while the Office is on it), else the plan's state.
+ */
+export function kitCardWord(c: KitPlanCard): string {
+  const s = c.state === "running" ? c.current : null;
+  if (s) return s.stage === "starting" && s.leased ? "시작하는 중" : STAGE_LABEL[s.stage];
+  return kitPlanStateLabel(c.state, c.leased);
+}
+/** What waits on a kit plan's PL, said on another page than the plan's: the board's 확인할 것. */
+const KIT_ASKS = {
+  split: "레포 나누기 제안이 나왔습니다. 기획 화면에서 확인하고 [이대로 시작]을 누르세요.",
+  answer: "kit가 답을 기다립니다. 기획 화면에서 답을 적어 보내세요.",
+  plan: "kit가 계획을 썼습니다. 기획 화면에서 읽고 [계획 승인]을 누르세요.",
+  review: "kit의 최종 리뷰가 나왔습니다. 기획 화면에서 읽고 수락, 고쳐서 수락, 방향이 다름 중에서 답하세요.",
+  splitStopped: "기획이 멈췄습니다. 기획 화면에서 다시 시도하세요.",
+  shareStopped: "레포 몫이 멈췄습니다. 기획 화면에서 다시 하기를 누르세요.",
+} as const;
+/**
+ * What a kit plan's PL must do now (the split waits for 이대로 시작; the running share waits for their answer, 계획 승인
+ * or final review), or that it stopped (`stop`, with the step that goes on); null when nothing waits on the PL.
+ */
+export function kitCardAsk(c: KitPlanCard): { tone: "need" | "stop"; why: string } | null {
+  if (c.state === "failed") return { tone: "stop", why: KIT_ASKS.splitStopped };
+  if (c.state === "proposed") return { tone: "need", why: KIT_ASKS.split };
+  const s = c.state === "running" ? c.current : null;
+  if (!s) return null;
+  if (s.stage === "failed") return { tone: "stop", why: KIT_ASKS.shareStopped };
+  if (s.waitingOn !== "pl") return null;
+  if (s.stage === "plan") return { tone: "need", why: KIT_ASKS.plan };
+  if (s.stage === "review") return { tone: "need", why: KIT_ASKS.review };
+  return s.stage === "talking" || s.stage === "building" ? { tone: "need", why: KIT_ASKS.answer } : null;
+}
+/** A kit plan card's tone for the viewer: its PL is asked (need); anyone else only watches it, as with old plans. */
+export function kitCardTone(me: Member, c: KitPlanCard): Tone {
+  const ask = kitCardAsk(c);
+  if (ask) return ask.tone === "need" && c.pl.id !== me.id ? "run" : ask.tone;
+  return c.state === "done" || c.state === "cancelled" ? "done" : "run";
+}
 /** E2, E6: who runs a share's kit session, as the split and the repo boxes say it. */
 export const executorLabel = (e: KitExecutor) => (e.pl ? "PL Office" : `담당 ${e.name}`);
 /** E9: the executor's Mac when it is off, on its repo box. */

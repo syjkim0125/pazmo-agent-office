@@ -371,3 +371,86 @@ test("plans made before the kit keep their own page on a Hub with kit plans", as
   assert.ok(text.includes("위험도 보통"));
   assert.ok(!text.includes("kit 0.5.2"));
 });
+
+test("F4: kit plans show on the board's 기획 중 column, in the PL's 확인할 것 when the PL must act, and under /me 내가 쓰는 Story", async (t) => {
+  const w = await world(t);
+  const needs = (text) => /<section class="needs" aria-labelledby="needs">([\s\S]*?)<\/section>/.exec(text)?.[1] ?? "";
+  const board = async (who = w.pl, path = "/") => (await w.get(path, who)).text;
+  const card = (id, word, tone, repo) =>
+    `<li class="scard draft"><p class="kind">웹 기획</p><a class="stitle" href="/plans/${id}">쿠폰 발급</a><p><span class="pill ${tone}">${word}</span></p>${repo ? `<p class="sprog">${repo} 레포 몫</p>` : ""}<p class="speople">`;
+  const row = (id, word, tone, why, repo) =>
+    `<li><p class="ghead"><span class="pill ${tone}">${word}</span><span class="count">1</span><span class="gwhy">${why}</span></p><p class="glinks"><a href="/plans/${id}"><b>쿠폰 발급</b>${repo ? ` <span class="muted">${repo}</span>` : ""}</a></p></li>`;
+  const mine = (id, word, tone, where) =>
+    `<section><h2>내가 쓰는 Story</h2><ul class="work"><li><p><a href="/plans/${id}">쿠폰 발급</a> <span class="pill ${tone}">${word}</span></p><p class="muted">${where}</p></li></ul></section>`;
+
+  // The split is being written: on the board, nothing asked of anyone yet.
+  const id = w.create();
+  let text = await board();
+  assert.ok(text.includes('<div class="stage" data-stage="planning"><h3><span>기획 중</span><span>1</span></h3>'));
+  assert.ok(text.includes(card(id, "나누기 대기", "run")));
+  assert.ok(!needs(text).includes(`/plans/${id}`));
+  assert.ok((await w.get("/me", w.pl)).text.includes(mine(id, "나누기 대기", "run", "쿠폰 개편")));
+
+  // The split waits for 이대로 시작: the PL is asked; anyone else only watches it.
+  w.propose(id);
+  text = await board();
+  assert.ok(text.includes(card(id, "나누기 확인", "need")));
+  assert.ok(needs(text).includes(row(id, "나누기 확인", "need", "레포 나누기 제안이 나왔습니다. 기획 화면에서 확인하고 [이대로 시작]을 누르세요.")));
+  text = await board(w.b);
+  assert.ok(text.includes(card(id, "나누기 확인", "run")));
+  assert.ok(!needs(text).includes(`/plans/${id}`));
+  assert.ok(!(await w.get("/me", w.b)).text.includes("내가 쓰는 Story"), "only the PL's own plans");
+  assert.ok(!(await board(w.b, "/?mine=1")).includes(`/plans/${id}`), "내 Story만 keeps only the viewer's");
+
+  // 이대로 시작: the first share waits for its Office.
+  w.kitPlans().confirmSplit(w.pl.member, id, w.view(id).revision, [{ repoId: w.be, text: "발급 API" }, { repoId: w.fe, text: "발급 버튼" }]);
+  assert.ok((await board()).includes(card(id, "시작 대기", "run", "app-be")));
+  const run = office(w, w.linkOf(w.c, w.be));
+  const share = w.view(id).shares[0].id;
+  text = await board();
+  assert.ok(text.includes(card(id, "시작하는 중", "run", "app-be")));
+  assert.ok(!needs(text).includes(`/plans/${id}`));
+
+  // The kit asks, writes a plan, writes its final review: each waits for the PL, said on the board and on /me.
+  run.report(1, { stage: "talking", message: "질문?" });
+  text = await board();
+  assert.ok(text.includes(card(id, "kit 대화", "need", "app-be")));
+  assert.ok(needs(text).includes(row(id, "kit 대화", "need", "kit가 답을 기다립니다. 기획 화면에서 답을 적어 보내세요.", "app-be")));
+  assert.ok((await board(w.c)).includes(card(id, "kit 대화", "run", "app-be")));
+  assert.ok((await w.get("/me", w.pl)).text.includes(mine(id, "kit 대화", "need", "쿠폰 개편 · app-be 레포 몫")));
+  text = await board(w.pl, "/tasks");
+  assert.ok(text.includes(`<li class="card need"><a class="title" href="/plans/${id}">쿠폰 발급</a><p><span class="pill need">kit 대화</span></p>`));
+  assert.ok(needs(text).includes(`/plans/${id}`), "확인할 것 on the Task board too");
+
+  w.kitPlans().send(w.pl.member, share, 1, "한 번만 씁니다.");
+  text = await board();
+  assert.ok(text.includes(card(id, "kit 대화", "run", "app-be")), "the kit's turn: nothing asked");
+  assert.ok(!needs(text).includes(`/plans/${id}`));
+  run.report(2, { stage: "plan", message: "계획입니다.", plan: { path: "docs/stories/coupon.md", text: "# Story\n\nStatus: Draft\n" } });
+  text = await board();
+  assert.ok(needs(text).includes(row(id, "계획 승인 대기", "need", "kit가 계획을 썼습니다. 기획 화면에서 읽고 [계획 승인]을 누르세요.", "app-be")));
+  w.kitPlans().send(w.pl.member, share, 2, "고쳐 주세요.");
+  run.report(3, { stage: "review", message: "최종 리뷰입니다.", review: { path: "docs/stories/coupon.review.md", text: "# 최종 리뷰\n\nStatus: Draft\n" } });
+  text = await board();
+  assert.ok(needs(text).includes(row(id, "최종 리뷰", "need", "kit의 최종 리뷰가 나왔습니다. 기획 화면에서 읽고 수락, 고쳐서 수락, 방향이 다름 중에서 답하세요.", "app-be")));
+
+  // A stopped share and a stopped split come first, as stopped.
+  w.kitPlans().review(w.pl.member, share, 3, "fix", "글자를 키워 주세요.");
+  run.report(4, { stage: "failed", reason: "claude가 멈췄습니다." });
+  const split = w.create();
+  const lease = w.kitPlans().splitNext(w.plBe, H);
+  w.kitPlans().splitResult(w.plBe, H, split, lease.leaseId, lease.revision, { kind: "failed", reason: "AI의 답을 읽지 못했습니다." });
+  text = await board();
+  assert.ok(text.includes(card(id, "멈춤", "stop", "app-be")));
+  const box = needs(text);
+  assert.ok(box.includes('<li><p class="ghead"><span class="pill stop">멈춤</span><span class="count">2</span></p>'), "one row, two reasons");
+  assert.ok(box.includes(`<a href="/plans/${id}"><b>쿠폰 발급</b> <span class="muted">app-be</span></a><a href="/plans/${split}"><b>쿠폰 발급</b></a>`));
+  assert.ok((await board(w.b)).includes(card(id, "멈춤", "stop", "app-be")));
+
+  // A cancelled plan leaves the board and /me.
+  w.kitPlans().cancel({ member: w.pl.member }, id, w.view(id).revision);
+  w.kitPlans().cancel({ member: w.pl.member }, split, w.view(split).revision);
+  text = await board();
+  assert.ok(!text.includes(`/plans/${id}`) && !text.includes(`/plans/${split}`));
+  assert.ok(!(await w.get("/me", w.pl)).text.includes("내가 쓰는 Story"));
+});

@@ -7,6 +7,8 @@ import { LIMITS, type StoryState, type TaskViewState } from "./story-protocol.ts
 import type { PlanCard } from "./plan-store.ts";
 import { runnerProblem } from "./setup.ts";
 import { planStateLabel } from "./plan-pages.ts";
+import type { KitPlanCard } from "./kit-plan-store.ts";
+import { kitCardTone, kitCardWord } from "./kit-plan-pages.ts";
 import { OLD_STORY_MESSAGE } from "./old-way.ts";
 
 const STAGE: Record<string, string> = { build: "진행 중(구현)", review: "진행 중(리뷰)", verify: "진행 중(검증)", merge: "머지 중" };
@@ -190,16 +192,22 @@ const cards = (list: WorkCard[], empty: string, extra: (c: WorkCard) => string =
 const failureLine = (c: WorkCard) => (failedNow(c) ? `<p>${say(failureElsewhere(c.failure ?? "", c.kind))}</p>` : "");
 /** A Story plan in progress: its page and its state word. */
 const planLink = (p: PlanCard) => `<a href="/plans/${esc(p.id)}">${esc(p.title)}</a> ${planPill(p)}`;
+/** A kit plan in progress (F4), the same way: its page, its word, its project and the repo its running share is in. */
+const kitPlanItem = (me: Member, x: KitPlanCard) => {
+  const repo = x.state === "running" && x.current ? ` · ${x.current.repoName} 레포 몫` : "";
+  return `<li><p><a href="/plans/${esc(x.id)}">${esc(x.title)}</a> ${tonePill(kitCardTone(me, x), kitCardWord(x))}</p><p class="muted">${esc(x.project.name + repo)}</p></li>`;
+};
 
 /**
  * `macNudge`: the hub can install a Mac in one line and this member has none; `wait`: why the member's Mac rests;
- * `plans`: the member's unfinished Story plans, on a hub that has them (the section shows only when there are some).
+ * `plans`: the member's unfinished Story plans, on a hub that has them (the section shows only when there are some);
+ * `kitPlans`: their unfinished kit plans, in the same section, the one that changed last first among all of them.
  */
 export function home(
   me: Member,
   csrf: string,
   w: MemberWork,
-  o: { macNudge: boolean; wait: MacWait | null; plans?: PlanCard[] },
+  o: { macNudge: boolean; wait: MacWait | null; plans?: PlanCard[]; kitPlans?: KitPlanCard[] },
   chrome: Chrome,
 ): string {
   const toggle = `<form class="inline" method="post" action="/me/auto-work">${csrfField(csrf)}<input type="hidden" name="back" value="/me"><input type="hidden" name="on" value="${w.autoWork ? "0" : "1"}"><button${w.autoWork ? ' class="secondary"' : ""}>${w.autoWork ? "끄기" : "켜기"}</button></form>`;
@@ -228,8 +236,13 @@ export function home(
     ? `<section><h2>내 Story에서 멈춘 일</h2>${cards(w.led, "", (c) => `<p class="muted">맡은 사람: ${esc(c.assignee?.name ?? "없음")}</p>${failedNow(c) ? `<p>${say(stoppedForLead(c, me))}</p>` : ""}`)}</section>`
     : "";
   const done = (c: WorkCard) => (c.prUrl ? dev(`<p>PR ${prLink(c.prUrl)}</p>`) : "");
-  const plans = o.plans?.length
-    ? `<section><h2>내가 쓰는 Story</h2><ul class="work">${o.plans.map((p) => `<li><p>${planLink(p)}</p><p class="muted">${esc(p.project.name)}</p></li>`).join("")}</ul></section>`
+  // A stable sort: plans that changed at the same time keep their lists' order.
+  const planItems = [
+    ...(o.plans ?? []).map((p) => ({ at: p.updatedAt, html: `<li><p>${planLink(p)}</p><p class="muted">${esc(p.project.name)}</p></li>` })),
+    ...(o.kitPlans ?? []).map((x) => ({ at: x.updatedAt, html: kitPlanItem(me, x) })),
+  ].sort((a, b) => b.at - a.at);
+  const plans = planItems.length
+    ? `<section><h2>내가 쓰는 Story</h2><ul class="work">${planItems.map((i) => i.html).join("")}</ul></section>`
     : "";
   return layout("내 할 일", me, [
     o.macNudge ? MAC_NUDGE : "",

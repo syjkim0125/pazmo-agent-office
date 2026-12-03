@@ -103,8 +103,10 @@ export type KitPlanCard = {
   project: { id: string; name: string };
   pl: { id: string; name: string };
   state: KitPlanState;
-  /** The share running now, if any. */
-  current: { repoName: string; stage: KitShareStage; waitingOn: KitWaitingOn | null } | null;
+  /** A live lease on the split step: the PL's Office is proposing now. */
+  leased: boolean;
+  /** The share running now, if any; `leased`: its executor's Office is on it. */
+  current: { repoName: string; stage: KitShareStage; waitingOn: KitWaitingOn | null; leased: boolean } | null;
   updatedAt: number;
 };
 
@@ -643,7 +645,8 @@ export class KitPlanBoard {
       project: { id: row.project_id, name: row.project_name },
       pl: { id: row.pl_member_id, name: row.pl_name },
       state: row.state,
-      current: current ? { repoName: current.repo_name, stage: current.stage, waitingOn: current.waiting_on } : null,
+      leased: this.#live(row),
+      current: current ? { repoName: current.repo_name, stage: current.stage, waitingOn: current.waiting_on, leased: this.#live(current) } : null,
       updatedAt: row.updated_at,
     };
   }

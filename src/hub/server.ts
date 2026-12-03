@@ -389,6 +389,7 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
           const v = {
             projects,
             plans: plans ? projects.flatMap((p) => plans.projectPlans(p.project.id)) : [],
+            kitPlans: c.kitPlans ? projects.flatMap((p) => c.kitPlans!.projectPlans(p.project.id)) : [],
             badges: c.store.macBadges(),
             mine: url.searchParams.get("mine") === "1",
             cancelled: url.searchParams.get("cancelled") === "1",
@@ -405,6 +406,7 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
             macNudge: install !== null && ch.mac?.state === "none",
             wait: c.store.macWait(me.id),
             ...(c.plans ? { plans: c.plans.myPlans(me.id) } : {}),
+            ...(c.kitPlans ? { kitPlans: c.kitPlans.myPlans(me.id) } : {}),
           };
           return html(res, 200, storyPages.home(me, s.csrf, work, o, { ...ch, live: true }));
         }

@@ -277,6 +277,14 @@ D33. F5를 이렇게 만든다: 허브의 레포 몫 기록에서 앞 레포마�
 - To reverse: cheap
 - Kept true by: tests/hub-kit-plan-store.test.mjs (E5, E7), tests/team-kit-session.test.mjs (prepare says which earlier repo)
 
+D34. kit 기획은 옛 기획이 보이던 곳에 같은 모양으로 보인다(F4): 보드 기획 중 칸과 /tasks의 기획 중 줄에 "웹 기획" 카드, /me 내가 쓰는 Story에 한 줄. 카드의 말은 도는 레포 몫의 단계(kit 대화 · 계획 승인 대기 · 만들고 확인 · 최종 리뷰 · 멈춤 등, 그 밖에는 기획 상태: 나누기 대기 · 나누기 확인)이고 그 레포 이름("app-be 레포 몫")이 붙는다. PL의 확인할 것에는 레포 나누기가 이대로 시작을 기다릴 때, 레포 몫이 PL의 답·계획 승인·최종 리뷰를 기다릴 때, 그리고 옛 기획처럼 멈췄을 때(레포 나누기 실패, 레포 몫 실패) 한 줄씩 들어간다.   Status: proposed
+- Chosen: 위와 같다. 다른 팀원에게는 PL을 기다리는 카드가 "진행 중" 색(run)이고, 멈춘 카드는 누구에게나 멈춤 색이다(옛 기획과 같음). 같은 시각에 바뀐 /me 줄은 옛 기획 다음에 kit 기획 순이다.
+- Instead of: 카드에 기획 상태만("진행 중") 쓰기(PL이 무엇을 할 차례인지 보드에서 모름); 멈춘 것은 넣지 않기(옛 기획은 멈추면 확인할 것에 들어갔다).
+- Because: Unchanged("보드에 있는 Story는 지금처럼 보인다"), F4(옛 경로에서는 새 기획이 보드와 /me에 보였다), H5(답·승인·리뷰는 PL만).
+- You would notice it is wrong if: kit가 PL에게 묻는데 PL의 보드 확인할 것에 그 기획이 없거나, PL이 아닌 팀원의 확인할 것에 남의 kit 기획이 보인다.
+- To reverse: cheap
+- Kept true by: tests/hub-kit-plan-pages.test.mjs (F4)
+
 ## Flags
 - F1 (T1, blocks nothing). The deployed Hub now needs a `git` binary and outbound access to the kit source (github.com). Whether the company Hub's build image has git and can reach github.com is not checked. Options: confirm at deploy time (O8); or set `PAZMO_HUB_KIT_SOURCE` to a mirror the Hub can reach. If neither holds, that Hub never gets a kit. → final review.
 - F2 (T1, blocks nothing). E1 shows "kit 0.5.1" as an example; the public kit is at 0.5.2 now, so the page will read "kit 0.5.2로 진행합니다". Read the version in E1 as an example; QA may pin or seed a copy.

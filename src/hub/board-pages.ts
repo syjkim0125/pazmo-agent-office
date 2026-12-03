@@ -1,6 +1,6 @@
 /**
  * The Hub's two boards (D43). The first page (`/`, `/board`) is the Story board: per project, Story cards in the five
- * Story stages (기획 중, 진행 중, Story 검증, 승인 대기, 완료), web plans and unopened Stories drawn as drafts in 기획 중.
+ * Story stages (기획 중, 진행 중, Story 검증, 승인 대기, 완료), web plans (kit plans too) and unopened Stories drawn as drafts in 기획 중.
  * `/tasks` is the Task board (D42's board): per Story a lane whose head names the Story over five columns of Task
  * cards (with "취소한 것도 보기" on, its cancelled cards in a muted 취소됨 strip under them). A Story page carries the
  * Task board of that Story alone (`storyTaskBoard`). Above the projects, 확인할 것 lists what waits on the viewer,
@@ -11,6 +11,8 @@
 import { avatar, esc, inColumn, info, layout, macLine, say, tone, tonePill, type Chrome, type Tone } from "./pages.ts";
 import { planStateLabel, planStateText } from "./plan-pages.ts";
 import type { PlanCard } from "./plan-store.ts";
+import { kitCardAsk, kitCardTone, kitCardWord } from "./kit-plan-pages.ts";
+import type { KitPlanCard } from "./kit-plan-store.ts";
 import type { MacBadge, Member } from "./store.ts";
 import type { BoardCard, BoardProject, BoardStory } from "./story-store.ts";
 import type { BoardColumn } from "./board.ts";
@@ -47,6 +49,8 @@ const STOPPED_PLAN = "기획이 멈췄습니다. 기획 화면에서 다시 시�
 export type BoardView = {
   projects: BoardProject[];
   plans: PlanCard[];
+  /** The kit plans (hub-story-runs-on-kit F4): shown where web plans are, the same way. */
+  kitPlans?: KitPlanCard[];
   badges: Map<string, MacBadge>;
   mine: boolean;
   cancelled: boolean;
@@ -202,6 +206,14 @@ const planTone = (me: Member, x: PlanCard): Tone => {
 const planCard = (me: Member) => (x: PlanCard) =>
   `<li class="scard draft"><p class="kind">웹 기획</p><a class="stitle" href="/plans/${esc(x.id)}">${esc(x.title)}</a><p>${pill(planStateLabel(x.state, x.leased), planTone(me, x))}</p><p class="speople"><span class="lead">${avatar(x.pl)}PL ${esc(x.pl.name)}</span></p></li>`;
 
+/** The repo a kit plan's running share is in, after its title. */
+const kitRepo = (x: KitPlanCard) => (x.state === "running" && x.current ? x.current.repoName : null);
+/** A kit plan (F4): a draft in 기획 중 like a web plan, its word the running share's stage, with that share's repo. */
+const kitPlanCard = (me: Member) => (x: KitPlanCard) => {
+  const repo = kitRepo(x);
+  return `<li class="scard draft"><p class="kind">웹 기획</p><a class="stitle" href="/plans/${esc(x.id)}">${esc(x.title)}</a><p>${pill(kitCardWord(x), kitCardTone(me, x))}</p>${repo ? `<p class="sprog">${esc(repo)} 레포 몫</p>` : ""}<p class="speople"><span class="lead">${avatar(x.pl)}PL ${esc(x.pl.name)}</span></p></li>`;
+};
+
 /** One thing that waits on the viewer: its kind (rank, tone, word), why it waits and the link to where they act. */
 type Wait = { rank: number; tone: Tone; word: string; why: string; link: string };
 /** A title in a row of 확인할 것, with its Story for a Task. */
@@ -237,6 +249,14 @@ function waitingOnMe(me: Member, v: BoardView, f: Filters): string {
     const why = t === "stop" ? STOPPED_PLAN : planStateText({ state: x.state, leased: x.leased, isPl: true, story: null });
     if (x.pl.id === me.id && (t === "need" || t === "stop")) items.push({ rank: t === "stop" ? 0 : 1, tone: t, word: planStateLabel(x.state, x.leased), why, link: waitLink(`/plans/${x.id}`, x.title) });
   }
+  // A kit plan of theirs whose split waits for 이대로 시작, whose share waits for their answer, 계획 승인 or final review, or that stopped (F4).
+  for (const x of v.kitPlans ?? []) {
+    const ask = kitCardAsk(x);
+    if (x.pl.id !== me.id || !ask) continue;
+    const repo = kitRepo(x);
+    const link = `<a href="/plans/${esc(x.id)}"><b>${esc(x.title)}</b>${repo ? ` <span class="muted">${esc(repo)}</span>` : ""}</a>`;
+    items.push({ rank: ask.tone === "stop" ? 0 : 1, tone: ask.tone, word: kitCardWord(x), why: ask.why, link });
+  }
   if (!items.length) return "";
   // A stable sort keeps the board's order inside a kind; a kind's row stands where its first item falls.
   const kinds = new Map<string, Wait[]>();
@@ -253,6 +273,8 @@ function waitingOnMe(me: Member, v: BoardView, f: Filters): string {
 
 /** The web plans a project shows: all of them, or under 내 Story만 the viewer's own. */
 const plansOf = (me: Member, v: BoardView, p: BoardProject) => v.plans.filter((x) => x.project.id === p.project.id && (!v.mine || x.pl.id === me.id));
+/** The kit plans a project shows, by the same rule. */
+const kitPlansOf = (me: Member, v: BoardView, p: BoardProject) => (v.kitPlans ?? []).filter((x) => x.project.id === p.project.id && (!v.mine || x.pl.id === me.id));
 /** A chip's mark: a square for a stopped Task, a round dot for an approval, named for screen readers and on hover. */
 const STOP_FLAG = '<span class="flag stop" role="img" aria-label="멈춘 Task 있음" title="멈춘 Task 있음"></span>';
 const NEED_FLAG = '<span class="flag need" role="img" aria-label="승인 대기 있음" title="승인 대기 있음"></span>';
@@ -268,7 +290,7 @@ function chips(me: Member, base: Base, v: BoardView, f: Filters): string {
     `<a href="${boardHref(base, { ...f, project })}"${project === f.project ? ' aria-current="true"' : ""}>${flag}${esc(label)} <span class="count">${n}</span></a>`;
   let all = 0;
   const each = v.projects.map((p) => {
-    const n = p.stories.length + plansOf(me, v, p).length;
+    const n = p.stories.length + plansOf(me, v, p).length + kitPlansOf(me, v, p).length;
     all += n;
     const flag = p.stories.some((s) => counts(s).stopped) ? STOP_FLAG : p.stories.some(awaitsApproval) ? NEED_FLAG : "";
     return chip(p.project.id, p.project.name, n, flag);
@@ -296,14 +318,15 @@ function titlebar(me: Member, base: Base, v: BoardView, f: Filters): string {
  * under 내 Story만 is left out; on 전체 with chips, a project with no Story is only a name on one line that leads to its
  * chip view, where it says what comes next (D44).
  */
-function projectsOf(me: Member, base: Base, v: BoardView, f: Filters, body: (p: BoardProject, plans: PlanCard[]) => string): string {
+function projectsOf(me: Member, base: Base, v: BoardView, f: Filters, body: (p: BoardProject, plans: PlanCard[], kit: KitPlanCard[]) => string): string {
   const fold = !f.project && v.projects.length >= 2;
   const quiet: BoardProject[] = [];
   const html = v.projects
     .filter((p) => !f.project || p.project.id === f.project)
     .map((p) => {
       const plans = plansOf(me, v, p);
-      if (!p.stories.length && !plans.length) {
+      const kit = kitPlansOf(me, v, p);
+      if (!p.stories.length && !plans.length && !kit.length) {
         if (v.mine) return "";
         if (fold) {
           quiet.push(p);
@@ -316,7 +339,7 @@ function projectsOf(me: Member, base: Base, v: BoardView, f: Filters, body: (p: 
       const empty = canPlan ? "아직 Story가 없습니다. [새 Story]로 시작하세요." : "아직 Story가 없습니다.";
       // U53: who posts a Story, behind an i for a member who cannot.
       const who = canPlan ? "" : info(`info-empty-${p.project.id}`, "Story를 올리는 사람", "이 프로젝트의 레포를 모두 맡은 사람이 Story를 올립니다.");
-      const inner = p.stories.length || plans.length ? body(p, plans) : `<p class="empty">${say(empty)}${who}</p>`;
+      const inner = p.stories.length || plans.length || kit.length ? body(p, plans, kit) : `<p class="empty">${say(empty)}${who}</p>`;
       return `<section class="project"><div class="phead"><p class="kind">프로젝트</p><div class="row"><h2>${esc(p.project.name)}</h2>${start}</div></div><p class="muted">레포: ${repos}</p>${inner}</section>`;
     })
     .filter(Boolean);
@@ -339,14 +362,14 @@ function projectsOf(me: Member, base: Base, v: BoardView, f: Filters, body: (p: 
 export function storyBoardPage(me: Member, csrf: string, v: BoardView, chrome: Chrome): string {
   void csrf;
   // Decided once for the page, so every project shows the same stages at the same places (U48: equal shares, no rails).
-  const planningShown = v.canCreateProject || v.projects.some((p) => p.stories.some((s) => s.state === "draft"));
-  const stages = (p: BoardProject, plans: PlanCard[]) => {
+  const planningShown = v.canCreateProject || !!v.kitPlans?.length || v.projects.some((p) => p.stories.some((s) => s.state === "draft"));
+  const stages = (p: BoardProject, plans: PlanCard[], kit: KitPlanCard[]) => {
     const drafts = p.stories.filter((s) => s.state === "draft");
     const done = p.stories.filter((s) => s.state === "done").sort((a, b) => b.updatedAt - a.updatedAt || b.number - a.number);
     const column = ({ key, label }: (typeof STAGES)[number]) => {
       if (key === "planning") {
         if (!planningShown) return "";
-        const cards = plans.map(planCard(me)).concat(drafts.map(draftCard));
+        const cards = plans.map(planCard(me)).concat(kit.map(kitPlanCard(me)), drafts.map(draftCard));
         return `<div class="stage" data-stage="planning"><h3><span>${label}</span><span>${cards.length}</span></h3><ul class="scards">${cards.join("")}</ul></div>`;
       }
       const list = key === "done" ? done : p.stories.filter((s) => s.state === key);
@@ -366,12 +389,18 @@ export function storyBoardPage(me: Member, csrf: string, v: BoardView, chrome: C
 /** `/tasks` (D43): the Task board of every Story, D42's board, with the same filters, box and tabs. */
 export function taskBoardPage(me: Member, csrf: string, v: BoardView, chrome: Chrome): string {
   void csrf;
-  const lanes = (p: BoardProject, plans: PlanCard[]) => {
+  const lanes = (p: BoardProject, plans: PlanCard[], kit: KitPlanCard[]) => {
     const drafts = p.stories.filter((s) => s.state === "draft");
+    const kitCard = (x: KitPlanCard) => {
+      const t = kitCardTone(me, x);
+      const repo = kitRepo(x);
+      return `<li class="card ${t}"><a class="title" href="/plans/${esc(x.id)}">${esc(x.title)}</a><p>${pill(kitCardWord(x), t)}</p><p class="who">${avatar(x.pl)}<span>PL ${esc(x.pl.name)}</span></p>${repo ? `<p class="meta">${esc(repo)}</p>` : ""}</li>`;
+    };
     const planning =
-      plans.length || drafts.length
+      plans.length || kit.length || drafts.length
         ? `<article class="lane"><h3>기획 중</h3><ul class="cards">${plans
             .map((x) => `<li class="card ${planTone(me, x)}"><a class="title" href="/plans/${esc(x.id)}">${esc(x.title)}</a><p>${pill(planStateLabel(x.state, x.leased), planTone(me, x))}</p><p class="who">${avatar(x.pl)}<span>PL ${esc(x.pl.name)}</span></p></li>`)
+            .concat(kit.map(kitCard))
             .concat(drafts.map((s) => `<li class="card run"><a class="title" href="/stories/${esc(s.id)}">${esc(s.title)}</a><p>${pill("기획 중", "run")}</p><p class="who">${avatar(s.pl)}<span>PL ${esc(s.pl.name)}</span></p><p class="meta"><span class="num">#${s.number}</span></p></li>`))
             .join("")}</ul></article>`
         : "";
