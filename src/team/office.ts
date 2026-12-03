@@ -28,6 +28,7 @@ import type { OfficeVersion } from "./office-version.ts";
 import type { Presence } from "./mac-watch.ts";
 import { newPlanHolder, planLink } from "./plan-link.ts";
 import type { PlanLink } from "./plan-link.ts";
+import { createKitSplitter } from "./kit-splitter.ts";
 import { createPlanner, planGitOps } from "./planner.ts";
 import type { PlanGit, PlanLane } from "./planner.ts";
 import { assertReposPresent, readTeam, teamDir } from "./registry.ts";
@@ -371,6 +372,8 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
   const planLinks = new Map<RepoLane, PlanLink | null>();
   /** The PL's plan work, made once the engines are open (live only). */
   let planner: ReturnType<typeof createPlanner> | undefined;
+  /** The PL's repo split of a kit plan (hub-story-runs-on-kit D4), made with the planner (live only). */
+  let kitSplitter: ReturnType<typeof createKitSplitter> | undefined;
   /** The PL's Story check (D47), made with the planner (live only). */
   let checker: StoryChecker | undefined;
   /** The PL Office's merge of a locally approved Story (D48), made with the planner (live only). */
@@ -399,6 +402,7 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
     closing ??= (async () => {
       stopTimers();
       planner?.stop();
+      kitSplitter?.stop();
       gate.stop();
       let failure: unknown;
       for (const result of await Promise.allSettled(engines.map(async (engine) => engine.office?.close())))
@@ -664,7 +668,7 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
         detail: runnersKind ? `claude: ${runnersKind}` : runnersWaiting.length ? `${runnersWaiting.join(", ")}: not_ready` : "not_ready",
         until: null,
       };
-    if (gate.busy() || planner?.active() || checker?.active() || finisher?.active() || devWork?.active() || (open !== null && open.phase !== "failed"))
+    if (gate.busy() || planner?.active() || kitSplitter?.active() || checker?.active() || finisher?.active() || devWork?.active() || (open !== null && open.phase !== "failed"))
       return { state: "working", detail: null, until: null };
     return { state: "idle", detail: null, until: null };
   }
@@ -717,6 +721,7 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
     !stopped &&
     !claimTicking &&
     !planner?.active() &&
+    !kitSplitter?.active() &&
     !checker?.active() &&
     !finisher?.active() &&
     !devWork?.active() &&
@@ -726,7 +731,7 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
    * Task's open record waits for its PL and runs nothing, so it does not keep the Office on its old version. */
   const updateIdle = (): boolean => {
     if (stopped || claimTicking || ex.busy() || gate.busy()) return false;
-    if (planner?.active() || checker?.active() || finisher?.active() || devWork?.active()) return false;
+    if (planner?.active() || kitSplitter?.active() || checker?.active() || finisher?.active() || devWork?.active()) return false;
     const open = teamStore.openClaim();
     return open === null || open.phase === "failed";
   };
@@ -903,11 +908,11 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
   // The PL's plan work, only when live: a step runs only where a Task could (live, runners ready, no record open, no
   // run, no restart held) and once the executor's drive is idle: a drive whose record a heartbeat dropped may still
   // run git on a checkout the planner fetches into. A pause and the daily cap are for Tasks.
-  if (live)
-    planner = createPlanner({
+  if (live) {
+    const planWork = {
       root: c.root,
       lanes: planLanes,
-      engineOf: (project) => engineOf(project).office!,
+      engineOf: (project: string) => engineOf(project).office!,
       canStart: () =>
         live && teamStore.openClaim() === null && !gate.busy() && !ex.busy() && !held() && !stopped && runnersUsable(),
       git: c.planGit ?? planGitOps(hostEnv),
@@ -915,7 +920,11 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
       recheckMs,
       log,
       now: c.now,
-    });
+    };
+    planner = createPlanner(planWork);
+    // A kit plan's repo split runs where a plan step could, on the same lanes, engines and planning tree git.
+    kitSplitter = createKitSplitter(planWork);
+  }
   /** Every registered repo whose Hub repo id is known, with its checkout and engine, whatever its state: a Story
    * check needs neither gh nor that repo's link. `ready` lanes are the ones the Hub is asked through. */
   function checkLanes(): FinishLane[] {
@@ -995,6 +1004,9 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
     try {
       // Plan work first (the PL waits for it on the web); a tick that did a plan step claims nothing.
       if (planner && (await planner.tick()).ran) return;
+      if (stopped) return;
+      // Then a kit plan's repo split, which the PL also waits for on the web; a tick that ran one claims nothing.
+      if (kitSplitter && (await kitSplitter.tick()).ran) return;
       if (stopped) return;
       // Then the PL's Story check; a tick that ran one claims nothing.
       if (checker && (await checker.tick()).ran) return;
@@ -1091,6 +1103,7 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
     beginStop() {
       stopTimers();
       planner?.stop();
+      kitSplitter?.stop();
       checker?.stop();
       finisher?.stop();
       devWork?.stop();

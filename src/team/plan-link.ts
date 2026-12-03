@@ -1,5 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { hubCall, type HubLinkConfig } from "../runtime/hub-link.ts";
+import { KIT_PLAN_LIMITS } from "../hub/kit-plan-protocol.ts";
+import type { KitSplitLease, KitSplitResult } from "../hub/kit-plan-protocol.ts";
 import { PLAN_LIMITS } from "../hub/plan-protocol.ts";
 import type { PlanLease, PlanResult } from "../hub/plan-protocol.ts";
 import { withOfficeLine } from "./office-version.ts";
@@ -36,6 +38,12 @@ export type PlanLink = {
   story(storyId: string): Promise<StoryView>;
   /** The existing Story cancel: the Office cancels a draft it published for a plan the PL cancelled meanwhile. */
   cancel(storyId: string): Promise<void>;
+  /** hub-story-runs-on-kit D4: this Office's leased repo split of one of the PL's kit plans, or null when none waits.
+   * Asking again while leased returns the same lease (a heartbeat). */
+  kitSplitNext(): Promise<KitSplitLease | null>;
+  kitSplitHeartbeat(planId: string, leaseId: string): Promise<void>;
+  /** The split, or why it failed, for the revision it was leased at; the lease ends with it. */
+  kitSplitResult(planId: string, leaseId: string, revision: number, r: KitSplitResult): Promise<void>;
 };
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
@@ -96,6 +104,30 @@ export function planLink(
     async cancel(storyId) {
       await send("POST", "cancel", { storyId });
     },
+    async kitSplitNext() {
+      const reply = await send("POST", "kit-split-next", { holder });
+      if (isObject(reply) && reply.lease === null) return null;
+      const lease = isObject(reply) ? reply.lease : undefined;
+      const plan = isObject(lease) ? lease.plan : undefined;
+      return isObject(lease) &&
+        typeof lease.leaseId === "string" &&
+        typeof lease.revision === "number" &&
+        isObject(plan) &&
+        typeof plan.id === "string" &&
+        typeof plan.title === "string" &&
+        typeof plan.intent === "string" &&
+        Array.isArray(plan.repos) &&
+        plan.repos.every((r) => isObject(r) && typeof r.id === "string" && typeof r.name === "string" && typeof r.baseBranch === "string")
+        ? (lease as KitSplitLease)
+        : badResponse();
+    },
+    async kitSplitHeartbeat(planId, leaseId) {
+      await send("POST", "kit-split-heartbeat", { planId, leaseId, holder });
+    },
+    async kitSplitResult(planId, leaseId, revision, r) {
+      const result = r.kind === "failed" ? { ...r, reason: withOfficeLine(r.reason, office, KIT_PLAN_LIMITS.failureMax) } : r;
+      await send("POST", "kit-split-result", { planId, leaseId, revision, result, holder });
+    },
     async story(storyId) {
       const reply = await send("GET", `story?id=${encodeURIComponent(storyId)}`);
       return isObject(reply) &&
@@ -117,7 +149,7 @@ export type PlanFailure =
   | "not-yours"
   /** The plan has no Office work now (cancelled, say): stop the step. */
   | "state"
-  /** The plan is unknown or its lease ended: drop the step quietly. */
+  /** The plan is unknown or its lease ended (PLAN_GONE, or KIT_GONE on a kit plan route): drop the step quietly. */
   | "gone"
   /** The Hub has no plan routes (404 without PLAN_GONE) or no Story routes at all: say so once, ask again in 300000 ms. */
   | "hub-too-old"
@@ -140,7 +172,7 @@ export function planFailure(e: unknown): PlanFailure {
   if (status === 409 && code === "STALE") return "stale";
   if (status === 409 && code === "NOT_YOURS") return "not-yours";
   if (status === 409 && code === "STATE") return "state";
-  if (status === 404) return code === "PLAN_GONE" ? "gone" : "hub-too-old";
+  if (status === 404) return code === "PLAN_GONE" || code === "KIT_GONE" ? "gone" : "hub-too-old";
   if (status === 426 && (expected === "1" || expected === "2")) return "hub-too-old";
   if (status === 400 && typeof code === "string" && code.startsWith("GRAPH_")) return "retry-split";
   if (status === 401 || code === "HUB_TLS_UNTRUSTED") return "relink";

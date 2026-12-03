@@ -1895,6 +1895,42 @@ test("a live Office leases a queued plan on the claim tick before claiming, runs
   assert.equal(office.status().claim.title, "Task t1");
 });
 
+test("hub-story-runs-on-kit E2 (T5): with no old plan step, a live Office's claim tick leases a kit plan's repo split, runs it on the first ready lane's engine, posts the proposal and claims no Task in that tick", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const f = fixture(t);
+  const a = await f.repo("alpha");
+  const b = await f.repo("beta");
+  f.link(a, "a").claimReply = claimed("t1");
+  f.link(b, "b");
+  const pa = f.planLink(a, "pa", ALPHA_ID);
+  f.planLink(b, "pb", BETA_ID);
+  pa.kitLease = {
+    leaseId: "K1",
+    revision: 1,
+    plan: {
+      id: PLAN_ID, projectId: "p-1", plMemberId: "m-pl", title: "주문 내역", intent: "주문 내역 화면을 만들고 싶습니다.", direct: false,
+      repos: [{ id: ALPHA_ID, name: "alpha", baseBranch: "main" }, { id: BETA_ID, name: "beta", baseBranch: "main" }],
+    },
+  };
+  f.world.planAnswers.push({ shares: [{ repo: "beta", text: "주문 내역 API를 더합니다." }, { repo: "alpha", text: "주문 내역 화면을 만듭니다." }] });
+  const office = await f.open(f.live({ driveMs: 1e9 }));
+  t.mock.timers.tick(30000);
+  await until(() => pa.kitCalls.some(([what]) => what === "kitSplitResult"), "the split result");
+  await flush();
+  assert.deepEqual(pa.kitCalls, [
+    ["kitSplitNext"],
+    ["kitSplitResult", PLAN_ID, "K1", 1, { kind: "proposal", shares: [{ repoId: BETA_ID, text: "주문 내역 API를 더합니다." }, { repoId: ALPHA_ID, text: "주문 내역 화면을 만듭니다." }] }],
+  ]);
+  assert.deepEqual(f.calls, [["pa", "next"]], "the old plan route first, and no inbox or claim in that tick");
+  assert.deepEqual(f.world.planTurns, [{ project: f.checkoutOf(a), runningBefore: 0 }], "on the first ready lane's engine");
+  assert.ok(existsSync(join(teamDir(f.data), "kit-splits", PLAN_ID, "candidate.json")));
+  assert.equal(office.status().claim, null);
+
+  t.mock.timers.tick(30000);
+  await until(() => claims(f) === 1, "the claim");
+  assert.equal(office.status().claim.title, "Task t1");
+});
+
 test("no plan is leased while a Task record is open, while an engine runs, while the runners are not ready, or when the Office is locked", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval"] });
   const claimTick = async () => {

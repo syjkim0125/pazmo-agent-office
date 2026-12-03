@@ -170,6 +170,24 @@ export function fakePlanLink(repoId, calls, name = repoId) {
       if (story.state === "cancelled") throw hubError(409, "STATE");
       story.state = "cancelled";
     },
+    // A kit plan's repo split (hub-story-runs-on-kit D4): recorded in `kitCalls`, not `calls`, so that tests of the
+    // old plan routes see the calls they did. `kitLease` is what `kitSplitNext` answers until a result is taken.
+    kitLease: null,
+    kitCalls: [],
+    async kitSplitNext() {
+      link.kitCalls.push(["kitSplitNext"]);
+      await link.on.kitSplitNext?.();
+      return link.kitLease;
+    },
+    async kitSplitHeartbeat(planId, leaseId) {
+      link.kitCalls.push(["kitSplitHeartbeat", planId, leaseId]);
+      await link.on.kitSplitHeartbeat?.();
+    },
+    async kitSplitResult(planId, leaseId, revision, r) {
+      link.kitCalls.push(["kitSplitResult", planId, leaseId, revision, r]);
+      await link.on.kitSplitResult?.(r);
+      link.kitLease = null;
+    },
   };
   return link;
 }

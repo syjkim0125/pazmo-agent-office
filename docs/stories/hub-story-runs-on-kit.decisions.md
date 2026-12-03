@@ -197,6 +197,14 @@ D23. 옛 기획 멈춤은 허브가 뜰 때마다 한다: 끝나지 않은 옛 �
 - To reverse: costly (멈춘 기획의 원래 상태는 `hub_plan_events`의 old_way 기록에 남는다)
 - Kept true by: tests/hub-old-way.test.mjs (E10)
 
+D24. 레포 나누기는 PL Office가 새 역할 `split`(`assets/roles/split.md`, `upstream/skills.lock.json`에 digest로 고정) 한 턴으로 만들고, PM 역할의 실행기 선택으로 돈다. 출력은 레포마다 200자 이하 한 줄, 요청이 한국어면 한국어 줄(아니면 한글 없는 줄), 배열 순서가 실행 순서, 기획의 레포만 한 번씩, 1개 이상이어야 받는다. 어긋나면 두 번째 턴 없이 "AI의 답을 읽지 못했습니다. 다시 시도하세요."와 어긴 규칙으로 실패하고 PL이 다시 시도한다. 읽기 전용 스냅샷은 PL Mac의 `<데이터>/team/kit-splits/<기획 id>/`에 남는다.   Status: proposed
+- Chosen: 위와 같다. 실행기 준비 안 됨·레포 연결 없음 등의 실패 문장은 기존 기획 단계(`src/team/planner.ts`)의 문장을 그대로 쓴다.
+- Instead of: 레포 나누기용 실행기 설정을 따로 두기(설정 화면에 칸이 늘어남); Lead처럼 거절 이유를 붙여 한 번 더 돌리기(실패까지 최대 20분); 허브 한도(500자)만 보기.
+- Because: D4, E2("레포마다 그 레포에서 할 몫 한 줄, 순서"). 한 줄이 짧아야 레포 나누기 폼에서 한눈에 읽힌다.
+- You would notice it is wrong if: 한국어로 적은 요청의 레포 나누기가 자주 "AI의 답을 읽지 못했습니다"로 멈추거나, 제안 줄이 영어로 나온다.
+- To reverse: cheap
+- Kept true by: tests/team-kit-splitter.test.mjs (E2, strict output), tests/team-office.test.mjs (T5 claim tick)
+
 ## Flags
 - F1 (T1, blocks nothing). The deployed Hub now needs a `git` binary and outbound access to the kit source (github.com). Whether the company Hub's build image has git and can reach github.com is not checked. Options: confirm at deploy time (O8); or set `PAZMO_HUB_KIT_SOURCE` to a mirror the Hub can reach. If neither holds, that Hub never gets a kit. → final review.
 - F2 (T1, blocks nothing). E1 shows "kit 0.5.1" as an example; the public kit is at 0.5.2 now, so the page will read "kit 0.5.2로 진행합니다". Read the version in E1 as an example; QA may pin or seed a copy.
