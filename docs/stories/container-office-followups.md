@@ -27,7 +27,7 @@
     - E4. 시험 컨테이너 Office · 허브 연결이 없는 담당 repo가 있을 때 Office 기록(`docker logs`) → `team: <repo>: not claiming yet: no Hub link yet; 허브의 내 Mac 화면(/mac)에서 설치 명령을 복사해 Mac 터미널에서 다시 실행하세요.`(D35의 gh 이유와 같은 끝 문장). 컨테이너 밖 Office는 지금 문구 그대로다.
   - S5a, S5b는 함께 고를 수도 있다. 지금 상태: Story Task의 엔지니어 실행 한 번은 4분 한도다(`src/runtime/live.ts:667` `timeoutMs: 240000` → `src/core/budgets.ts:421-436` lease 마감; claude 프로세스도 그 마감에 잘림, `src/runners/engineer.ts:20-23`). 넘기면 lease가 `DEADLINE_EXCEEDED`로 `unknown`이 되는데(`src/core/budgets.ts:715-720`), `src/runtime/native-office.ts:1447`은 `pending`만 멈춤으로 보아 Office는 계속 `build`로 알린다. 90분(`src/team/executor.ts:26`) 뒤에야 다음 시도로 넘어가고, 세 번째 시도 뒤에야(약 4.5시간) `실패`를 보내 claim을 푼다. 그동안 그 claim이 PL의 머지를 막는다(`src/team/office.ts:936-937`). main(66a1cdc)에서도 같다.
   - [x] S5a. → E5. 한도를 넘긴 실행을 바로 멈춤으로 봄 → would add:
-    - E5. 허브 Task 화면 · 엔지니어 실행이 한도(S5b로 10분)를 넘김 → 그 시도는 바로 끝나고 다음 시도가 시작된다(진행 중(구현) 그대로). 세 번 모두 넘기면(약 30분) Task가 `실패`가 되고, 맡은 팀원에게 이유 `AI 구현이 한 번에 쓸 수 있는 시간(10분)을 넘겨 멈췄습니다. 메모로 범위를 좁혀 다시 시도하세요.`가 보인다. 그 Mac은 claim을 풀어 PL의 머지와 다음 일을 막지 않는다.
+    - E5. 허브 Task 화면 · 엔지니어 실행이 한도(S5b로 10분)를 넘김 → 그 시도는 바로 끝나고 다음 시도가 시작된다(진행 중(구현) 그대로). 세 번 모두 넘기면(약 30분) Task가 `실패`가 되고, 맡은 팀원에게 이유 `AI 구현이 한 번에 쓸 수 있는 시간(10분)을 넘겨 멈췄습니다. 메모로 범위를 좁혀 다시 시도하세요.`가 보인다. Task는 `멈춤(실패)`로 보이고, 맡은 사람이 다시 시도하거나 PL이 풀면 다음 일로 넘어간다(F1 (a), syjkim0125 2026-12-03 최종 리뷰).
   - [x] S5b. → E6. 엔지니어 실행 한 번의 한도를 10분으로 올림(기획 단계 `PLAN_TURN_MS` 10분과 같음; Task 예산 60분과 실행 예약 상한 10분, `src/core/budgets.ts:44`, `:363`은 그대로) → would add:
     - E6. 허브 Task 화면 · 4분보다 오래(QA는 약 6분) 걸리는 엔지니어 실행 → 끝까지 돌고 Task가 `진행 중(리뷰)`로 넘어간다. 10분을 넘기는 실행은 지금처럼 잘린다.
 - Chosen by syjkim0125 on 2026-12-03: S1, S2, S3, S4, S5a, S5b(10분).
@@ -44,6 +44,7 @@
 
 ## Human decides
 - 없음(`references/risks.md`의 결제·재고·인증·외부 연동·이관·민감 정보 결정에 해당하는 것이 없다).
+- F1. 실패를 보고한 Task가 그 팀원의 열린 Task로 남아 PL의 머지와 다음 일을 막는 지금 구조 → (a) 그대로 두고 E5를 고침(syjkim0125, 2026-12-03 최종 리뷰 "F1 (a)로 수락").
 
 ## Quality bars
 | Area | Bar | Checked by | Tag |
