@@ -2,26 +2,153 @@
   "story": "docs/stories/hub-story-runs-on-kit.md",
   "base": "dd74974",
   "examples": {
-    "E1": { "status": "todo", "rounds": 0 },
-    "E2": { "status": "todo", "rounds": 0 },
-    "E3": { "status": "todo", "rounds": 0 },
-    "E4": { "status": "todo", "rounds": 0 },
-    "E5": { "status": "todo", "rounds": 0 },
-    "E6": { "status": "todo", "rounds": 0 },
-    "E7": { "status": "todo", "rounds": 0 },
-    "E8": { "status": "todo", "rounds": 0 },
-    "E9": { "status": "todo", "rounds": 0 },
-    "E10": { "status": "todo", "rounds": 0 },
-    "E11": { "status": "todo", "rounds": 0 }
+    "E1": {
+      "status": "todo",
+      "rounds": 0
+    },
+    "E2": {
+      "status": "todo",
+      "rounds": 0
+    },
+    "E3": {
+      "status": "todo",
+      "rounds": 0
+    },
+    "E4": {
+      "status": "todo",
+      "rounds": 0
+    },
+    "E5": {
+      "status": "todo",
+      "rounds": 0
+    },
+    "E6": {
+      "status": "todo",
+      "rounds": 0
+    },
+    "E7": {
+      "status": "todo",
+      "rounds": 0
+    },
+    "E8": {
+      "status": "todo",
+      "rounds": 0
+    },
+    "E9": {
+      "status": "todo",
+      "rounds": 0
+    },
+    "E10": {
+      "status": "todo",
+      "rounds": 0
+    },
+    "E11": {
+      "status": "todo",
+      "rounds": 0
+    }
   },
   "tasks": [
-    { "id": "T1", "title": "Hub kit version: source setting (default the public kit repo, a local git path for QA, a pin for rollback), a watcher that reads plugin.json version on the default branch, fetches that commit's files, runs a static compatibility check (skills/story/SKILL.md, assets/STORY.md and REVIEW.md with the Status markers D5 reads), keeps accepted and refused versions, serves the accepted kit to linked Offices; new Story page line 'kit <v>로 진행합니다' and the refusal line (D1)", "serves": ["E1", "E7", "E8"], "status": "todo", "commits": [], "note": null },
-    { "id": "T2", "title": "Hub kit plan store and link API: a kit plan kind (new plans), its repo-split proposal and PL edit/confirm, per-repo shares in order with executor (repo owner, or PL when 직접 수행), share messages (kit, PL, Office), PL-only answer / plan approval / 수락·고쳐서 수락·방향이 다름, link endpoints for Offices to lease a share, post messages and stage, heartbeat, accept/fail; next share starts after the previous is accepted (D4, D5, D6)", "serves": ["E2", "E3", "E4", "E5", "E6", "E9"], "status": "todo", "commits": [], "note": null },
-    { "id": "T3", "title": "Hub kit plan pages: new Story page 직접 수행 switch (default off) without the risk choice (D6); plan page with repo-split proposal form (remove, add, order, 이대로 시작), repo columns with executor and state, kit messages shown verbatim, answer box and 보내기 for the PL, 계획 승인 and 수락 / 고쳐서 수락 / 방향이 다름 when the share's stage allows, the executor's Mac-off line, empty/writing/stopped states", "serves": ["E1", "E2", "E3", "E4", "E5", "E6", "E9"], "status": "todo", "commits": [], "note": null },
-    { "id": "T4", "title": "Old-way stop: on Hub start, plans of the old engine become failed with '옛 방식으로 만든 기획입니다. 취소하고 다시 시작하세요'; old open Stories hand out no new Task, a claimed attempt finishes (D8)", "serves": ["E10"], "status": "todo", "commits": [], "note": null },
-    { "id": "T5", "title": "Office repo-split step: the PL Office takes a kit plan awaiting a split, runs an Office prompt in the existing read-only planning container over the project's repo snapshots, posts per-repo one-line shares and an order (D4)", "serves": ["E2"], "status": "todo", "commits": [], "note": null },
-    { "id": "T6", "title": "Office kit session runner: kit cached from the Hub by commit; a per-share container from the Office image on an internal docker network behind an allow-list HTTPS proxy (Claude API, company GitHub host, npm registry) (D3); the repo work copy mounted read-write and earlier accepted repos read-only, no GitHub token (D2); a kit claude profile (--plugin-dir with the Hub's kit, bypassPermissions, session persisted per share, init check allowing only that plugin and builtins) (D9); run '/story <request>' then '--resume' turns with the PL's messages; return the last assistant message and the stage read from the kit's files (D5)", "serves": ["E3", "E4", "E5", "E11"], "status": "todo", "commits": [], "note": null },
-    { "id": "T7", "title": "Office kit lane: in claimTick, lease the next kit share this Office executes (owned repo, or the PL's own 직접 수행 shares), keep the heartbeat, run a turn whenever the PL has posted a message, post the kit message and stage; on 수락 push the kit branch and open and merge a PR into the repo's base branch (D7); the first message of a later share names the earlier accepted commits and their plan and review files", "serves": ["E3", "E4", "E5", "E6", "E9"], "status": "todo", "commits": [], "note": null },
-    { "id": "T8", "title": "Docs that describe how things are now: README, CONCEPTS.md, docs/STATUS.md entry draft, docs/qa.md lines only if the person answers a gap; remove or rewrite text that says Office plans with PM/Lead for new Stories", "serves": ["Unchanged"], "status": "todo", "commits": [], "note": null }
+    {
+      "id": "T1",
+      "title": "Hub kit version: source setting (default the public kit repo, a local git path for QA, a pin for rollback), a watcher that reads plugin.json version on the default branch, fetches that commit's files, runs a static compatibility check (skills/story/SKILL.md, assets/STORY.md and REVIEW.md with the Status markers D5 reads), keeps accepted and refused versions, serves the accepted kit to linked Offices; new Story page line 'kit <v>로 진행합니다' and the refusal line (D1)",
+      "serves": [
+        "E1",
+        "E7",
+        "E8"
+      ],
+      "status": "built",
+      "commits": [
+        "81786fa"
+      ],
+      "note": null
+    },
+    {
+      "id": "T2",
+      "title": "Hub kit plan store and link API: a kit plan kind (new plans), its repo-split proposal and PL edit/confirm, per-repo shares in order with executor (repo owner, or PL when 직접 수행), share messages (kit, PL, Office), PL-only answer / plan approval / 수락·고쳐서 수락·방향이 다름, link endpoints for Offices to lease a share, post messages and stage, heartbeat, accept/fail; next share starts after the previous is accepted (D4, D5, D6)",
+      "serves": [
+        "E2",
+        "E3",
+        "E4",
+        "E5",
+        "E6",
+        "E9"
+      ],
+      "status": "todo",
+      "commits": [],
+      "note": null
+    },
+    {
+      "id": "T3",
+      "title": "Hub kit plan pages: new Story page 직접 수행 switch (default off) without the risk choice (D6); plan page with repo-split proposal form (remove, add, order, 이대로 시작), repo columns with executor and state, kit messages shown verbatim, answer box and 보내기 for the PL, 계획 승인 and 수락 / 고쳐서 수락 / 방향이 다름 when the share's stage allows, the executor's Mac-off line, empty/writing/stopped states",
+      "serves": [
+        "E1",
+        "E2",
+        "E3",
+        "E4",
+        "E5",
+        "E6",
+        "E9"
+      ],
+      "status": "todo",
+      "commits": [],
+      "note": null
+    },
+    {
+      "id": "T4",
+      "title": "Old-way stop: on Hub start, plans of the old engine become failed with '옛 방식으로 만든 기획입니다. 취소하고 다시 시작하세요'; old open Stories hand out no new Task, a claimed attempt finishes (D8)",
+      "serves": [
+        "E10"
+      ],
+      "status": "todo",
+      "commits": [],
+      "note": null
+    },
+    {
+      "id": "T5",
+      "title": "Office repo-split step: the PL Office takes a kit plan awaiting a split, runs an Office prompt in the existing read-only planning container over the project's repo snapshots, posts per-repo one-line shares and an order (D4)",
+      "serves": [
+        "E2"
+      ],
+      "status": "todo",
+      "commits": [],
+      "note": null
+    },
+    {
+      "id": "T6",
+      "title": "Office kit session runner: kit cached from the Hub by commit; a per-share container from the Office image on an internal docker network behind an allow-list HTTPS proxy (Claude API, company GitHub host, npm registry) (D3); the repo work copy mounted read-write and earlier accepted repos read-only, no GitHub token (D2); a kit claude profile (--plugin-dir with the Hub's kit, bypassPermissions, session persisted per share, init check allowing only that plugin and builtins) (D9); run '/story <request>' then '--resume' turns with the PL's messages; return the last assistant message and the stage read from the kit's files (D5)",
+      "serves": [
+        "E3",
+        "E4",
+        "E5",
+        "E11"
+      ],
+      "status": "todo",
+      "commits": [],
+      "note": null
+    },
+    {
+      "id": "T7",
+      "title": "Office kit lane: in claimTick, lease the next kit share this Office executes (owned repo, or the PL's own 직접 수행 shares), keep the heartbeat, run a turn whenever the PL has posted a message, post the kit message and stage; on 수락 push the kit branch and open and merge a PR into the repo's base branch (D7); the first message of a later share names the earlier accepted commits and their plan and review files",
+      "serves": [
+        "E3",
+        "E4",
+        "E5",
+        "E6",
+        "E9"
+      ],
+      "status": "todo",
+      "commits": [],
+      "note": null
+    },
+    {
+      "id": "T8",
+      "title": "Docs that describe how things are now: README, CONCEPTS.md, docs/STATUS.md entry draft, docs/qa.md lines only if the person answers a gap; remove or rewrite text that says Office plans with PM/Lead for new Stories",
+      "serves": [
+        "Unchanged"
+      ],
+      "status": "todo",
+      "commits": [],
+      "note": null
+    }
   ]
 }

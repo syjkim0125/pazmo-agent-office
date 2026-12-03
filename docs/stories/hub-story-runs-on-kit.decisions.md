@@ -110,3 +110,5 @@ D12. 받아들인 kit의 파일은 허브 데이터(`team-hub/kit/<커밋>/`)에
 - Kept true by: tests/hub-kit.test.mjs(E7/E8: both accepted kits stay servable; link API)
 
 ## Flags
+- F1 (T1, blocks nothing). The deployed Hub now needs a `git` binary and outbound access to the kit source (github.com). Whether the company Hub's build image has git and can reach github.com is not checked. Options: confirm at deploy time (O8); or set `PAZMO_HUB_KIT_SOURCE` to a mirror the Hub can reach. If neither holds, that Hub never gets a kit. → final review.
+- F2 (T1, blocks nothing). E1 shows "kit 0.5.1" as an example; the public kit is at 0.5.2 now, so the page will read "kit 0.5.2로 진행합니다". Read the version in E1 as an example; QA may pin or seed a copy.
