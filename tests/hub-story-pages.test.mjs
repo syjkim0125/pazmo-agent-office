@@ -633,6 +633,7 @@ test("plainFailure picks by prefix and falls back to the default", () => {
     ["RUNNER_NOT_READY codex: missing", "Mac의 AI 실행기가 준비되지 않았습니다. 내 Mac 화면에서 설치 명령을 복사해 Mac 터미널에서 다시 실행한 뒤 다시 시도하세요."],
     ["PR #12 was closed on GitHub; reopen it, then run team rerun", "GitHub에서 이 Task의 PR이 닫혔습니다. PR을 다시 연 뒤 다시 시도하세요."],
     ["BUILD_TIMEOUT: engine task x ran for more than 90 minutes.", "90분 안에 끝나지 않았습니다. 메모로 범위를 좁혀 다시 시도하세요."],
+    ["구현이 멈췄습니다: DEADLINE_EXCEEDED", "AI 구현이 한 번에 쓸 수 있는 시간(10분)을 넘겨 멈췄습니다. 메모로 범위를 좁혀 다시 시도하세요."],
     ["The verified change still holds CONFLICT markers in 2 file(s).", "Story base와 합치다 충돌이 났습니다. 다시 시도하면 AI가 충돌을 풀며 처음부터 합니다."],
     ["git push failed 3 times in a row: rejected (non-fast-forward)", "Mac에서 git·GitHub 단계가 세 번 잇달아 실패했습니다. 이유를 확인한 뒤 다시 시도하세요."],
     ["attempt checkout failed 3 times in a row: CONFLICT: the attempt folder already exists", "Mac에서 git·GitHub 단계가 세 번 잇달아 실패했습니다. 이유를 확인한 뒤 다시 시도하세요."],

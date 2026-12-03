@@ -617,7 +617,7 @@ export class ExecutionLedger {
       failure?: string;
     },
   ): Lease {
-    this.expire();
+    this.expire(completion?.closed === true && this.closedPastDeadline(id, completion) ? id : undefined);
     const prior = this.get(id);
     if (prior.round_id) this.#verification.get(prior.round_id);
     return transaction(this.#db, () => {
@@ -704,7 +704,16 @@ export class ExecutionLedger {
         });
     }
   }
-  expire(): void {
+  /** Whether `id` is a running Engineer lease past its deadline whose supervisor confirms the process closed: the
+   * deadline stands in for a process nobody reports on, and this one is reported gone, so it frees its slot instead of
+   * keeping it as unknown (container-office-followups E5). Its late work is still not admitted (HandoffLedger). */
+  closedPastDeadline(id: string, completion: { closed: boolean }): boolean {
+    const lease = this.get(id);
+    return completion.closed === true && lease.role === "engineer" && lease.state === "running" && lease.deadline <= this.#now();
+  }
+  /** Leases past their deadline become unknown and keep their slots; `closing` (a closed Engineer, above) is left to
+   * its own finish. */
+  expire(closing?: string): void {
     transaction(this.#db, () => {
       for (const lease of this.#db
         .prepare(
@@ -717,7 +726,7 @@ export class ExecutionLedger {
           "SELECT * FROM pazmo_execution_leases WHERE state IN ('reserved','running') AND deadline<=?",
         )
         .all(this.#now()) as Lease[])
-        this.#quarantine(lease, "DEADLINE_EXCEEDED");
+        if (lease.id !== closing) this.#quarantine(lease, "DEADLINE_EXCEEDED");
     });
   }
   recoverInterrupted(): void {

@@ -52,6 +52,8 @@ const FAILURES: [RegExp, string][] = [
   [/^RUNNER_NOT_READY/, `Mac의 AI 실행기가 준비되지 않았습니다. ${RERUN_INSTALL_THEN_RETRY}`],
   [/^PR #[\s\S]*was closed on GitHub/, "GitHub에서 이 Task의 PR이 닫혔습니다. PR을 다시 연 뒤 다시 시도하세요."],
   [/^BUILD_TIMEOUT/, "90분 안에 끝나지 않았습니다. 메모로 범위를 좁혀 다시 시도하세요."],
+  // One Engineer run over its limit (live.ts ENGINEER_RUN_MS): the engine stops it at once (container-office-followups E5).
+  [/^구현이 멈췄습니다: DEADLINE_EXCEEDED/, "AI 구현이 한 번에 쓸 수 있는 시간(10분)을 넘겨 멈췄습니다. 메모로 범위를 좁혀 다시 시도하세요."],
   // A git or gh step (push, PR, checkout, merge lock) the executor gave up on; before the conflict row, which its reason may also match.
   [/ failed \d+ times in a row: /, "Mac에서 git·GitHub 단계가 세 번 잇달아 실패했습니다. 이유를 확인한 뒤 다시 시도하세요."],
   [/conflict/i, "Story base와 합치다 충돌이 났습니다. 다시 시도하면 AI가 충돌을 풀며 처음부터 합니다."],

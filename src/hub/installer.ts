@@ -48,7 +48,8 @@ main() {
   for V in $(env | sed -n 's/^\\(PAZMO_QA_[A-Za-z0-9_]*\\)=.*/\\1/p'); do
     case "$V" in
       PAZMO_QA_NAME | PAZMO_QA_LAUNCHCTL | PAZMO_QA_IMAGE_REPOSITORY | PAZMO_QA_UPDATE_RETRY_SECONDS | \\
-        PAZMO_QA_CLAUDE_TOKEN_FILE | PAZMO_QA_GH_TOKEN_FILE | PAZMO_QA_NO_COMPANY_CA | PAZMO_QA_FAILING_CLAUDE) ;;
+        PAZMO_QA_CLAUDE_TOKEN_FILE | PAZMO_QA_GH_TOKEN_FILE | PAZMO_QA_NO_COMPANY_CA | PAZMO_QA_FAILING_CLAUDE | \\
+        PAZMO_QA_ENGINEER_MS) ;;
       *) qa_refuse "$V" "it is no setting of this install line" ;;
     esac
   done
@@ -126,6 +127,18 @@ main() {
   # PAZMO_QA_FAILING_CLAUDE=1: the Office's claude runs of a role are a stand-in that fails on purpose (E7).
   qa_flag PAZMO_QA_FAILING_CLAUDE "\${PAZMO_QA_FAILING_CLAUDE:-}"
   if [ -n "\${PAZMO_QA_FAILING_CLAUDE:-}" ]; then QA_ENV="$QA_ENV -e PAZMO_QA_FAILING_CLAUDE=1"; fi
+  # PAZMO_QA_ENGINEER_MS: the time limit of one Engineer run of a Task, so that a run over it shows sooner.
+  if [ -n "\${PAZMO_QA_ENGINEER_MS:-}" ]; then
+    case "$PAZMO_QA_ENGINEER_MS" in
+      [123456789][0123456789][0123456789][0123456789][0123456789] | \\
+        [123456789][0123456789][0123456789][0123456789][0123456789][0123456789]) ;;
+      *) qa_refuse PAZMO_QA_ENGINEER_MS "it is a whole number of milliseconds from 10000 to 600000" ;;
+    esac
+    if [ "$PAZMO_QA_ENGINEER_MS" -gt 600000 ]; then
+      qa_refuse PAZMO_QA_ENGINEER_MS "it is a whole number of milliseconds from 10000 to 600000"
+    fi
+    QA_ENV="$QA_ENV -e PAZMO_QA_ENGINEER_MS=$PAZMO_QA_ENGINEER_MS"
+  fi
 
   # The Office's own VM, container and data volume. Its docker reads a configuration of its own, never ~/.docker (E8).
   PROFILE="$NAME"

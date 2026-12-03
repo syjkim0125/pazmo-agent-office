@@ -262,7 +262,10 @@ export class HandoffLedger {
   }
   finish(id: string, handle: string, receipt: Receipt) {
     validReceipt(receipt);
-    this.#execution.expire();
+    // An Engineer whose process closed after its deadline (cut by it) frees its slot and stops for a person now; its
+    // late work is never a candidate (container-office-followups E5).
+    const late = this.#execution.closedPastDeadline(id, receipt);
+    this.#execution.expire(late ? id : undefined);
     const row = this.#row(id),
       lease = this.#execution.get(id);
     if (
@@ -281,6 +284,7 @@ export class HandoffLedger {
         this.#db
           .prepare("UPDATE pazmo_handoffs SET receipt_json=? WHERE lease_id=?")
           .run(JSON.stringify(receipt), id);
+        if (late) return this.#reject(row, "DEADLINE_EXCEEDED");
         if (!passed(receipt))
           return this.#reject(
             row,
