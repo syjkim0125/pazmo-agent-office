@@ -44,8 +44,9 @@
       "rounds": 0
     },
     "E11": {
-      "status": "todo",
-      "rounds": 0
+      "status": "passed",
+      "rounds": 0,
+      "note": "all must-not checks PASS on real docker with the HEAD Office image; a successful kit turn with a real claude login not run (no live Office, oc login needed); share work copy and /prev were QA stand-ins until T7"
     }
   },
   "tasks": [

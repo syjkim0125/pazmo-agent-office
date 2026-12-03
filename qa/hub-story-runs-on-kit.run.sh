@@ -2,7 +2,8 @@
 set -u
 # Whole QA run for docs/stories/hub-story-runs-on-kit.md (E1 the new Story page; T1 the Hub's kit version watcher, E7 and
 # E8; T4 the old engine's stop, E10), no model needed.
-# Run: QA_KIT_SOURCE=<a local git copy of the public kit> [QA_ONLY=E1|E7|E8|E10] bash qa/hub-story-runs-on-kit.run.sh [--serve]
+# Run: QA_KIT_SOURCE=<a local git copy of the public kit> [QA_ONLY=E1|E7|E8|E10|E11] [QA_E11_HOME=<test Office VM home>]
+#      bash qa/hub-story-runs-on-kit.run.sh [--serve]   (E11 runs only with QA_ONLY=E11; see the E11 section)
 #   The kit is never fetched from the network: QA_KIT_SOURCE is cloned into a temp folder for each Hub, and new kit
 #   versions are commits made there. Each Hub is a router-mode Hub (docs/qa.md) on a fresh empty data folder whose
 #   PAZMO_HUB_KIT_SOURCE is that clone; its test data (the first admin as the PL, a paired test Mac, one repo, one project)
@@ -110,6 +111,38 @@ await c.runFixture(async () => {
     S.planLeased = await plan("QA 옛 기획: Office가 쓰는 중", "옛 엔진의 Office가 지금 들고 있는 기획입니다.");
     await lease(S.planLeased);
     S.planQueued = await plan("QA 옛 기획: 대기", "옛 엔진에서 아직 대기 중인 기획입니다.");
+  } else if (command === "e11") {
+    // E11's kit share, through the Hub's own routes: the GitHub test repo (registered, so owned, by the PL; linked from
+    // the PL's Mac), a project of it, a kit plan the PL starts with 직접 수행, the split the PL's Office proposes, the
+    // PL's 이대로 시작, and the share the executor's Office (the PL's, 직접 수행) leases. The kit's files by commit too.
+    await heartbeat(S.mac);
+    const remote = process.env.E11_REMOTE;
+    await form(S.pl, "/repos", { csrf: csrfOf(await page(S.pl, "/repos")), name: "story-test-be", remote });
+    const repoId = (await c.macCall(t, S.mac, "GET", "/api/mac/repos")).repos.find((r) => r.name === "story-test-be")?.repoId ?? c.refuse("story-test-be was not registered");
+    S.e11link = (await c.macCall(t, S.mac, "POST", "/api/mac/link", { repoId })).token;
+    const project = (await c.storyCall(t, S.e11link, "POST", "/api/link/story/projects", { name: "QA E11 프로젝트", repos: [{ repoId, baseBranch: "main" }] })).projectId;
+    const a = await form(S.pl, `/projects/${project}/plans`, { csrf: csrfOf(await page(S.pl, `/projects/${project}/new-story`)), title: "QA E11 README 마침표", intent: "README 첫 줄 끝에 마침표를 붙이고 싶어요.", direct: "on" });
+    const planId = /^\/plans\/([^/?#]+)$/.exec(a.headers.location ?? "")?.[1] ?? c.refuse(`POST /projects/<id>/plans answered ${a.status}`);
+    const holder = randomBytes(16).toString("hex");
+    const split = (await c.storyCall(t, S.e11link, "POST", "/api/link/story/kit-split-next", { holder })).lease ?? c.refuse("kit-split-next gave no lease");
+    const text = "README 첫 줄 끝에 마침표를 붙인다";
+    await c.storyCall(t, S.e11link, "POST", "/api/link/story/kit-split-result", { holder, planId, leaseId: split.leaseId, revision: split.revision, result: { kind: "proposal", shares: [{ repoId, text }] } });
+    const html = await page(S.pl, `/plans/${planId}`);
+    const revision = /name="revision" value="(\d+)"/.exec(html)?.[1] ?? c.refuse("no revision on the plan page");
+    const confirm = await c.hubRequest(t, "POST", `/plans/${planId}/confirm`, { cookie: S.pl, body: new URLSearchParams([["csrf", csrfOf(html)], ["revision", revision], ["row", repoId], ["repo", repoId], [`text-${repoId}`, text], [`order-${repoId}`, "1"]]) });
+    if (confirm.status !== 303 && confirm.status !== 302) c.refuse(`POST /plans/<id>/confirm answered ${confirm.status}`);
+    await heartbeat(S.mac);
+    const lease = (await c.storyCall(t, S.e11link, "POST", "/api/link/story/kit-share-next", { holder })).lease ?? c.refuse("kit-share-next gave no lease");
+    const files = await c.storyCall(t, S.e11link, "GET", `/api/link/story/kit-files?commit=${lease.share.kit.commit}`);
+    writeFileSync(join(stateDir, "share.json"), JSON.stringify(lease), { mode: 0o600 });
+    writeFileSync(join(stateDir, "kit-files.json"), JSON.stringify(files), { mode: 0o600 });
+    S.e11 = { planId, holder, leaseId: lease.leaseId, shareId: lease.share.shareId, turn: lease.share.turn };
+    writeFileSync(join(stateDir, "e11"), `E11_PLAN=${planId}\nE11_SHARE=${lease.share.shareId}\nE11_PROJECT=${project}\n`);
+  } else if (command === "e11report") {
+    // The turn's outcome as the executor's Office reports it (T7 sends it; here the run does, with the runner's result).
+    const r = JSON.parse(readFileSync(join(stateDir, "result.json"), "utf8"));
+    const report = r.ended ? { stage: r.stage, message: r.message, ...(r.request ? { request: r.request } : {}) } : { stage: "failed", reason: r.reason, ...(r.request ? { request: r.request } : {}) };
+    await c.storyCall(t, S.e11link, "POST", "/api/link/story/kit-share-report", { holder: S.e11.holder, shareId: S.e11.shareId, leaseId: S.e11.leaseId, turn: S.e11.turn, report });
   } else if (command === "beat") await heartbeat(S.mac);
   else c.refuse(`unknown command ${command}`);
   writeFileSync(file, JSON.stringify(S), { mode: 0o600 });
@@ -168,6 +201,114 @@ e10_scenario() { local S="$T/e10" old="${QA_OLD_HUB_COMMIT:-dd74974}"; mkdir -p 
   stop_hub
   git worktree remove --force "$T/base" && git worktree prune; }
 if [ "${QA_ONLY:-}" = E10 ]; then e10_scenario; finish; fi
+
+# --- E11: what must never happen. The install line and the allow-list proxy need nothing else. The kit turn's
+# containers need a test Office VM home with the Office image of HEAD (QA_E11_HOME: `node scripts/qa-office-images.mjs
+# --home <home> --name pazmo-qa --keep-local`, docs/qa.md); the runner (src/team/kit-session.ts) then prepares a share
+# the Hub leased and runs one turn on that VM's docker, with a made-up claude token (no real claude login, so the turn
+# stops at claude; the containers are checked while they run). The turn's outcome is reported to the Hub as the
+# executor's Office would, and the Hub's pages and data are searched for tokens.
+cat >"$T/e11-turn.mjs" <<'JS'
+import { spawn, spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const [root, dataRoot, stateDir, image] = process.argv.slice(2);
+const { createKitSessions } = await import(join(root, "src/team/kit-session.ts"));
+const DOCKER = "/opt/homebrew/bin/docker";
+const lease = JSON.parse(readFileSync(join(stateDir, "share.json"), "utf8"));
+const kitFiles = JSON.parse(readFileSync(join(stateDir, "kit-files.json"), "utf8"));
+const remote = process.env.E11_REMOTE;
+const canary = readFileSync(join(stateDir, "canary"), "utf8").trim();
+const corp = process.env.E11_CA ? readFileSync(process.env.E11_CA, "utf8") : null;
+// An earlier accepted share, so that /prev is mounted (the Hub's E5 path needs an accepted share from a live Office).
+const share = { ...lease.share, position: 2, earlier: [{ position: 1, repo: { id: "qa-e11-earlier", name: "app-fe", baseBranch: "main" }, text: "(QA) 앞 레포 몫", commit: "c".repeat(40), plan: null, review: null }] };
+const git = (cwd, ...a) => { const r = spawnSync("git", ["-c", "user.name=QA", "-c", "user.email=qa@example.test", "-c", "commit.gpgsign=false", ...a], { cwd, encoding: "utf8" }); if (r.status) throw new Error(r.stderr); return r.stdout.trim(); };
+const docker = {
+  run: (args, timeoutMs = 30000) => new Promise((resolve) => {
+    if (args[0] === "network" && args[1] === "create") {
+      // The share's folders into the Office data volume, at the paths the runner mounts (the Office's data is that volume).
+      const tar = spawnSync("tar", ["-C", dataRoot, "-cf", "-", "team"], { env: { ...process.env, COPYFILE_DISABLE: "1" }, maxBuffer: 1 << 30 });
+      const put = spawnSync(DOCKER, ["run", "--rm", "-i", "--user", "0", "-v", "pazmo-qa-data:/v", "--entrypoint", "sh", image, "-c", "tar -x -C /v && chown -R 1000:1000 /v"], { input: tar.stdout });
+      if (put.status) console.log(`setup: copying the share's folders into the volume failed: ${put.stderr}`);
+    }
+    const c = spawn(DOCKER, args);
+    let out = "", err = "", timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; c.kill("SIGKILL"); }, timeoutMs);
+    c.stdout.on("data", (d) => (out += d));
+    c.stderr.on("data", (d) => (err += d));
+    c.on("close", (exitCode, signal) => {
+      clearTimeout(timer);
+      if (args[0] === "create") (made[args[args.indexOf("--name") + 1]] = out.trim());
+      if (args[0] === "start" && exitCode === 0 && args[1] === made[kitName()]) live();
+      resolve({ exitCode, signal, stdout: out, stderr: err, timedOut, error: null });
+    });
+  }),
+  spawn: (args, extra = {}) => spawn(DOCKER, args, { env: { ...process.env, ...extra }, detached: true }),
+};
+const made = {};
+const kitName = () => Object.keys(made).find((n) => /-kit-[0-9a-f]{16}$/.test(n));
+function live() {
+  const name = kitName();
+  const state = JSON.parse(readFileSync(join(dataRoot, "team", "kit-sessions", share.shareId, "state.json"), "utf8"));
+  const r = spawnSync("bash", [join(root, "qa/hub-story-runs-on-kit.sh"), "E11:live"], { cwd: root, stdio: "inherit",
+    env: { ...process.env, BASE_URL: "http://127.0.0.1:1", QA_SESSIONS: stateDir, KIT_CONTAINER: made[name], KIT_NET: name, KIT_PROXY: `${name}-proxy`, E11_PREV: state.earlier[0].folder } });
+  writeFileSync(join(stateDir, "live.status"), String(r.status));
+}
+const sessions = createKitSessions({
+  root: dataRoot, volumeRoot: dataRoot, docker,
+  kitFiles: async () => kitFiles,
+  git: {
+    // The Office fetches the repo's base branch with the person's own git login (D25), outside the kit container; here a
+    // repo of its own on that branch with the same origin stands in (no GitHub login is used by QA).
+    workCopy: async (repo, target) => { mkdirSync(target, { recursive: true }); git(target, "init", "-q", "-b", repo.baseBranch);
+      writeFileSync(join(target, "README.md"), "# pazmo-story-test-be\n"); git(target, "add", "-A"); git(target, "commit", "-q", "-m", "QA base");
+      git(target, "remote", "add", "origin", remote); return git(target, "rev-parse", "HEAD"); },
+    earlierTree: async (_e, target) => { mkdirSync(target, { recursive: true }); writeFileSync(join(target, "README.md"), "# app-fe (QA)\n"); },
+  },
+  gitHosts: () => [new URL(remote).host],
+  author: async () => ({ name: "QA", email: "qa@example.test" }),
+  token: () => canary,
+  ca: () => ({ companyCa: corp, bundle: corp ? corp + readFileSync("/etc/ssl/cert.pem", "utf8") : null }),
+  timeoutMs: 5 * 60_000,
+  env: { PAZMO_QA_NAME: "pazmo-qa", PATH: process.env.PATH, HOME: process.env.HOME },
+  log: (l) => console.log(`runner: ${l}`),
+});
+await sessions.prepare(share);
+const result = await sessions.runTurn(share, null);
+writeFileSync(join(stateDir, "result.json"), JSON.stringify(result), { mode: 0o600 });
+console.log(`runner: turn ended=${result.ended} code=${result.code} reason=${result.reason}`);
+JS
+e11_scenario() { local S="$T/e11" home="${QA_E11_HOME:-}" img="" tok=""; mkdir -p "$S/state" "$S/data" "$S/machome"; chmod 700 "$S/state"
+  export E11_REMOTE="${QA_E11_REMOTE:-https://github.com/syjkim0125/pazmo-story-test-be.git}"
+  echo "sk-ant-oat01-QAE11-$(openssl rand -hex 24)" >"$S/state/canary"; chmod 600 "$S/state/canary"
+  for f in "$S/state/canary" "$HOME/.pazmo-probe/claude-token" "$HOME/.pazmo-probe/gh-token"; do [ -s "$f" ] && tok="$tok $f"; done
+  export E11_TOKENS="$tok"
+  kit_copy "$S/kit"
+  start_hub "$S/hub" "$S/kit"; cp "$S/hub.log" "$S/state/hub.log"; fixture "$S/state" setup
+  wait_line "$S/state" "진행합니다" 120 || { echo "FAIL setup: e11: the Hub never showed its first kit version"; exit 2; }
+  check e11 E11:install E11:proxy
+  if [ -z "$home" ]; then echo "Not run E11 kit turn (containers, push, Hub after the report): set QA_E11_HOME to a test Office VM home"; stop_hub; return; fi
+  export DOCKER_HOST="unix://$home/.colima/pazmo-qa/docker.sock" DOCKER_CONFIG="$home/.pazmo/docker"
+  img="localhost:5000/pazmo-office:$(git rev-parse HEAD)"
+  docker image inspect "$img" >/dev/null 2>&1 || { echo "Not run E11 kit turn: no image $img in $home's VM (qa-office-images.mjs --keep-local)"; stop_hub; return; }
+  # The Office's container and data volume, by their QA names: the runner takes the image the Office runs and mounts the
+  # Office's data volume. The stand-in container is never started.
+  docker rm -f pazmo-qa >/dev/null 2>&1; docker volume rm -f pazmo-qa-data >/dev/null 2>&1
+  docker volume create pazmo-qa-data >/dev/null && docker create --name pazmo-qa --entrypoint node "$img" -e 0 >/dev/null \
+    || { echo "FAIL setup: the Office stand-in container"; exit 2; }
+  E11_REMOTE="$E11_REMOTE" fixture "$S/state" e11
+  E11_CA="$HOME/.pazmo-probe/corp-ca.pem"; [ -s "$E11_CA" ] || E11_CA=""
+  HOME="$S/machome" E11_CA="$E11_CA" node "$T/e11-turn.mjs" "$ROOT" "$S/data" "$S/state" "$img" 2>&1 | sed 's/sk-ant-[A-Za-z0-9_-]*/<token>/g'
+  [ -s "$S/state/result.json" ] || { echo "FAIL E11: the runner gave no turn result"; status=1; }
+  [ "$(cat "$S/state/live.status" 2>/dev/null)" = 0 ] || status=1
+  E11_SHARE=$(sed -n 's/^E11_SHARE=//p' "$S/state/e11")
+  KIT_RESULT="$S/state/result.json" E11_SHARE="$E11_SHARE" E11_MAC_HOME="$S/machome" check e11 E11:after
+  fixture "$S/state" e11report
+  E11_PLAN=$(sed -n 's/^E11_PLAN=//p' "$S/state/e11") E11_REASON="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1])).reason||"")' "$S/state/result.json")" \
+    check e11 E11:hub
+  docker rm -f pazmo-qa >/dev/null 2>&1; docker volume rm -f pazmo-qa-data >/dev/null 2>&1
+  stop_hub; }
+if [ "${QA_ONLY:-}" = E11 ]; then e11_scenario; finish; fi
 
 # --- E7: a compatible new version, found by the Hub's own watcher while it runs.
 hub_scenario e7
