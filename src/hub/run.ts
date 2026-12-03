@@ -11,6 +11,7 @@ import { startHubServer } from "./server.ts";
 import { linkApi } from "./link-api.ts";
 import { checkOfficeCommitOverride, hubOfficeCommit } from "./office-commit.ts";
 import { HubKit, kitSettings } from "./kit.ts";
+import { KitPlanBoard } from "./kit-plan-store.ts";
 
 export type RunHubInput =
   | { mode: "lan"; host: string; name?: string; port: number; dataDir?: string }
@@ -107,11 +108,13 @@ export async function startHub(input: RunHubInput, env: NodeJS.ProcessEnv = proc
     // After the board: a plan's Story is one of the board's.
     const plans = new PlanBoard(db, board);
     kit = new HubKit(db, join(dir, "kit"), kitConfig);
+    // New Stories are kit plans on the kit the Hub runs when each starts (hub-story-runs-on-kit T2).
+    const kitPlans = new KitPlanBoard(db, board, kit);
     hub = await startHubServer(
       input.mode === "lan"
-        ? { store, board, plans, kit, officeCommit, listen: { kind: "tls", tls: tls!, host: input.host, port: input.port, names: [input.name, input.host].filter((n): n is string => !!n) } }
-        : { store, board, plans, kit, officeCommit, listen: { kind: "proxy", publicUrl: publicUrl!.origin, host: input.listenHost, port: input.listenPort }, installer },
-      linkApi(store, board, plans, kit),
+        ? { store, board, plans, kit, kitPlans, officeCommit, listen: { kind: "tls", tls: tls!, host: input.host, port: input.port, names: [input.name, input.host].filter((n): n is string => !!n) } }
+        : { store, board, plans, kit, kitPlans, officeCommit, listen: { kind: "proxy", publicUrl: publicUrl!.origin, host: input.listenHost, port: input.listenPort }, installer },
+      linkApi(store, board, plans, kit, kitPlans),
     );
     admin = store.bootstrapAdmin();
     // The first look for a kit runs beside the start; the new Story page says when there is none yet.

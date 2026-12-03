@@ -109,6 +109,55 @@ D12. 받아들인 kit의 파일은 허브 데이터(`team-hub/kit/<커밋>/`)에
 - To reverse: cheap
 - Kept true by: tests/hub-kit.test.mjs(E7/E8: both accepted kits stay servable; link API)
 
+D13. 새 Story는 kit 기획으로 옛 `hub_plans`와 따로 저장한다: `hub_kit_plans`(기획) · `hub_kit_shares`(레포 몫, 정한 순서) · `hub_kit_messages`(kit·Office·PL의 말 그대로) · `hub_kit_plan_events`(성공 지표가 세는 일). 옛 기획은 `hub_plans`에 그대로 남는다.   Status: proposed
+- Chosen: 새 표 넷과 `KitPlanBoard`(`src/hub/kit-plan-store.ts`). Office는 새 링크 경로 `kit-split-*`(PL Office의 레포 나누기)와 `kit-share-*`(실행 Office의 kit 세션)로 일한다(`src/hub/kit-plan-protocol.ts`).
+- Instead of: `hub_plans`에 kind 열 더하기(상태 CHECK를 바꾸려면 표를 다시 만들어야 하고, 옛 Office가 `plan-next`로 새 기획을 가져가 옛 방식으로 돌린다).
+- Because: E10·H3(옛 방식은 멈추고 데이터는 지우지 않음), E3~E5(레포 몫마다 대화가 따로).
+- You would notice it is wrong if: 업그레이드 뒤 옛 기획 화면이 깨지거나, 새 Story가 옛 PM 질문으로 시작한다.
+- To reverse: costly
+- Kept true by: tests/hub-kit-plan-store.test.mjs
+
+D14. 레포 몫의 실행 Office는 그 레포 담당자 중 PL이 아닌 사람(여럿이면 이름순 첫 사람)이고, PL만 담당자이면 PL이다. 직접 수행이면 모두 PL이다. 이대로 시작을 누를 때 정해져 그 몫이 끝날 때까지 바뀌지 않는다.   Status: proposed
+- Chosen: 위와 같다. 레포 나누기 제안에도 같은 규칙으로 이름이 보인다.
+- Instead of: PL이 몫마다 담당자를 고르기(계획에 없는 칸); 먼저 가져가는 담당자 Office가 맡기(kit 세션은 Office 하나에서 이어져야 한다).
+- Because: E2("실행할 Office(담당자 이름…)"), E6. 새 Story를 시작하는 PL은 프로젝트의 모든 레포 담당자라서, "담당자"는 PL 말고 다른 담당자다.
+- You would notice it is wrong if: 담당자가 둘 이상인 레포에서 그 일을 하지 않는 사람이 실행 Office로 보인다.
+- To reverse: cheap
+- Kept true by: tests/hub-kit-plan-store.test.mjs (split proposal, 직접 수행)
+
+D15. kit 기획은 시작할 때 허브의 지금 kit(버전과 커밋)를 기록하고, 그 기획의 모든 레포 몫이 그 kit로 돈다. 허브가 아직 kit를 받아들이지 않았으면 새 Story를 시작하지 못하고 "아직 kit를 받지 못했습니다. 허브가 kit 저장소를 확인하면 새 Story를 시작할 수 있습니다."를 받는다.   Status: proposed
+- Chosen: 위와 같다.
+- Instead of: 레포 몫마다 그 몫이 시작할 때의 kit(한 Story 안에서 계획·리뷰 틀의 버전이 섞임); kit 없이 시작해 기다리기.
+- Because: E7("진행 중인 세션은 시작한 버전으로 끝까지"). E7의 "그다음 시작하는 kit 세션"은 새로 시작하는 Story의 세션으로 읽었다.
+- You would notice it is wrong if: kit 새 버전이 나온 뒤 진행 중인 Story의 다음 레포 몫이 새 버전으로 돌거나, 새로 시작한 Story가 옛 버전으로 돈다.
+- To reverse: cheap
+- Kept true by: tests/hub-kit-plan-store.test.mjs (E5, E7)
+
+D16. PL의 버튼은 kit의 말로 kit에 간다: 계획 승인 → "승인", 수락 → "수락", 고쳐서 수락 → "고쳐서 수락: <고칠 점>", 방향이 다름 → "방향이 다름: <예시나 범위>". 허브는 PL이 수락한 그 차례에서, 최종 리뷰 단계에서, kit 브랜치 커밋과 함께 온 `accepted`만 받는다.   Status: proposed
+- Chosen: 위와 같다. 그 말은 PL의 말로 대화에 남는다.
+- Instead of: Office가 버튼마다 말을 만들기(Office가 kit 글을 다루게 됨); Office가 보고한 accepted를 그대로 받기(kit 세션이 스스로 수락하면 다음 몫과 머지가 시작된다).
+- Because: E4, E5, H5(최종 리뷰 답은 PL만), kit REVIEW.md "7 판단"의 말.
+- You would notice it is wrong if: 수락을 눌렀는데 kit가 판단을 알아듣지 못했다고 말하거나, PL이 수락하지 않았는데 다음 레포 몫이 시작된다.
+- To reverse: cheap
+- Kept true by: tests/hub-kit-plan-store.test.mjs (kit session)
+
+D17. 한 차례에 PL의 말은 하나다: kit가 PL을 기다릴 때(대화·계획·만드는 중)만 보내기를 받고, 보내면 Office가 그 차례를 돌리는 동안은 받지 않는다. 최종 리뷰에는 세 판단으로만 답한다. PL의 모든 동작은 그 몫의 차례 번호를 함께 보내고, 다른 차례면 "그사이 기획이 바뀌었습니다"다.   Status: proposed
+- Chosen: 위와 같다.
+- Instead of: Office가 일하는 동안에도 말을 쌓기(kit 세션은 한 번에 입력 하나를 받는다).
+- Because: E3, E4, 품질 기준 states("쓰는 중").
+- You would notice it is wrong if: kit가 답하는 중에 PL이 쓴 말이 kit에 가지 않고 사라진다.
+- To reverse: cheap
+- Kept true by: tests/hub-kit-plan-store.test.mjs (kit session)
+
+D18. 다음 레포 몫은 앞 몫이 수락되면 머지를 기다리지 않고 시작하고, 앞 몫들의 수락 커밋·계획·최종 리뷰 글을 받는다. 머지 결과(PR 주소와 머지 커밋, 또는 실패 이유)는 몫마다 남고, 실패한 머지는 PL의 다시 하기로 다시 한다. 기획을 취소하면 수락 안 된 몫은 취소되고, 아직 하지 않은 머지도 하지 않는다.   Status: proposed
+- Chosen: 위와 같다.
+- Instead of: 머지가 끝난 뒤 다음 몫 시작(앞 레포의 CI를 기다리는 동안 다음 레포가 논다).
+- Because: E5(수락하면 다음 레포 몫이 시작), D2(앞 레포의 수락된 커밋을 읽기 전용으로).
+- You would notice it is wrong if: 앞 레포 머지가 실패했는데 그 사실이 기획 화면에 없다.
+- To reverse: cheap
+- Kept true by: tests/hub-kit-plan-store.test.mjs (E5, E7)
+
 ## Flags
 - F1 (T1, blocks nothing). The deployed Hub now needs a `git` binary and outbound access to the kit source (github.com). Whether the company Hub's build image has git and can reach github.com is not checked. Options: confirm at deploy time (O8); or set `PAZMO_HUB_KIT_SOURCE` to a mirror the Hub can reach. If neither holds, that Hub never gets a kit. → final review.
 - F2 (T1, blocks nothing). E1 shows "kit 0.5.1" as an example; the public kit is at 0.5.2 now, so the page will read "kit 0.5.2로 진행합니다". Read the version in E1 as an example; QA may pin or seed a copy.
+- F3 (T2, blocks nothing). A share's executor is fixed at 이대로 시작 (D14). If that member stops owning the repo or leaves the team before the share ends, no Office can take the share and it stays where it is; no example covers this. Options: leave it until an admin restores the owner (the PL can cancel); let the PL pick another owner for that share; re-pick the executor by the D14 rule when the share is next leased. → final review.

@@ -7,6 +7,8 @@ import { HubError, type HubStore, type Link } from "./store.ts";
 import { HUB_STORY_PROTOCOL } from "./story-protocol.ts";
 import { NOT_YOUR_MAC_MESSAGE, type StoryBoard } from "./story-store.ts";
 import type { HubKit } from "./kit.ts";
+import { KitStateError, type KitPlanBoard } from "./kit-plan-store.ts";
+import type { KitMergeResult, KitShareReport, KitSplitResult } from "./kit-plan-protocol.ts";
 
 const invalid = (message: string): never => {
   throw new HubError("INVALID", 400, message);
@@ -81,12 +83,27 @@ const ROUTES: Record<string, readonly Method[]> = {
   // hub-story-runs-on-kit: the kit new sessions start on and the latest refusal; an accepted kit's files by commit.
   "/api/link/story/kit": ["GET"],
   "/api/link/story/kit-files": ["GET"],
+  // hub-story-runs-on-kit T2: a kit plan's repo split, for the PL's Office through any of the PL's links (D4), and a
+  // share's kit session, for its executor's Office through the link for the share's repo. See kit-plan-protocol.ts.
+  "/api/link/story/kit-split-next": ["POST"],
+  "/api/link/story/kit-split-heartbeat": ["POST"],
+  "/api/link/story/kit-split-result": ["POST"],
+  "/api/link/story/kit-share-next": ["POST"],
+  "/api/link/story/kit-share-heartbeat": ["POST"],
+  "/api/link/story/kit-share-report": ["POST"],
+  "/api/link/story/kit-share-merged": ["POST"],
 };
 const STORY_PREFIX = "/api/link/story/";
 /** Routes a Hub without a plan board does not have: they answer 404 like a Hub from before them. */
 const PLAN_ROUTES = new Set(["/api/link/story/plan-next", "/api/link/story/plan-heartbeat", "/api/link/story/plan-result"]);
 /** Routes a Hub without a kit does not have. */
 const KIT_ROUTES = new Set(["/api/link/story/kit", "/api/link/story/kit-files"]);
+/** Routes a Hub without kit plans does not have. */
+const KIT_PLAN_ROUTES = new Set([
+  "/api/link/story/kit-split-next", "/api/link/story/kit-split-heartbeat", "/api/link/story/kit-split-result",
+  "/api/link/story/kit-share-next", "/api/link/story/kit-share-heartbeat", "/api/link/story/kit-share-report",
+  "/api/link/story/kit-share-merged",
+]);
 /** Routes that answer a link from a released or replaced Mac with NOT_YOUR_MAC instead of the plain 401. */
 const UPLOAD_ROUTES = new Set(["/api/link/story/upload", "/api/link/story/upload-bases", "/api/link/story/approve"]);
 const noRoute = (): never => {
@@ -115,7 +132,7 @@ function parse(raw: string): Record<string, unknown> {
  * wrong types are refused, while `graph`, `storyVerify` and the repo list go to the board for its own validation,
  * and a plan step's `result` to the plan board for its own.
  */
-async function storyRoute(store: HubStore, board: StoryBoard, plans: PlanBoard | undefined, kit: HubKit | undefined, link: Link, req: IncomingMessage, url: URL): Promise<unknown> {
+async function storyRoute(store: HubStore, board: StoryBoard, plans: PlanBoard | undefined, kit: HubKit | undefined, kitPlans: KitPlanBoard | undefined, link: Link, req: IncomingMessage, url: URL): Promise<unknown> {
   const route = `${req.method} ${url.pathname}`;
   switch (route) {
     case "GET /api/link/story/kit": {
@@ -206,12 +223,28 @@ async function storyRoute(store: HubStore, board: StoryBoard, plans: PlanBoard |
       return (plans ?? noRoute()).heartbeat(link, str(body, "holder"), str(body, "planId"), str(body, "leaseId"), body.bases);
     case "POST /api/link/story/plan-result":
       return (plans ?? noRoute()).result(link, str(body, "holder"), str(body, "planId"), str(body, "leaseId"), num(body, "revision"), body.result as PlanResult);
+    // Kit plans: each route names the Office instance (`holder`); the kit plan board checks the rest.
+    case "POST /api/link/story/kit-split-next": return { lease: (kitPlans ?? noRoute()).splitNext(link, str(body, "holder")) };
+    case "POST /api/link/story/kit-split-heartbeat":
+      return (kitPlans ?? noRoute()).splitHeartbeat(link, str(body, "holder"), str(body, "planId"), str(body, "leaseId"));
+    case "POST /api/link/story/kit-split-result":
+      return (kitPlans ?? noRoute()).splitResult(link, str(body, "holder"), str(body, "planId"), str(body, "leaseId"), num(body, "revision"), body.result as KitSplitResult);
+    case "POST /api/link/story/kit-share-next": return { lease: (kitPlans ?? noRoute()).shareNext(link, str(body, "holder")) };
+    case "POST /api/link/story/kit-share-heartbeat":
+      return (kitPlans ?? noRoute()).shareHeartbeat(link, str(body, "holder"), str(body, "shareId"), str(body, "leaseId"));
+    case "POST /api/link/story/kit-share-report":
+      return (kitPlans ?? noRoute()).report(link, str(body, "holder"), str(body, "shareId"), str(body, "leaseId"), num(body, "turn"), body.report as KitShareReport);
+    case "POST /api/link/story/kit-share-merged":
+      return (kitPlans ?? noRoute()).merged(link, str(body, "holder"), str(body, "shareId"), str(body, "leaseId"), body.result as KitMergeResult);
   }
   return noRoute();
 }
 
-/** Bearer-only API for members' Offices; no cookies, no browser forms. Without `plans` the plan routes are 404, and without `kit` the kit routes. */
-export function linkApi(store: HubStore, board: StoryBoard, plans?: PlanBoard, kit?: HubKit) {
+/**
+ * Bearer-only API for members' Offices; no cookies, no browser forms. Without `plans` the plan routes are 404, without
+ * `kit` the kit routes, and without `kitPlans` the kit plan routes.
+ */
+export function linkApi(store: HubStore, board: StoryBoard, plans?: PlanBoard, kit?: HubKit, kitPlans?: KitPlanBoard) {
   return (): LinkHandler =>
     async (req: IncomingMessage, res: ServerResponse, url: URL) => {
       const protocol = req.headers["x-pazmo-hub-protocol"];
@@ -222,7 +255,7 @@ export function linkApi(store: HubStore, board: StoryBoard, plans?: PlanBoard, k
           message: `허브 프로토콜 ${HUB_PROTOCOL}이 필요합니다. Office와 허브를 같은 버전으로 맞춰주세요.`,
         });
       const path = url.pathname;
-      const methods = Object.hasOwn(ROUTES, path) && (plans || !PLAN_ROUTES.has(path)) && (kit || !KIT_ROUTES.has(path)) ? ROUTES[path] : undefined;
+      const methods = Object.hasOwn(ROUTES, path) && (plans || !PLAN_ROUTES.has(path)) && (kit || !KIT_ROUTES.has(path)) && (kitPlans || !KIT_PLAN_ROUTES.has(path)) ? ROUTES[path] : undefined;
       if (!methods) return json(res, 404, { error: "NOT_FOUND" });
       if (path.startsWith(STORY_PREFIX) && protocol !== HUB_STORY_PROTOCOL)
         return json(res, 426, {
@@ -252,10 +285,12 @@ export function linkApi(store: HubStore, board: StoryBoard, plans?: PlanBoard, k
       }
       if (path.startsWith(STORY_PREFIX)) {
         try {
-          return json(res, 200, await storyRoute(store, board, plans, kit, link, req, url));
+          return json(res, 200, await storyRoute(store, board, plans, kit, kitPlans, link, req, url));
         } catch (error) {
           // A plan heartbeat's STATE names the plan's state: the Office cancels its draft Story only for `cancelled`.
-          if (error instanceof PlanStateError) return json(res, error.status, { error: error.code, message: error.message, state: error.state });
+          // A kit lease's STATE names the share's stage (or the plan's state on the split step) the same way.
+          if (error instanceof PlanStateError || error instanceof KitStateError)
+            return json(res, error.status, { error: error.code, message: error.message, state: error.state });
           throw error;
         }
       }

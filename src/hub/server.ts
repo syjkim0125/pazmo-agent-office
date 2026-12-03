@@ -19,6 +19,7 @@ import type { PlanBoard } from "./plan-store.ts";
 import { PLAN_LIMITS } from "./plan-protocol.ts";
 import { deviceLabel, normalizeEmail } from "./account.ts";
 import type { KitLine } from "./kit.ts";
+import type { KitPlanBoard } from "./kit-plan-store.ts";
 
 export type HubListen =
   | { kind: "tls"; tls: HubTls; host: string; port: number; names: string[] }
@@ -39,6 +40,9 @@ export type HubServerConfig = {
   /** The kit new Stories run on (hub-story-runs-on-kit E1, E8): the new Story page says its version and the latest
    * refusal. Absent: the page says nothing about a kit, as before the kit. */
   kit?: { line(): KitLine };
+  /** The PL's kit plans (hub-story-runs-on-kit T2), on the same database as `board`: what new Stories become. The
+   * pages that show and act on them come with T3; absent, the Hub has none. */
+  kitPlans?: KitPlanBoard;
 };
 export type HubServer = { url: string; port: number; close(): Promise<void> };
 export const FORM_LIMIT = 64 * 1024;
