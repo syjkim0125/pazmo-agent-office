@@ -83,7 +83,10 @@ const planSteps = (high: boolean) => ["하고 싶은 일", "AI 질문", "초안 
  * under them; the names stay in the list for a screen reader.
  */
 function stepsBar(high: boolean, at: number): string {
-  const steps = planSteps(high);
+  return stepsList(planSteps(high), at);
+}
+/** Any plan's steps with the one at `at` marked: the old engine's (`stepsBar`) and the kit plan's. */
+export function stepsList(steps: readonly string[], at: number): string {
   const items = steps.map((name, i) => `<li${i < at ? ' class="past"' : i === at ? ' class="now" aria-current="step"' : ""}><span class="sn">${esc(name)}</span></li>`);
   return `<ol class="steps plansteps" aria-label="기획 단계">${items.join("")}</ol><p class="stepnow" aria-hidden="true">${at + 1}/${steps.length}단계 · ${esc(steps[at])}</p>`;
 }
@@ -116,7 +119,7 @@ function stepOf(v: PlanView): number {
 
 /** The kit's version, and the newest version the Hub refused while it is the newest (hub-story-runs-on-kit E1, E7, E8). */
 export const KIT_NONE = "아직 kit를 받지 못했습니다. 허브가 kit 저장소를 확인하면 여기에 버전이 보입니다.";
-function kitLines(kit: KitLine): string {
+export function kitLines(kit: KitLine): string {
   const using = `<p class="kitline wrap">${kit.current ? `<b>${esc(kitUsingLine(kit.current.version))}</b>` : esc(KIT_NONE)}</p>`;
   return using + (kit.refusal ? `<p class="kitline muted wrap">${esc(kitRefusalLine(kit.refusal))}</p>` : "");
 }

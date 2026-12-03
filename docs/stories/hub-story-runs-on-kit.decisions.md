@@ -157,7 +157,24 @@ D18. 다음 레포 몫은 앞 몫이 수락되면 머지를 기다리지 않고 
 - To reverse: cheap
 - Kept true by: tests/hub-kit-plan-store.test.mjs (E5, E7)
 
+D19. 허브에 kit 기획이 있으면 새 Story 화면은 늘 kit 기획을 시작한다(제목 · 하고 싶은 일 · **직접 수행**, 위험도 없음). 옛 화면(위험도 보통·높음)은 kit 기획이 없는 허브에만 남고, 이미 있는 옛 기획은 `/plans/<id>`에서 옛 화면 그대로 보인다.   Status: proposed
+- Chosen: 같은 주소(`/projects/<id>/new-story`, `POST /projects/<id>/plans`)가 kit 기획을 만든다. kit를 아직 받지 못했으면 적은 글을 그대로 둔 채 D15의 문장을 보인다.
+- Instead of: kit 기획용 새 주소를 따로 두고 옛 새 Story 화면도 남기기(새 Story가 옛 엔진으로 시작될 길이 남음).
+- Because: E1, D6, D13(새 Story는 kit 기획). 옛 기획 화면은 T4가 따로 멈춘다.
+- You would notice it is wrong if: 새 Story 화면에 위험도가 보이거나, 시작한 Story가 PM 질문으로 시작한다.
+- To reverse: cheap
+- Kept true by: tests/hub-kit-plan-pages.test.mjs (E1, D6; plans made before the kit)
+
+D20. 레포 나누기 확인은 스크립트 없는 한 폼이다: 프로젝트 레포마다 "이 레포 넣기" 체크, 순서 번호 고르기(1~레포 수), 할 몫 한 줄. AI 제안 레포가 먼저 체크된 채 제안 순서로 나오고, 나머지 레포는 체크 없이 아래에 "AI 제안에 없던 레포"로 나온다. 같은 번호는 화면 순서대로 둔다.   Status: proposed
+- Chosen: 위와 같다. 거절된 확인(빈 줄 등)은 적은 그대로 돌아온다.
+- Instead of: 끌어 놓기나 위·아래 버튼(스크립트가 필요하거나 버튼마다 화면을 다시 그림).
+- Because: E2(빼기·더하기·순서), 품질 기준 keyboard·narrow(Tab만으로, 320px에서).
+- You would notice it is wrong if: 순서를 바꿨는데 레포 칸이 바꾼 순서로 나오지 않는다.
+- To reverse: cheap
+- Kept true by: tests/hub-kit-plan-pages.test.mjs (E2, E6)
+
 ## Flags
 - F1 (T1, blocks nothing). The deployed Hub now needs a `git` binary and outbound access to the kit source (github.com). Whether the company Hub's build image has git and can reach github.com is not checked. Options: confirm at deploy time (O8); or set `PAZMO_HUB_KIT_SOURCE` to a mirror the Hub can reach. If neither holds, that Hub never gets a kit. → final review.
 - F2 (T1, blocks nothing). E1 shows "kit 0.5.1" as an example; the public kit is at 0.5.2 now, so the page will read "kit 0.5.2로 진행합니다". Read the version in E1 as an example; QA may pin or seed a copy.
 - F3 (T2, blocks nothing). A share's executor is fixed at 이대로 시작 (D14). If that member stops owning the repo or leaves the team before the share ends, no Office can take the share and it stays where it is; no example covers this. Options: leave it until an admin restores the owner (the PL can cancel); let the PL pick another owner for that share; re-pick the executor by the D14 rule when the share is next leased. → final review.
+- F4 (T3, blocks nothing in E1–E11). Kit plans are not on the board (기획 중 column, 확인할 것) or on /me (내가 쓰는 Story): the PL reaches a kit plan by the redirect after 기획 시작 or by its `/plans/<id>` address only. No task lists them, and adding cards changes the board the plan keeps Unchanged. Options: add kit plan cards (`KitPlanBoard.projectPlans` / `myPlans` exist) to the board and /me as a new task; or leave it to a later Epic. → final review.

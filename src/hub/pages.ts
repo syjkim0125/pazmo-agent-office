@@ -218,6 +218,16 @@ table.stack thead{display:none}table.stack,table.stack tbody,table.stack tr,tabl
 p.alert{padding:10px 12px;border-radius:8px;background:var(--stop-bg);color:var(--stop);font-weight:600}
 .signin{max-width:420px}.signin form{display:grid;gap:12px}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important}}
+/* hub-story-runs-on-kit T3: the kit plan page. The kit's words keep their lines and wrap anywhere, never scroll inside a box. */
+.kittext{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;line-height:1.6;min-width:0}
+.switchrow{display:grid;gap:4px}.switchrow label{font-weight:700}
+fieldset.splitrow legend{font-weight:700;overflow-wrap:anywhere;max-width:100%}.splitrow p{margin:0}.splitrow .row label,label.order{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-height:44px}
+ol.kitsplit{display:grid;gap:10px}ol.kitsplit p{margin:0}
+ol.kitshares{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:minmax(0,1fr);gap:16px}ol.kitshares>li{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;padding:16px;border:1px solid var(--line);border-radius:14px;min-width:0;margin:0}ol.kitshares>li.asks{border:2px solid var(--need-bar);padding:15px}ol.kitshares>li>p{margin:0}
+.kithead{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px}.kithead>*{min-width:0;margin:0}.kithead h3{font-size:18px;overflow-wrap:anywhere}
+ol.kitmsgs{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:minmax(0,1fr);gap:10px}ol.kitmsgs>li{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;padding:12px 14px;border-radius:12px;background:var(--tray);min-width:0;margin:0}ol.kitmsgs>li.pl{background:var(--run-bg)}ol.kitmsgs>li.office summary{font-size:14px;color:var(--muted)}
+.kitwho{margin:0;font-size:13px;font-weight:700;color:var(--muted)}
+.kitdoc{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;min-width:0}.kitdoc h4{margin:0;font-size:15px;overflow-wrap:anywhere}
 /* U49: on a wide screen an ⓘ note opens beside its button where the browser can anchor it, centred otherwise. */
 @supports (position-area:bottom){@media (width > 860px){[popover].infobox{inset:auto;margin:0;margin-top:6px;position-area:bottom span-right;position-try-fallbacks:flip-inline,flip-block}}}`;
 export const csrfField = (csrf: string) => `<input type="hidden" name="csrf" value="${esc(csrf)}">`;
