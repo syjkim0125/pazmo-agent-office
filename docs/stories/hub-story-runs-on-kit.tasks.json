@@ -185,8 +185,10 @@
         "Unchanged",
         "E7"
       ],
-      "status": "todo",
-      "commits": [],
+      "status": "built",
+      "commits": [
+        "859aff6"
+      ],
       "note": "Both confirmed gaps the branch introduced; fixes change no example."
     }
   ]
