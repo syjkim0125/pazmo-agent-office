@@ -170,9 +170,11 @@
       "serves": [
         "Unchanged"
       ],
-      "status": "todo",
-      "commits": [],
-      "note": "Added by the coordinator: before this branch every new plan showed on the board; with T3 a new (kit) plan shows nowhere but its own address. Restores base behavior; not added scope."
+      "status": "built",
+      "commits": [
+        "df9a82f"
+      ],
+      "note": "Added by the coordinator: before this branch every new plan showed on the board; with T3 a new (kit) plan shows nowhere but its own address. Restores base behavior; not added scope. Open: a failed merge of an accepted share is not in 확인할 것 (F7) — fix in step 4: keep done plans with a failed merge listed and show 머지 실패."
     }
   ]
 }
