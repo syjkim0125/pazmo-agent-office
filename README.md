@@ -16,9 +16,9 @@
 
 **Organization:** Checkout Engineering · **Created by:** 김종건
 
-Pazmo Agent Office is a team collaboration environment built around shared Stories and Tasks. Its Stories take the shape of the `story-qa` skill of [pazmo-story-to-dev](https://github.com/syjkim0125/pazmo-story-to-dev). We are building a workflow where a PL publishes a Story and its Task graph to a shared Hub, and each teammate's local Office picks up work for their repositories.
+Pazmo Agent Office is a team collaboration environment built on [pazmo-story-to-dev](https://github.com/syjkim0125/pazmo-story-to-dev) (the kit). A PL starts a Story on a shared Hub; each repository's part of it runs as one session of the kit's `/story` skill on the Office of that repository's owner, and the PL answers every session on the Hub web.
 
-> **Local alpha, under active development.** Local agent execution and the first Hub Story-board backend are implemented. Automatic Task pickup, automatic merging into Story base branches and the full team workflow below are still being built. See [current status](#current-status) for the boundary between available features and the target design.
+> **Local alpha, under active development.** Running Hub Stories as one kit session per repository is new and has not yet been run end to end on real Macs. [docs/STATUS.md](docs/STATUS.md) says what each change verified and what it left open; the [current status](#current-status) table below is a snapshot from 2026-10-30.
 
 ## Why we are building this
 
@@ -35,49 +35,44 @@ Our goal is to give people more time for requirements, domain design and accepta
 
 ## How it works
 
-The `story-qa` skill of pazmo-story-to-dev defines the common Story: the agreed change and the QA scenarios that prove it (see the skill for its shape). Agent Office plans Stories in that shape, splits them into Tasks with dependencies and checks, and connects them to local execution and a shared view of the team's work.
+The kit's `/story` skill decides how one piece of work in one repository is sized, planned, built, checked and reviewed (see the skill; Office does not restate or parse it). The Hub and the Offices connect those sessions to the team: which repositories a Story touches, whose Office runs each part, and the PL who answers them.
 
 | Part | Responsibility |
 |---|---|
-| **People / PL** | Agree on requirements and acceptance criteria, approve the Story and inspect the final result. |
-| **Story (story-qa)** | The agreed change and the QA scenarios that prove it, written by Office's planning or with `/story-qa` of pazmo-story-to-dev. |
-| **Hub** | Store shared projects, Stories, Tasks and progress. The Hub does not execute code. |
-| **Agent Office** | Run on each teammate's PC, pick up eligible work and coordinate implementation, review and verification. |
-| **Agent** | Work inside an isolated VM environment with the repository assigned to its Task. |
-
-The target arrangement is **one Office per person, with one engine per repository**. PL planning can read the relevant repositories together; a Task agent sees only its own repository.
+| **People / PL** | Start the Story, confirm the repository split, answer the kit's questions, approve its plans and answer its final reviews. |
+| **Kit (pazmo-story-to-dev)** | The `/story` session of one repository's part: it asks, writes the plan, builds, runs its QA and security review, and writes the final review. The Hub picks up a new kit version by itself once it passes a compatibility check. |
+| **Hub** | Store shared projects, Stories, the kit sessions' messages and progress. The Hub does not execute code. |
+| **Agent Office** | Run on each teammate's Mac (in its own container) and run the kit sessions of the repositories its person owns; push and merge an accepted part outside the kit session. |
+| **Kit session** | Runs in a container with only that repository's working copy, earlier repositories' accepted commits read-only, no GitHub token, and network access only to the Claude API, the npm registry and the repository's Git host. |
 
 ```mermaid
 flowchart TB
-    PL["PL + team: Story, acceptance criteria, Task graph"]
-    Hub["Hub: shared Story and Task board"]
-    A["PL's Office: planning and Story verification"]
-    B["Teammate B's Office: frontend Tasks"]
-    C["Teammate C's Office: backend Tasks"]
-    PL --> A
-    A -->|Publish Story| Hub
-    B -->|Pick up ready work and report results| Hub
-    C -->|Pick up ready work and report results| Hub
+    PL["PL: Story on the Hub web, answers and approvals"]
+    Hub["Hub: Stories, repository split, kit messages"]
+    A["PL's Office: proposes the repository split"]
+    B["Backend owner's Office: kit session for app-be"]
+    C["Frontend owner's Office: kit session for app-fe"]
+    PL --> Hub
+    A -->|Split proposal| Hub
+    B -->|Kit messages, then merge| Hub
+    C -->|Kit messages, then merge| Hub
 ```
 
-This diagram describes the target design. Multi-repository Office support and automatic pickup are follow-up stages.
-
-### A Story from design to completion
-
-The target workflow moves from manually sending and accepting work to publishing Tasks that each Office picks up when ready.
+### A Story from start to merge
 
 | Step | What happens | Owner |
 |---|---|---|
-| 1. Define and break down | Agree on the Story and acceptance criteria; identify each Task's repository, files, dependencies and verification commands. | PL + team, with Office's planning or `/story-qa` |
-| 2. Story G1 | Inspect and approve the scope, Task graph and verification commands. High-risk work also retains the G3 design gate. | Human / PL |
-| 3. Publish to Hub | Register the Story and Tasks; create a Story base branch in each repository. | PL's Office |
-| 4. Pick up work | An idle Office claims one ready Task from its assigned repositories. A dependent Task becomes eligible after its prerequisites are merged. | Each Office |
-| 5. Implement, review, verify | Run the Task in isolation; record the agent's decisions and assumptions. | Agents |
-| 6. Merge into Story base | Push the Task branch, open a PR, revalidate against the latest Story base and merge after review and checks pass. | Office, using the person's Git login |
-| 7. Story verification → G4 | Verify the integrated Story and collect Task summaries and decision records for the PL's understanding check. | PL's Office + human / PL |
-| 8. Test and merge to main | Test the Story base and merge it into main/master. Add feedback as new Tasks in the same Story. | Human |
+| 1. Start | Write what you want on the project's **새 Story** (New Story) page. With **직접 수행** (run it myself) every part runs on the PL's own Office. | PL |
+| 2. Repository split | The PL's Office proposes the repositories, one line of work for each and their order; the PL removes, adds or reorders them and starts. | PL's Office + PL |
+| 3. One kit session per repository | The repository owner's Office runs that part's `/story` session; the first request carries the whole Story and the earlier repositories' accepted results. | Owner's Office |
+| 4. Questions and plan | The PL answers the kit on the Hub web. Medium and large work waits for the PL's **계획 승인** (plan approval) before any commit; small work goes straight on. | PL |
+| 5. Build and check | The kit builds, runs its QA and security review in the container and commits. | Kit session |
+| 6. Final review | The PL answers the kit's final review: accept, accept with fixes, or wrong direction. | PL |
+| 7. Merge, next repository | On accept, the Office that ran the part pushes its branch, opens a PR into the repository's base branch and merges it with the person's Git login; the next repository's part starts. | Owner's Office |
 
-Routine human checkpoints are at the Story's beginning and end. Individual Tasks merge into the Story base after review and verification; high-risk design decisions retain G3.
+The PL's checkpoints are each part's plan (unless it is small) and its final review. Parts run one repository after another, so a later part sees the earlier parts' accepted code.
+
+Stories written in the earlier `story-qa` shape can still be put on the Hub with `team upload` (`skills/pazmo-hub-upload/SKILL.md`). They run the earlier way: Tasks with dependencies, a Story base branch per repository that each Office's finished Tasks merge into, Story verification and the PL's result approval. The branches and recovery below are that path.
 
 ### Branches and recovery
 
@@ -153,7 +148,7 @@ Early exploration included character-based agent visualization and manual Task d
 
 ## Roadmap
 
-The next stages connect the Hub Story backend to multi-repository Offices, implement Task pickup and Story base integration, and add the PL flow and team Kanban UI.
+The next stages build on the kit: QA that starts the app on the teammate's Mac (a kit session's QA now runs in its Office's container, and what it cannot start stays under the review's unchecked items), putting a Story up from the Mac's claude with the kit instead of `team upload`, and running the single-person Office on the kit.
 
 Checkout work also includes night/weekend incidents and issues that must be handed to other domains. A future extension would connect **NOC, existing Teams incident alerts and MCP** to collect and analyze incident information and create response Tasks in Agent Office. This integration is not implemented yet.
 
@@ -161,7 +156,7 @@ The goal is an environment where opening Office lets an agent pick up shared wor
 
 ## Links
 
-- [pazmo-story-to-dev (`story-qa`) — GitHub](https://github.com/syjkim0125/pazmo-story-to-dev)
+- [pazmo-story-to-dev (`/story`) — GitHub](https://github.com/syjkim0125/pazmo-story-to-dev)
 - [Agent Office — GitHub](https://github.com/syjkim0125/pazmo-agent-office)
 - [Shared concepts](CONCEPTS.md) · [Story contract](docs/understanding/pazmo-agent-office-contract.md) · [Current status](docs/STATUS.md)
 

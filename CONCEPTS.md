@@ -5,9 +5,9 @@
 ## Gates and decisions
 
 ### Story
-The canonical contract for one request, in the Story shape of the `story-qa` skill of pazmo-story-to-dev (see that skill for the shape): what happens today, after the change and what stays unchanged, the forks the AI decided with its picks, what a human decided, required behaviors (MUST), exclusions (OUT) and the QA scenarios that prove every MUST. Its `Status:` line at the bottom says Draft or Approved.
+The canonical contract for one request. A Story started on the Team hub web is a Kit plan: each repo's part of it runs as a session of the `story` skill of pazmo-story-to-dev, which writes its own plan and final review in its own shape (see that skill); Office does not parse that text.
 
-A Story is proposed by the PM role and means nothing until a human passes its Gate. Later planning and implementation are bound to the exact approved text, so changing a Story after approval invalidates the approvals that depend on it.
+The single Office's Stories, and Stories put on the hub with `team upload`, keep the shape of the plugin's earlier `story-qa` skill: what happens today, after the change and what stays unchanged, the forks the AI decided with its picks, what a human decided, required behaviors (MUST), exclusions (OUT) and the QA scenarios that prove every MUST. Its `Status:` line at the bottom says Draft or Approved. Such a Story is proposed by the PM role (in the single Office) or by the PL with the earlier skill (for `team upload`) and means nothing until a human passes its Gate. Later planning and implementation are bound to the exact approved text, so changing a Story after approval invalidates the approvals that depend on it.
 
 ### Blocking decision
 An open choice in a Story that changes behavior, who may do what, what happens on failure, or compatibility with other systems, and that has no conventional safe default.
@@ -38,6 +38,8 @@ Unlike a Verification round, a real check is not a verdict inside Office's flow:
 
 ### Gate
 A point where work stops until a human records an understanding or approval answer bound to an exact subject (a Story, a contract or a verified result). A Gate is passed by recorded evidence, never by a model's claim that it was approved.
+
+These Gates belong to the single Office and to Stories put on the hub with `team upload` (G1 is the approved `Status:` line there, G4 the PL's result approval). A Kit plan has none of them: the kit asks for its own plan approval and final review, which the PL answers on the hub (see Repo share).
 
 - **G1** — approval of scope. For a new request it approves the PM's Story before the Lead plans against it; for an execution contract it approves the plan before implementation starts.
 - **G3** — an extra approval required only for high-risk work, over a separate decision document, before execution.
@@ -118,7 +120,7 @@ The state in which the original Claw office app ran inside Office as Office's sc
 ## Team hub
 
 ### Team hub
-The invite-only, intranet-hosted board where teammates see the repo list, post requests and follow progress. It is a bulletin board and post office: it stores people, repos, requests, progress snapshots and answers, and for team Stories the projects, task graphs, Claims and results, but never runs a model and holds no login, repository contents or deliverables.
+The invite-only, intranet-hosted board where teammates see the repo list, post requests and follow progress. It is a bulletin board and post office: it stores people, repos, requests, progress snapshots and answers, for team Stories the projects, task graphs, Claims and results, and for Kit plans the repo splits, the kit's and the PL's messages and the accepted Kit versions, but never runs a model and holds no login, repository contents or deliverables.
 *Avoid:* team server, shared Office
 
 The hub is not a second Office. Each person's Office keeps its own `127.0.0.1` boundary and only reaches out to the hub; a compromised hub can forge a requester's answers but cannot deliver anything, because delivery needs the assignee's local G4.
@@ -154,7 +156,21 @@ The single bounded summary an Office uploads for an accepted request: status, ti
 A snapshot is what leaves the owner's machine, so it is the unit to reason about for privacy. It never carries login information, the whole repository, delivered files or the raw G4 evidence.
 
 ### PL
-The member who publishes a team Story: they split it into a task graph, approve it before it reaches the hub, run its Story-level verification and answer its G4. Only the PL opens, extends or completes a Story; to recover when the PL is gone, a hub admin may also release or cancel its tasks or cancel the Story.
+The member who starts a team Story and answers for it. For a Kit plan, the PL starts it on the hub web, confirms the repo split, and alone answers every Repo share's kit questions, plan approvals and final reviews. For a Story put up with `team upload`, the PL splits it into a task graph, approves it before it reaches the hub, runs its Story-level verification and answers its G4; only the PL opens, extends or completes such a Story. To recover when the PL is gone, a hub admin may also cancel a Kit plan, or release or cancel a Story's tasks or cancel the Story.
+
+### Kit plan
+A team Story started on the hub web's New Story page since the hub runs on the kit (pazmo-story-to-dev): the PL's words, the repo split the PL confirmed, and one Repo share per repo, run in the confirmed order. It records the kit version and commit the hub ran when it started, and all its shares run on that kit, even after the hub takes a newer one.
+
+The PL's own Office proposes the split (which repos, one line of work each, their order); the PL removes, adds or reorders repos and starts. With "run it myself" (직접 수행) every share runs on the PL's own Office. A Kit plan has no tasks and no Story base; it shows in the board's planning column while it runs, and ends when every share is accepted or when the PL cancels it. The hub's earlier web planning (PM questions, G1, Task split) no longer starts; its unfinished plans stopped when the hub moved to Kit plans.
+
+### Repo share
+One repo's part of a Kit plan: one kit `/story` session in that repo, run turn by turn on its executor Office, which is fixed when the PL starts the plan (a repo owner other than the PL, or the PL when no one else owns it or with run it myself). The session runs in a container with only that repo's working copy and the earlier shares' accepted commits read-only, no GitHub login, and network only to the Claude API, the npm registry and the repo's Git host.
+*Avoid:* task, Claim (the executor holds a lease on a share, not a Claim)
+
+The hub shows the kit's messages as written; the executor Office learns the stage (talking, plan awaiting approval, building, final review) from the kit's files, never from its words. The PL answers on the hub; a final review is answered accept, accept with fixes, or wrong direction. On accept, the executor Office pushes the share's branch and merges it into the repo's base branch through a PR, outside the kit session, and the next share starts.
+
+### Kit version
+The pazmo-story-to-dev release the hub starts new Kit plans on. The hub looks for a new version on its own, uses one only after a compatibility check of the kit's files passes, and otherwise keeps the current one and says why it refused the newer. Offices get the kit from the hub; nothing is installed into a member's own claude.
 
 ### Team Office
 The one Office a member runs for several of their repos at once: it takes and holds team Story Claims for those repos while each repo keeps its own data and its own Office link.

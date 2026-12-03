@@ -16,9 +16,9 @@
 
 **조직:** Checkout Engineering · **만든 사람:** 김종건
 
-Pazmo Agent Office는 공통 Story와 Task를 중심으로 팀이 AI Agent와 협업하는 개발 환경입니다. Story는 [pazmo-story-to-dev](https://github.com/syjkim0125/pazmo-story-to-dev)의 `story-qa` skill 형식을 따릅니다. PL이 Story를 Task로 쪼개 공용 Hub에 올리면, 팀원의 로컬 Office가 자기 repo의 일을 가져가 수행하는 흐름을 만들고 있습니다.
+Pazmo Agent Office는 [pazmo-story-to-dev](https://github.com/syjkim0125/pazmo-story-to-dev)(kit) 위에서 팀이 AI Agent와 협업하는 개발 환경입니다. PL이 공용 Hub에서 Story를 시작하면, 그 Story의 repo별 몫이 그 repo 담당자의 Office에서 kit의 `/story` 세션 하나로 돌고, PL은 모든 세션에 Hub 웹에서 답합니다.
 
-> **현재는 개발 중인 로컬 알파입니다.** 로컬 Agent 실행과 Hub의 Story 보드 백엔드 1단계를 구현했습니다. Task 자동 가져가기, Story base 자동 병합과 아래의 전체 팀 협업 흐름은 후속 단계입니다. [현재 상태](#현재-상태)에서 구현된 기능과 목표를 구분해 확인할 수 있습니다.
+> **현재는 개발 중인 로컬 알파입니다.** Hub Story를 repo마다 kit 세션 하나로 돌리는 흐름은 새로 만든 것이고, 아직 실제 Mac에서 처음부터 끝까지 돌려 보지 않았습니다. 변경마다 무엇을 확인했고 무엇이 남았는지는 [docs/STATUS.md](docs/STATUS.md)에 있습니다. 아래 [현재 상태](#현재-상태) 표는 2026-10-30 시점의 기록입니다.
 
 ## 문제 — 무엇이 불편했나
 
@@ -35,49 +35,44 @@ Pazmo Agent Office는 공통 Story와 Task를 중심으로 팀이 AI Agent와 �
 
 ## 적용 — AI를 어떻게 쓰나
 
-공통 Story는 pazmo-story-to-dev의 `story-qa` skill이 정합니다. 합의한 변경과 그것을 증명하는 QA 시나리오로 이뤄집니다(형식은 skill 참고). Agent Office는 그 형식으로 Story를 기획하고, 의존관계와 검사가 있는 Task로 나눠 로컬 실행과 팀의 공유 작업 화면으로 연결합니다.
+repo 하나에서 하는 일 하나의 크기 판단·계획·구현·확인·리뷰는 kit의 `/story` skill이 정합니다(skill 참고. Office는 그 내용을 옮겨 적거나 해석하지 않습니다). Hub와 Office는 그 세션들을 팀에 잇습니다. Story가 어느 repo를 건드리는지, 각 몫을 누구의 Office가 돌리는지, 그리고 답하는 PL을 연결합니다.
 
 | 구성 | 역할 |
 |---|---|
-| **사람 / PL** | 요구사항과 인수조건을 합의하고 Story를 승인하며 최종 결과를 확인합니다. |
-| **Story (story-qa)** | 합의한 변경과 그것을 증명하는 QA 시나리오입니다. Office의 기획이나 pazmo-story-to-dev의 `/story-qa`로 씁니다. |
-| **Hub** | 프로젝트·Story·Task와 진행 상황을 공유하는 게시판입니다. 코드를 실행하지 않습니다. |
-| **Agent Office** | 각 팀원의 PC에서 자기 repo의 실행 가능한 일을 가져와 구현·리뷰·검증을 조율합니다. |
-| **Agent** | 격리된 VM 환경에서 자기 Task에 지정된 repo를 대상으로 작업합니다. |
-
-목표 구조는 **한 사람에 Office 하나, Office 안에는 repo별 엔진**입니다. PL의 planning은 관련 repo를 함께 읽고, Task를 수행하는 Agent는 자기 repo 하나만 봅니다.
+| **사람 / PL** | Story를 시작하고, repo 나누기를 확인하고, kit의 질문에 답하고, 계획을 승인하고, 최종 리뷰에 답합니다. |
+| **kit (pazmo-story-to-dev)** | repo 몫 하나의 `/story` 세션입니다. 묻고, 계획을 쓰고, 만들고, QA와 보안 리뷰를 돌리고, 최종 리뷰를 씁니다. kit의 새 버전은 호환 시험을 통과하면 Hub가 스스로 받아 씁니다. |
+| **Hub** | 프로젝트·Story·kit 세션의 말과 진행 상황을 공유하는 게시판입니다. 코드를 실행하지 않습니다. |
+| **Agent Office** | 각 팀원의 Mac(자기 컨테이너 안)에서 그 사람이 담당하는 repo의 kit 세션을 돌리고, 수락된 몫을 kit 세션 밖에서 push·머지합니다. |
+| **kit 세션** | 그 repo의 작업 사본, 앞 repo의 수락된 커밋(읽기 전용)만 있는 컨테이너에서 돕니다. GitHub 토큰이 없고, Claude API·npm 레지스트리·그 repo의 Git 호스트에만 닿습니다. |
 
 ```mermaid
 flowchart TB
-    PL["PL + 팀: Story·인수조건·Task 그래프"]
-    Hub["Hub: 공용 Story·Task 게시판"]
-    A["PL의 Office: planning·Story 검증"]
-    B["팀원 B의 Office: frontend Task"]
-    C["팀원 C의 Office: backend Task"]
-    PL --> A
-    A -->|Story 올리기| Hub
-    B -->|실행 가능한 일 가져가기·결과 보고| Hub
-    C -->|실행 가능한 일 가져가기·결과 보고| Hub
+    PL["PL: Hub 웹에서 Story 시작·답·승인"]
+    Hub["Hub: Story·repo 나누기·kit의 말"]
+    A["PL의 Office: repo 나누기 제안"]
+    B["backend 담당자의 Office: app-be kit 세션"]
+    C["frontend 담당자의 Office: app-fe kit 세션"]
+    PL --> Hub
+    A -->|나누기 제안| Hub
+    B -->|kit의 말, 수락 뒤 머지| Hub
+    C -->|kit의 말, 수락 뒤 머지| Hub
 ```
-
-위 그림은 목표 구조입니다. Office의 여러 repo 지원과 자동 가져가기 연결은 후속 단계입니다.
 
 ### Story 하나가 흘러가는 길
 
-목표는 Task를 사람에게 보내고 수락을 기다리는 방식에서, Hub에 올려 두면 각자의 Office가 준비된 일을 가져가는 방식으로 전환하는 것입니다.
-
 | 단계 | 하는 일 | 담당 |
 |---|---|---|
-| 1. Story 설계·Task 분해 | Story와 인수조건을 합의하고 Task마다 repo·파일·의존관계·검증 명령을 정합니다. | PL + 팀, Office 기획 또는 `/story-qa` |
-| 2. Story G1 | 범위, Task 그래프와 검증 명령을 보고 승인합니다. 고위험 작업은 G3 설계 승인도 유지합니다. | 사람 / PL |
-| 3. Hub에 올리기 | Story와 Task를 등록하고 repo마다 Story base 브랜치를 만듭니다. | PL의 Office |
-| 4. 가져가기 | 한가한 Office가 자기 담당 repo의 ready Task 하나를 가져갑니다. 선행 Task가 병합돼야 뒤 Task가 준비됩니다. | 각자 Office |
-| 5. 구현·리뷰·검증 | 격리된 환경에서 작업하고 Agent의 판단과 가정을 기록합니다. | Agent |
-| 6. Story base에 자동 병합 | Task 브랜치 push·PR 생성 후 최신 Story base로 재검증하고, 리뷰·검증 통과 시 병합합니다. | Office, 각자의 Git 로그인 사용 |
-| 7. Story 검증 → G4 | 통합 결과를 검증하고 Task별 요약과 판단 기록을 모아 PL이 결과를 이해했는지 확인합니다. | PL의 Office + 사람 / PL |
-| 8. 직접 테스트·main 병합 | 사람이 Story base를 테스트하고 main/master에 병합합니다. 피드백은 같은 Story의 새 Task로 추가합니다. | 사람 |
+| 1. 시작 | 프로젝트의 **새 Story**에 하고 싶은 일을 적습니다. **직접 수행**을 켜면 모든 몫을 PL 자신의 Office가 돌립니다. | PL |
+| 2. repo 나누기 | PL의 Office가 repo와 repo마다 할 몫 한 줄, 순서를 제안하고, PL이 빼거나 더하거나 순서를 바꾼 뒤 시작합니다. | PL의 Office + PL |
+| 3. repo마다 kit 세션 하나 | 그 repo 담당자의 Office가 그 몫의 `/story` 세션을 돌립니다. 첫 요청에는 Story 전체와 앞 repo의 수락된 결과가 들어갑니다. | 담당자 Office |
+| 4. 질문과 계획 | PL이 Hub 웹에서 kit에 답합니다. 중간·큰 작업은 PL의 **계획 승인** 전에는 커밋하지 않고, 작은 작업은 바로 진행합니다. | PL |
+| 5. 만들고 확인 | kit가 컨테이너 안에서 만들고 QA와 보안 리뷰를 돌린 뒤 커밋합니다. | kit 세션 |
+| 6. 최종 리뷰 | PL이 kit의 최종 리뷰에 수락, 고쳐서 수락, 방향이 다름 중 하나로 답합니다. | PL |
+| 7. 머지, 다음 repo | 수락하면 그 몫을 돌린 Office가 브랜치를 push하고 그 repo의 기준 브랜치로 PR을 열어 사람의 Git 로그인으로 머지하며, 다음 repo 몫이 시작됩니다. | 담당자 Office |
 
-일반적인 사람 확인은 Story의 처음과 끝에 모읍니다. Task마다 사람 승인을 반복하지 않고 리뷰·검증 후 Story base에 합치되, 고위험 설계 결정에는 G3를 유지합니다.
+PL이 보는 곳은 몫마다의 계획(작은 작업이면 없음)과 최종 리뷰입니다. 몫은 repo 하나씩 차례로 돌기 때문에 뒤 몫은 앞 몫의 수락된 코드를 봅니다.
+
+예전 `story-qa` 형식으로 쓴 Story는 지금도 `team upload`로 Hub에 올릴 수 있습니다(`skills/pazmo-hub-upload/SKILL.md`). 이 Story는 예전 방식대로 돕니다. 의존관계가 있는 Task, repo마다 각 Office의 끝난 Task가 합쳐지는 Story base 브랜치, Story 검증과 PL의 결과 승인입니다. 아래 브랜치와 막혔을 때의 처리는 이 길의 이야기입니다.
 
 ### 브랜치와 막혔을 때의 처리
 
@@ -153,7 +148,7 @@ Agent Office는 아직 npm에 게시되지 않았습니다. 아래의 pazmo-stor
 
 ## 향후 확장 목표
 
-우선 Hub의 Story 백엔드를 여러 repo를 가진 Office에 연결하고, Task 가져가기와 Story base 통합, PL 흐름과 팀 칸반 화면을 완성합니다.
+다음 단계도 kit 위에서 만듭니다. 팀원 Mac에서 앱을 띄우는 QA(지금 kit 세션의 QA는 그 Office의 컨테이너에서 돌고, 띄우지 못한 것은 최종 리뷰의 확인하지 못한 것에 남습니다), `team upload` 대신 Mac의 claude에서 kit로 Story 올리기, 혼자 쓰는 Office를 kit로 돌리기입니다.
 
 Checkout 도메인에는 야간·주말 장애 대응과 타 도메인으로의 이슈 전달도 있습니다. 이후에는 **NOC, 기존 Teams 장애 알림과 MCP**를 연동해 장애 정보를 수집·분석하고 Agent Office에 대응 Task를 생성하는 흐름으로 확장하려 합니다. 이 연동은 아직 구현되지 않았습니다.
 
@@ -161,7 +156,7 @@ Checkout 도메인에는 야간·주말 장애 대응과 타 도메인으로의 
 
 ## 링크
 
-- [pazmo-story-to-dev (`story-qa`) — GitHub](https://github.com/syjkim0125/pazmo-story-to-dev)
+- [pazmo-story-to-dev (`/story`) — GitHub](https://github.com/syjkim0125/pazmo-story-to-dev)
 - [Agent Office — GitHub](https://github.com/syjkim0125/pazmo-agent-office)
 - [공통 개념](CONCEPTS.md) · [Story 계약](docs/understanding/pazmo-agent-office-contract.md) · [현재 상태](docs/STATUS.md)
 
