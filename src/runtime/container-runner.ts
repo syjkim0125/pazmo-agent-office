@@ -28,6 +28,11 @@ type DockerRun = (args: string[], timeoutMs?: number, maxBytes?: number) => Prom
 /** How long an answered login check holds before it is made again: a token revoked meanwhile shows at the latest
  * then, or at the first run it fails (D9). */
 export const LOGIN_CHECK_TTL_MS = 6 * 60 * 60 * 1000;
+/** How long an answer that is not `ok` (network, company certificate, limit, billing, a refused token) holds while
+ * the token, certificate and claude stay the same: a turn can take up to `PROBE_TIMEOUT_MS`, and the claim tick asks
+ * every `CLAIM_MS`, so without it the turn would run back to back and hold up the Office's other checks
+ * (container-office-followups E3). A new token or certificate is asked at once. */
+export const NOT_OK_RECHECK_MS = 60 * 1000;
 
 /** This container's id, from the files docker mounts into it (its hostname may have been set to anything). */
 export function selfContainerId(mountinfo: string): string | null {
@@ -71,8 +76,8 @@ export type ContainerRunnerDeps = {
  * The check the team Office makes in its image, besides its repos' runner check: null when claude can run, else
  * why not, the first that holds: the image, the token file, the image's claude in today's discovery, then a short
  * turn against the real API (`probeClaudeLogin`). That turn is made again only when its answer may have changed: the
- * token, the company certificate or the claude changed, its last answer was not `ok` (a refusal costs nothing), or
- * `LOGIN_CHECK_TTL_MS` passed (D9).
+ * token, the company certificate or the claude changed, or its answer is older than `LOGIN_CHECK_TTL_MS` (`ok`, D9)
+ * or `NOT_OK_RECHECK_MS` (any other answer).
  */
 export function createContainerRunnerCheck(d: ContainerRunnerDeps): () => Promise<ContainerRunnerKind | null> {
   // The image's user's home, as the install line's check has it: the team service's own HOME is its data folder's.
@@ -103,7 +108,7 @@ export function createContainerRunnerCheck(d: ContainerRunnerDeps): () => Promis
     const install = (await d.catalog()).installs.claude;
     if (!usable(install) || !install.path || !install.sha256) return "not_ready";
     const key = digest([digest(token), digest(companyCertificates(files).join("\n")), install.sha256].join("\n"));
-    if (!last || last.key !== key || last.reach !== "ok" || d.now() - last.at >= LOGIN_CHECK_TTL_MS)
+    if (!last || last.key !== key || d.now() - last.at >= (last.reach === "ok" ? LOGIN_CHECK_TTL_MS : NOT_OK_RECHECK_MS))
       last = { key, reach: await probe(install.path, home), at: d.now() };
     return last.reach === "ok" ? null : last.reach;
   };

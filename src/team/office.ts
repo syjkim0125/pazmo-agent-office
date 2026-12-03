@@ -15,7 +15,7 @@ import type { RunnerCatalog } from "../runtime/runner-settings.ts";
 import { STORY_CHECKOUT, checkoutStoryBase, prepareStoryMerge, pushDevBranch, revertDevMerge, storyBaseTip } from "./branch.ts";
 import { branchOps, createExecutor, prOps } from "./executor.ts";
 import type { BranchOps, Executor, PrOps } from "./executor.ts";
-import { ghStatus, remoteHost } from "./gh.ts";
+import { GH_RERUN_INSTALL, ghStatus, remoteHost } from "./gh.ts";
 import type { GhResult } from "./gh.ts";
 import { macClient, readMacLink } from "./mac.ts";
 import type { MacClient, MacLinkFile } from "./mac.ts";
@@ -450,8 +450,11 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
       });
   }
   function why(lane: RepoLane): string {
+    // In the Office image the person has no pazmo-office to run: the install line links the member's repos (D35's words).
     if (lane.state === "no-link")
-      return `no Hub link yet; connect it with pazmo-office hub-link --project ${lane.project}`;
+      return inOfficeContainer()
+        ? `no Hub link yet; ${GH_RERUN_INSTALL}`
+        : `no Hub link yet; connect it with pazmo-office hub-link --project ${lane.project}`;
     if (lane.state === "gh") return lane.gh && !lane.gh.ok ? lane.gh.hint : "the gh login could not be checked";
     return lane.state;
   }
