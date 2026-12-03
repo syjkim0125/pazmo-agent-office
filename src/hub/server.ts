@@ -456,7 +456,7 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
           const taskBoard = lane ? boardPages.storyTaskBoard(lane, c.store.macBadges(), me) : null;
           const approve = board.approvalView(actor, v.id);
           const devCard = board.devCard(actor, v.id);
-          return html(res, 200, storyPages.storyPage(me, s.csrf, v, { upload: board.storyUpload(v.id), board: taskBoard, finish: board.storyFinish(v.id), approve, dev: devCard }, live()));
+          return html(res, 200, storyPages.storyPage(me, s.csrf, v, { upload: board.storyUpload(v.id), board: taskBoard, finish: board.storyFinish(v.id), approve, dev: devCard, oldWay: board.oldWayStopped(v.id) }, live()));
         }
         if ((m = new RegExp(`^/tasks/${ID}$`).exec(path))) {
           const d = board.taskDetail(actor, m[1]);
@@ -662,8 +662,8 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
         try {
           board.cancelUpload({ member: me }, id);
         } catch (error) {
-          // A double click: the first submit already cancelled the uploaded Story, so the second shows it too.
-          const done = error instanceof HubError && error.code === "STATE" && board.storyUpload(id) !== null && board.story({ member: me }, id).state === "cancelled";
+          // A double click: the first submit already cancelled the uploaded (or old-way) Story, so the second shows it too.
+          const done = error instanceof HubError && error.code === "STATE" && (board.storyUpload(id) !== null || board.oldWayStopped(id)) && board.story({ member: me }, id).state === "cancelled";
           if (!done) throw error;
         }
         return redirect(res, `/stories/${id}`);

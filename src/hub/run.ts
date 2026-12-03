@@ -110,6 +110,10 @@ export async function startHub(input: RunHubInput, env: NodeJS.ProcessEnv = proc
     kit = new HubKit(db, join(dir, "kit"), kitConfig);
     // New Stories are kit plans on the kit the Hub runs when each starts (hub-story-runs-on-kit T2).
     const kitPlans = new KitPlanBoard(db, board, kit);
+    // The old engine stops on a Hub that runs kit plans (D8): its unfinished plans fail, then the Stories open the
+    // first time hand out no new Task. Plans first: one whose Story already opened ends open, and that Story stops.
+    plans.stopOldWay();
+    board.stopOldWay();
     hub = await startHubServer(
       input.mode === "lan"
         ? { store, board, plans, kit, kitPlans, officeCommit, listen: { kind: "tls", tls: tls!, host: input.host, port: input.port, names: [input.name, input.host].filter((n): n is string => !!n) } }

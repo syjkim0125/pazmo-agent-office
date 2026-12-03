@@ -173,6 +173,30 @@ D20. 레포 나누기 확인은 스크립트 없는 한 폼이다: 프로젝트 
 - To reverse: cheap
 - Kept true by: tests/hub-kit-plan-pages.test.mjs (E2, E6)
 
+D21. 옛 방식 Story 멈춤은 허브가 kit 기획으로 처음 뜰 때 한 번만 정한다: 그때 초안이거나 열린 Story가 멈추고(`hub_old_way_since`에 그 시각, `hub_old_way_stories`에 그 Story들), 그 뒤 `team upload`로 올린 Story는 지금처럼 Task를 내준다. 멈춘 Story는 자동 가져가기·웹 작업하기·Story 검증을 내주지 않고, 이미 가져간 Task는 머지까지 가며 실패하면 맡은 사람이 다시 시도할 수 있다. 검증 중·승인 대기인 Story는 멈추지 않는다.   Status: proposed
+- Chosen: 위와 같다. 화면 문장: "옛 방식으로 만든 Story입니다. 새 Task를 내주지 않습니다. 이미 가져간 Task는 끝까지 갑니다. 취소하고 새 Story로 다시 시작하세요."
+- Instead of: 허브의 모든 옛 Story를 멈추기(업그레이드 뒤 올린 Story도 Task를 못 내줘 `team upload`가 쓸모없어짐, O2와 어긋남); 다시 시도까지 막기(맡은 사람의 실패한 Task가 PL이 풀 때까지 그 사람의 자리를 막음); 다 머지된 옛 Story는 검증까지 하기(D8의 "새 Task를 내주지 않고"와 어긋남).
+- Because: H3("업그레이드 때 옛 방식으로 진행 중인 … 멈추고 새로 시작"), O2(`team upload`는 그대로), D8.
+- You would notice it is wrong if: 업그레이드 뒤 `team upload`로 올린 Story의 Task를 아무도 가져가지 못하거나, 업그레이드 전에 열린 Story의 새 Task가 시작된다.
+- To reverse: costly
+- Kept true by: tests/hub-old-way.test.mjs (D8)
+
+D22. 멈춘 옛 Story는 그 Story 화면에서 PL(또는 허브 관리자)이 취소한다. 머지 중인 Task(머지 잠금)가 있으면 "머지 중인 Task가 있습니다. 머지가 끝난 뒤 다시 취소하세요."로 거절한다.   Status: proposed
+- Chosen: 멈춤 문장 아래 취소 폼(정말 취소합니다 체크). 같은 `/stories/<id>/cancel` 경로가 올린 초안 Story와 멈춘 옛 Story를 받는다.
+- Instead of: 웹 취소 없음(지금 열린 Story에는 웹 취소가 없어 "취소하고"가 갈 곳이 없음).
+- Because: E10의 "취소하고 다시 시작하세요", D8.
+- You would notice it is wrong if: 멈춘 옛 Story 화면에 취소가 없거나, 다른 팀원 화면에 취소가 보인다.
+- To reverse: cheap
+- Kept true by: tests/hub-old-way.test.mjs (D8 page, cancel)
+
+D23. 옛 기획 멈춤은 허브가 뜰 때마다 한다: 끝나지 않은 옛 기획은 실패와 E10 문장이 되고, 화면은 그 문장과 펼친 취소만 보인다(다시 시도 없음). 이미 다른 이유로 실패한 옛 기획은 그 이유 뒤에 E10 문장을 보이고 다시 시도가 없다. Story가 이미 열린 나누는 중 기획은 실패 대신 그 Story로 열림이 된다(취소했을 때와 같음).   Status: proposed
+- Chosen: 위와 같다. 실패 기록의 단계(`from`)는 그 기획이 있던 Office 단계(대기·설계·나누기)다.
+- Instead of: 다른 이유로 실패한 옛 기획에 다시 시도를 남기기(옛 엔진으로 다시 돎); 열린 Story가 있는 기획도 실패로 두기(취소를 누르면 그제야 열림이 됨).
+- Because: H3, D8, E10.
+- You would notice it is wrong if: 업그레이드 뒤 옛 기획 화면에 다시 시도가 보이거나, 옛 기획이 다시 질문한다.
+- To reverse: costly (멈춘 기획의 원래 상태는 `hub_plan_events`의 old_way 기록에 남는다)
+- Kept true by: tests/hub-old-way.test.mjs (E10)
+
 ## Flags
 - F1 (T1, blocks nothing). The deployed Hub now needs a `git` binary and outbound access to the kit source (github.com). Whether the company Hub's build image has git and can reach github.com is not checked. Options: confirm at deploy time (O8); or set `PAZMO_HUB_KIT_SOURCE` to a mirror the Hub can reach. If neither holds, that Hub never gets a kit. → final review.
 - F2 (T1, blocks nothing). E1 shows "kit 0.5.1" as an example; the public kit is at 0.5.2 now, so the page will read "kit 0.5.2로 진행합니다". Read the version in E1 as an example; QA may pin or seed a copy.

@@ -10,6 +10,7 @@ import type { MacBadge, Member } from "./store.ts";
 import type { OpenTaskRef, ProjectView } from "./story-store.ts";
 import { LIMITS } from "./story-protocol.ts";
 import { kitRefusalLine, kitUsingLine, type KitLine } from "./kit.ts";
+import { OLD_PLAN_MESSAGE } from "./old-way.ts";
 
 const LABEL: Record<PlanState, string> = {
   queued: "기획 대기",
@@ -470,6 +471,16 @@ export function planPage(
   const card = (doing: string, body: string) =>
     `<section class="decide" aria-labelledby="decide"><h2 id="decide">지금 할 일</h2><p class="do">${esc(doing)}</p>${body}</section>`;
 
+  const cancelForm = () =>
+    form("cancel", `<p>${say(CANCEL)}</p><label><input type="checkbox" name="confirm" value="yes" required> 정말 취소합니다</label><div class="row"><button class="danger">취소</button></div>`);
+  /** A failure's first line, the rest folded; on a stopped old-way plan the stop line too, when the reason is another. */
+  const stopCallout = (reason: string, oldWay: boolean) => {
+    const [first, ...rest] = reason.split("\n");
+    const more = rest.join("\n").trim();
+    const line = oldWay && reason !== OLD_PLAN_MESSAGE ? `<p><b>${esc(OLD_PLAN_MESSAGE)}</b></p>` : "";
+    return `<div class="callout"><p><b>${esc(first)}</b></p>${more ? `<details><summary>자세한 이유</summary><pre>${esc(more)}</pre></details>` : ""}${line}</div>`;
+  };
+
   // The one thing the viewer can do now, in a card (U50); a plan the AI is working on, or another member's, has none.
   let decide = "";
   const last = v.rounds.length - 1;
@@ -504,6 +515,9 @@ export function planPage(
       n === null ? "설계 확인" : `설계 확인 · Task ${n}개`,
       `<p>${say(G3_NOTE)}</p>${isSplit(v.split) ? splitRows(v.split, v.repos) : ""}${v.split === null ? "" : splitDetails(v.split, v.repos)}${approveForm("G3", v.design.hash, "설계 승인하고 시작")}<p class="muted">고칠 것이 있으면 이 기획을 그만두고 새로 시작하세요.</p>`,
     );
+  } else if (v.state === "failed" && v.failure && v.oldWay && v.actions.cancel) {
+    // D8: the old engine is stopped on this Hub, so the way on is a cancel, not a retry.
+    decide = card("멈춤", `${stopCallout(v.failure.reason, true)}${cancelForm()}`);
   } else if (v.state === "failed" && v.failure && v.actions.retry) {
     const [first, ...rest] = v.failure.reason.split("\n");
     const more = rest.join("\n").trim();
@@ -533,14 +547,10 @@ export function planPage(
   const pillTone = t === "need" && !v.isPl ? "run" : t;
   const head = `<section class="head"><p class="muted"><a href="/board">${esc(v.project.name)}</a> · 새 Story</p><h1>${esc(v.title)}</h1><p class="muted">PL ${esc(v.pl.name)} · 위험도 ${risk}</p>${stepsBar(high, stepOf(v))}<p>${tonePill(pillTone, planStateLabel(v.state, v.leased))}${decide ? "" : ` ${say(stateText)}`}</p>${mac}${unlinked}${closeable}${opened}${refused}<p class="muted"><a class="refresh" href="${esc(base)}">새로 고침</a><span class="live-note">저절로 업데이트</span></p></section>`;
 
-  // A failure nobody here can retry is still said, under the head.
+  // A failure nobody here can retry (or cancel, on a stopped old-way plan) is still said, under the head.
   const failure =
-    v.state === "failed" && v.failure && !v.actions.retry
-      ? (() => {
-          const [first, ...rest] = v.failure.reason.split("\n");
-          const more = rest.join("\n").trim();
-          return `<section><h2>멈춘 이유</h2><div class="callout"><p><b>${esc(first)}</b></p>${more ? `<details><summary>자세한 이유</summary><pre>${esc(more)}</pre></details>` : ""}</div></section>`;
-        })()
+    v.state === "failed" && v.failure && !v.actions.retry && !(v.oldWay && v.actions.cancel)
+      ? `<section><h2>멈춘 이유</h2>${stopCallout(v.failure.reason, v.oldWay)}</section>`
       : "";
   // The draft in full while it is the step; past it (or sent back), with the other past steps.
   const asked = v.rounds.flatMap((r) => r.questions.map((q) => q.text));
@@ -564,8 +574,8 @@ export function planPage(
       : "",
   ].join("");
   // The way out at the bottom, folded; its result stays next to its button (U49).
-  const cancel = v.actions.cancel
-    ? `<details class="other"><summary>이 기획 그만두기</summary>${form("cancel", `<p>${say(CANCEL)}</p><label><input type="checkbox" name="confirm" value="yes" required> 정말 취소합니다</label><div class="row"><button class="danger">취소</button></div>`)}</details>`
+  const cancel = v.actions.cancel && !(v.state === "failed" && v.oldWay)
+    ? `<details class="other"><summary>이 기획 그만두기</summary>${cancelForm()}</details>`
     : "";
   return layout(v.title, me, [
     o.changed ? `<section role="status"><p>${say(CHANGED, true)}</p></section>` : "",

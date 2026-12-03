@@ -7,6 +7,7 @@ import { LIMITS, type StoryState, type TaskViewState } from "./story-protocol.ts
 import type { PlanCard } from "./plan-store.ts";
 import { runnerProblem } from "./setup.ts";
 import { planStateLabel } from "./plan-pages.ts";
+import { OLD_STORY_MESSAGE } from "./old-way.ts";
 
 const STAGE: Record<string, string> = { build: "진행 중(구현)", review: "진행 중(리뷰)", verify: "진행 중(검증)", merge: "머지 중" };
 const TASK_STATE: Record<string, string> = {
@@ -370,6 +371,8 @@ export function storyPage(
     approve?: ApprovalCard | null;
     /** The Story's dev QA (D50), from `devCard`: in the 결과 승인 card while it shows, else its own section. */
     dev?: DevCard | null;
+    /** The old-way stop holds the Story (`oldWayStopped`, D8): it says so while a draft or open, and its PL may cancel it. */
+    oldWay?: boolean;
   },
   chrome: Chrome,
 ): string {
@@ -388,10 +391,19 @@ export function storyPage(
   const prs = prList.length ? `<h3>PR</h3><ul>${prList.map((t) => `<li>#${t.number} ${prLink(t.prUrl ?? "")}</li>`).join("")}</ul>` : "";
   const up = o.upload;
   const approval = up ? `<p class="muted wrap">로컬 승인 · ${esc(up.macName)} · ${esc(ago(up.at))}</p>` : "";
+  const oldWay = !!o.oldWay && (s.state === "draft" || s.state === "open");
+  const cancelForm = (note: string) =>
+    `<form method="post" action="/stories/${esc(s.id)}/cancel">${csrfField(csrf)}<p>${say(note)}</p><label><input type="checkbox" name="confirm" value="yes" required> 정말 취소합니다</label><div class="row"><button class="danger">취소</button></div></form>`;
   const cancel =
-    up && s.state === "draft" && (s.isPl || me.admin)
-      ? `<details class="other"><summary>이 Story 취소</summary><form method="post" action="/stories/${esc(s.id)}/cancel">${csrfField(csrf)}<p>${say("아직 열리지 않았습니다. 취소하면 이 Story는 열리지 않고, 같은 글로는 다시 올릴 수 없습니다.")}</p><label><input type="checkbox" name="confirm" value="yes" required> 정말 취소합니다</label><div class="row"><button class="danger">취소</button></div></form></details>`
+    up && s.state === "draft" && !oldWay && (s.isPl || me.admin)
+      ? `<details class="other"><summary>이 Story 취소</summary>${cancelForm("아직 열리지 않았습니다. 취소하면 이 Story는 열리지 않고, 같은 글로는 다시 올릴 수 없습니다.")}</details>`
       : "";
+  // D8: an old-engine Story says why it hands out no new Task, and its PL (or a hub admin) cancels it right there.
+  const stop = oldWay
+    ? `<section aria-labelledby="oldway"><h2 id="oldway">멈춤</h2><div class="callout"><p><b>${esc(OLD_STORY_MESSAGE)}</b></p></div>${
+        s.isPl || me.admin ? cancelForm("취소하면 끝나지 않은 Task가 모두 취소되고, 맡은 사람의 Office는 그 Task를 멈춥니다.") : ""
+      }</section>`
+    : "";
   const hash = up ? `<h3>로컬 승인</h3><p class="wrap">Story 해시 <code>${esc(up.storyHash)}</code></p>` : "";
   const table = `<div class="scroll"><table><thead><tr><th>번호</th><th>레포</th><th>할 일</th><th>상태</th><th>맡은 사람</th><th>앞 Task</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   const board = o.board ?? null;
@@ -447,6 +459,7 @@ export function storyPage(
     : "";
   return layout(`Story #${s.number}`, me, [
     `<section class="head"><p class="muted"><a href="/">Story 보드</a> · Story #${s.number} · PL: ${esc(s.pl.name)} · 위험도 ${s.risk === "high" ? "높음" : "보통"}</p><h1>${esc(s.title)}</h1><p>${tonePill(word.tone, word.label)}</p>${steps(s.state)}${board ? `<p class="sprog">${board.progress}</p>` : ""}${awaiting}${approval}${cancel}<p class="muted">${refresh(`/stories/${s.id}`)}</p></section>`,
+    stop,
     decide,
     card,
     checked,
