@@ -27,11 +27,11 @@
       "rounds": 0
     },
     "E7": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E8": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E9": {
@@ -60,7 +60,7 @@
       "commits": [
         "81786fa"
       ],
-      "note": null
+      "note": "QA E7/E8 PASS (qa/hub-story-runs-on-kit.run.sh). Seen by QA: a shallow git copy as PAZMO_HUB_KIT_SOURCE never succeeds (src/hub/kit.ts:319, fetch rejects shallow refs, page keeps '아직 kit를 받지 못했습니다' with no reason) — fix in step 4."
     },
     {
       "id": "T2",
