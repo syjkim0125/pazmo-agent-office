@@ -25,6 +25,9 @@ export const QA_SETTINGS = [
   // token on standard input instead of the browser (the install line's PAZMO_QA_CLAUDE_TOKEN_FILE and
   // PAZMO_QA_GH_TOKEN_FILE).
   "PAZMO_QA_TOKEN_STDIN",
+  // The time limit of one Engineer run of a Task, 10000 to 600000 ms instead of `ENGINEER_RUN_MS`, so that a run over
+  // its limit (container-office-followups E5) shows without waiting three times ten minutes.
+  "PAZMO_QA_ENGINEER_MS",
 ] as const;
 
 /** The production name of the Office VM's profile, the Office container, and the stem of its volume. */
@@ -73,6 +76,15 @@ export function qaUpdateRetryMs(env: NodeJS.ProcessEnv = process.env): number | 
   return Number(value) * 1000;
 }
 
+/** PAZMO_QA_ENGINEER_MS, or null for the production limit. */
+export function qaEngineerMs(env: NodeJS.ProcessEnv = process.env): number | null {
+  const value = setting(env, "PAZMO_QA_ENGINEER_MS");
+  if (value === null) return null;
+  if (!/^[1-9][0-9]{4,5}$/.test(value) || Number(value) > 600000)
+    return refuse("PAZMO_QA_ENGINEER_MS", "it is a whole number of milliseconds from 10000 to 600000");
+  return Number(value);
+}
+
 /** PAZMO_QA_FAILING_CLAUDE. */
 export const qaFailingClaude = (env: NodeJS.ProcessEnv = process.env): boolean => flag(env, "PAZMO_QA_FAILING_CLAUDE");
 
@@ -89,10 +101,17 @@ export function checkQaSettings(env: NodeJS.ProcessEnv = process.env): void {
   qaUpdateRetryMs(env);
   qaFailingClaude(env);
   qaTokenStdin(env);
+  qaEngineerMs(env);
 }
 
 /** The settings the Office hands on (the token setting stays with its one command), checked: none in production. */
-const FORWARDED = ["PAZMO_QA_NAME", "PAZMO_QA_IMAGE_REPOSITORY", "PAZMO_QA_UPDATE_RETRY_SECONDS", "PAZMO_QA_FAILING_CLAUDE"] as const;
+const FORWARDED = [
+  "PAZMO_QA_NAME",
+  "PAZMO_QA_IMAGE_REPOSITORY",
+  "PAZMO_QA_UPDATE_RETRY_SECONDS",
+  "PAZMO_QA_FAILING_CLAUDE",
+  "PAZMO_QA_ENGINEER_MS",
+] as const;
 
 /** The QA settings this Office has, as environment variables for a process it starts in its own container (the team
  * service, a `mac restart`): those processes get a short environment of their own, and must still run under QA's

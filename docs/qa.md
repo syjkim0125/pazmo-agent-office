@@ -68,6 +68,10 @@ running ones. The QA Hub of office-in-container (below) is a separate QA-only de
     `/account/setup` first and sees "메일과 비밀번호를 정해주세요"; set them there on the copy.
   - QA Hub (office-in-container): its admin invites the test members (a PL who owns the GitHub test repo
     `syjkim0125/pazmo-story-test-be`, and other test members for scenarios that pair a Mac by the API).
+    The test members' passwords live only in a run's `QA_SECRETS` folder (outside the repository). When they are gone:
+    `oc exec deploy/pazmo-hub-qa -- node bin/pazmo-hub.mjs recover-admin` prints an admin reset link (keep it in a mode
+    600 file, never print it); the admin sets a new password there and mints the PL's reset link with `POST
+    /members/<member id>/password-reset` (csrf from `/members`).
 - Test data: a copy of the check Hub's data made with `VACUUM INTO` into a scratch folder, served on another port; the
   copy may pair a Mac and link repos. Stories #1 (be + fe) and #7 (be) are there.
   - Each QA script run needs a fresh copy: make a new `VACUUM INTO` copy (new scratch folder) and start a new
@@ -186,6 +190,10 @@ running ones. The QA Hub of office-in-container (below) is a separate QA-only de
   only runs commands ignores `BASE_URL`); Node 24 first on PATH.
 - Browser test runner: none in the repository (a scripted browser check uses Playwright from `npx` with a scratch script,
   as `docs/verification/2026-11-20-dev-pr.md` did; against a router-mode Hub it opens the forwarding proxy's URL).
+- Browser: the Claude desktop app's built-in browser pane works against a router-mode Hub through a forwarding proxy
+  that also sends one test member's session (`bash qa/container-office-followups.run.sh --serve` prints its address), so
+  no password is typed; its viewport can be set to 320 px. Text alone does not grow with the root font size here (the
+  pages use px), so 200 % text is checked with page zoom (`document.documentElement.style.zoom = "2"`).
 
 ## Integration (dev)
 

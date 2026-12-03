@@ -11,6 +11,7 @@ import {
   officeName,
   officeVmDaemon,
   qaContainerEnv,
+  qaEngineerMs,
   qaFailingClaude,
   qaImageRepository,
   qaTokenStdin,
@@ -96,6 +97,12 @@ test("D21: each setting refuses a value it cannot use, and a PAZMO_QA_ name that
     assert.throws(() => qaUpdateRetryMs({ PAZMO_QA_UPDATE_RETRY_SECONDS: bad }), refused("PAZMO_QA_UPDATE_RETRY_SECONDS"), bad);
   assert.equal(qaUpdateRetryMs({ PAZMO_QA_UPDATE_RETRY_SECONDS: "10" }), 10_000);
   assert.equal(qaUpdateRetryMs({ PAZMO_QA_UPDATE_RETRY_SECONDS: "3600" }), 3_600_000);
+  for (const bad of ["9999", "600001", "060000", "60s", "1e5", "-60000"])
+    assert.throws(() => qaEngineerMs({ PAZMO_QA_ENGINEER_MS: bad }), refused("PAZMO_QA_ENGINEER_MS"), bad);
+  assert.equal(qaEngineerMs({}), null, "production: live.ts ENGINEER_RUN_MS");
+  assert.equal(qaEngineerMs({ PAZMO_QA_ENGINEER_MS: "10000" }), 10_000);
+  assert.equal(qaEngineerMs({ PAZMO_QA_ENGINEER_MS: "600000" }), 600_000);
+  assert.deepEqual(qaContainerEnv({ PAZMO_QA_ENGINEER_MS: "60000" }), ["-e", "PAZMO_QA_ENGINEER_MS=60000"], "handed on to the Office's own containers");
   for (const bad of ["0", "true", "yes", "11"]) {
     assert.throws(() => qaFailingClaude({ PAZMO_QA_FAILING_CLAUDE: bad }), refused("PAZMO_QA_FAILING_CLAUDE"));
     assert.throws(() => qaTokenStdin({ PAZMO_QA_TOKEN_STDIN: bad }), refused("PAZMO_QA_TOKEN_STDIN"));

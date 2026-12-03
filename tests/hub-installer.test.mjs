@@ -1420,6 +1420,9 @@ test("D21: a QA setting the install line cannot use, or a PAZMO_QA_ name that is
     [{ PAZMO_QA_GH_TOKEN_FILE: w.root }, "PAZMO_QA_GH_TOKEN_FILE"],
     [{ PAZMO_QA_NO_COMPANY_CA: "yes" }, "PAZMO_QA_NO_COMPANY_CA"],
     [{ PAZMO_QA_FAILING_CLAUDE: "true" }, "PAZMO_QA_FAILING_CLAUDE"],
+    [{ PAZMO_QA_ENGINEER_MS: "9999" }, "PAZMO_QA_ENGINEER_MS"],
+    [{ PAZMO_QA_ENGINEER_MS: "600001" }, "PAZMO_QA_ENGINEER_MS"],
+    [{ PAZMO_QA_ENGINEER_MS: "60s" }, "PAZMO_QA_ENGINEER_MS"],
     [{ PAZMO_QA_TOKEN_STDIN: "1" }, "PAZMO_QA_TOKEN_STDIN"],
     [{ PAZMO_QA_PROFILE: "pazmo-qa" }, "PAZMO_QA_PROFILE"],
   ];
@@ -1445,6 +1448,7 @@ test("D21: under PAZMO_QA_NAME the Office VM, container, volume, LaunchAgent and
     PAZMO_QA_IMAGE_REPOSITORY: QA_REPOSITORY,
     PAZMO_QA_UPDATE_RETRY_SECONDS: "60",
     PAZMO_QA_FAILING_CLAUDE: "1",
+    PAZMO_QA_ENGINEER_MS: "60000",
   };
   const r = await w.run(script(), { env: qa });
   assert.equal(r.code, 0, r.text);
@@ -1460,7 +1464,7 @@ test("D21: under PAZMO_QA_NAME the Office VM, container, volume, LaunchAgent and
   assert.ok(docker.includes(`docker run --rm -i -v pazmo-qa-data:/home/node ${image} pazmo-office container ca`));
   assert.ok(
     docker.includes(
-      `docker run -d --name pazmo-qa --init --stop-timeout 30 --log-opt max-size=10m --log-opt max-file=3 -v pazmo-qa-data:/home/node -v /var/run/docker.sock:/run/docker.sock --group-add 991 -e PAZMO_QA_NAME=pazmo-qa -e PAZMO_QA_IMAGE_REPOSITORY=${QA_REPOSITORY} -e PAZMO_QA_UPDATE_RETRY_SECONDS=60 -e PAZMO_QA_FAILING_CLAUDE=1 ${image}`,
+      `docker run -d --name pazmo-qa --init --stop-timeout 30 --log-opt max-size=10m --log-opt max-file=3 -v pazmo-qa-data:/home/node -v /var/run/docker.sock:/run/docker.sock --group-add 991 -e PAZMO_QA_NAME=pazmo-qa -e PAZMO_QA_IMAGE_REPOSITORY=${QA_REPOSITORY} -e PAZMO_QA_UPDATE_RETRY_SECONDS=60 -e PAZMO_QA_FAILING_CLAUDE=1 -e PAZMO_QA_ENGINEER_MS=60000 ${image}`,
     ),
     docker.join("\n"),
   );

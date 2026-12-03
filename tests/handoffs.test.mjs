@@ -229,6 +229,66 @@ test("failed/unknown/cancelled Engineer cannot create a verification candidate",
     });
 });
 
+test("container-office-followups E5: an Engineer cut at its deadline whose process closed frees its slot and stops for a person, with no candidate; one nobody reports on stays unknown", async (t) => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const timedOut = { closed: true, observation: { ...receipt.observation, exitCode: null, signal: "SIGTERM", timedOut: true } };
+  const f = await setup(t);
+  const a = f.handoffs.prepare(f.task.id, 200);
+  f.handoffs.start(a.leaseId, "engineer-late");
+  writeFileSync(join(a.workspace, "src/a"), "late\n");
+  await wait(250);
+  const r = f.handoffs.finish(a.leaseId, "engineer-late", timedOut);
+  assert.equal(r.state, "human_required");
+  assert.equal(r.reason, "DEADLINE_EXCEEDED");
+  assert.equal(f.execution.get(a.leaseId).state, "released", "its slot is free");
+  assert.equal(f.verification.latest(f.task.id), null, "late work is no candidate");
+  assert.equal(f.store.get(f.task.id).status, "pending", "it stops for a person");
+
+  // Even a clean exit just past the deadline is not admitted.
+  const g = await setup(t);
+  const b = g.handoffs.prepare(g.task.id, 200);
+  g.handoffs.start(b.leaseId, "engineer-clean");
+  await wait(250);
+  assert.equal(g.handoffs.finish(b.leaseId, "engineer-clean", receipt).reason, "DEADLINE_EXCEEDED");
+  assert.equal(g.verification.latest(g.task.id), null);
+
+  // A run whose process is not reported closed keeps the deadline's meaning: unknown, slot kept.
+  const h = await setup(t);
+  const c = h.handoffs.prepare(h.task.id, 200);
+  h.handoffs.start(c.leaseId, "engineer-lost");
+  await wait(250);
+  assert.throws(() => h.handoffs.finish(c.leaseId, "engineer-lost", { ...timedOut, closed: false }), { code: "STALE_EXECUTION" });
+  assert.equal(h.execution.get(c.leaseId).state, "unknown");
+  assert.equal(h.execution.get(c.leaseId).reason, "DEADLINE_EXCEEDED");
+});
+
+test("container-office-followups E5: a status read between the deadline and the closed report does not keep the Engineer unknown", async (t) => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const timedOut = { closed: true, observation: { ...receipt.observation, exitCode: null, signal: "SIGTERM", timedOut: true } };
+  const f = await setup(t);
+  const a = f.handoffs.prepare(f.task.id, 200);
+  f.handoffs.start(a.leaseId, "engineer-late");
+  await wait(250);
+  // What the running Office does every few seconds: it reads the leases, and the past deadline makes this one unknown.
+  f.execution.list(f.task.id);
+  assert.equal(f.execution.get(a.leaseId).state, "unknown");
+  assert.equal(f.execution.closedPastDeadline(a.leaseId, timedOut), true);
+  const r = f.handoffs.finish(a.leaseId, "engineer-late", timedOut);
+  assert.equal(r.state, "human_required");
+  assert.equal(r.reason, "DEADLINE_EXCEEDED");
+  assert.equal(f.execution.get(a.leaseId).state, "released", "its slot is free");
+  assert.equal(f.verification.latest(f.task.id), null, "late work is no candidate");
+  // Another supervisor's report, or one that is not closed, is still refused.
+  const g = await setup(t);
+  const b = g.handoffs.prepare(g.task.id, 200);
+  g.handoffs.start(b.leaseId, "engineer-late");
+  await wait(250);
+  g.execution.list(g.task.id);
+  assert.equal(g.execution.closedPastDeadline(b.leaseId, { ...timedOut, closed: false }), false);
+  assert.throws(() => g.handoffs.finish(b.leaseId, "someone-else", timedOut), { code: "STALE_EXECUTION" });
+  assert.equal(g.execution.get(b.leaseId).state, "unknown");
+});
+
 test("changed staging/baseline/contract and interrupted reservations cannot start", async (t) => {
   for (const scenario of ["staging", "baseline", "contract", "restart"])
     await t.test(scenario, async (t) => {

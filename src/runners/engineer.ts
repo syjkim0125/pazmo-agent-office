@@ -45,7 +45,8 @@ export async function runEngineerJob(
   }
   let recordingError: string | null = null;
   try {
-    if (report.handle && execution.get(attempt.leaseId).state === "running")
+    // A run its deadline cut may already be unknown by a status read; its closed report still ends it (E5).
+    if (report.handle && (execution.get(attempt.leaseId).state === "running" || execution.closedPastDeadline(attempt.leaseId, report)))
       handoffs.finish(attempt.leaseId, report.handle, report);
     else execution.markUnknown(attempt.leaseId);
   } catch (error) {

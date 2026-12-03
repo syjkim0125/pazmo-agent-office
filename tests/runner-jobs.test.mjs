@@ -376,6 +376,15 @@ test("D21: QA's stand-in claude (PAZMO_QA_FAILING_CLAUDE) fails a claude run on 
   assert.equal((await supervise(off.factory("pm", "plan-1", "Plan this"))).result.stdout, "claude");
 });
 
+test("container-office-followups E6: an Engineer run of a Task may take 600 s (or QA's PAZMO_QA_ENGINEER_MS); a Reviewer keeps the factory's 240 s", async () => {
+  const { ENGINEER_RUN_MS, taskRunMs } = await import("../src/runtime/live.ts");
+  assert.equal(ENGINEER_RUN_MS, 600000, "a whole implementation took 6 to 15 minutes in the kit's measurements: 240 s cut it");
+  assert.equal(taskRunMs("engineer", {}), 600000);
+  assert.equal(taskRunMs("reviewer", {}), undefined, "the factory's limit");
+  assert.equal(taskRunMs("engineer", { PAZMO_QA_ENGINEER_MS: "60000" }), 60000);
+  assert.equal(taskRunMs("reviewer", { PAZMO_QA_ENGINEER_MS: "60000" }), undefined);
+});
+
 test("a job may have its own time limit (a team plan turn's, PLAN_TURN_MS); the factory's is the default", async () => {
   const { PLAN_TURN_MS } = await import("../src/runtime/live.ts");
   assert.equal(PLAN_TURN_MS, 600000, "a Lead's split took 212 to 233 s on a small repo: 240 s cut it");

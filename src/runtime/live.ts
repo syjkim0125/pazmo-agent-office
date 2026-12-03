@@ -42,7 +42,7 @@ import { pinnedCodexProblem, usable } from "./runner-settings.ts";
 import type { RunnerChoice, RunnerSettings } from "./runner-settings.ts";
 import type { RunnerEvidence } from "../core/runner-evidence.ts";
 import { runCommand } from "../runners/command.ts";
-import { officeVmDaemon } from "./qa-settings.ts";
+import { officeVmDaemon, qaEngineerMs } from "./qa-settings.ts";
 import { readAllowedPlugins } from "../runners/claude-plugins.ts";
 import {
   ContainerPlanner,
@@ -163,6 +163,17 @@ const OUTPUT_LIMIT = 256 * 1024;
  * The Hub's lease follows the step's heartbeats, not this limit.
  */
 export const PLAN_TURN_MS = 600_000;
+/**
+ * The time limit of one Engineer run of a Task (its first implementation or a fix), beside the 240 s of a Reviewer's
+ * turn. On this repository's own changes a whole implementation by claude took 6 to 15 minutes in the kit's
+ * measurements (2026-12), so 240 s cut any but a small one; 600 s is the most one reservation may hold
+ * (`ExecutionLedger`), and three Engineer runs of 600 s still leave the Task's 60-minute budget room for its reviews
+ * (container-office-followups E6). QA may set it lower (`PAZMO_QA_ENGINEER_MS`).
+ */
+export const ENGINEER_RUN_MS = 600_000;
+/** A Task role's own time limit: the Engineer's (`ENGINEER_RUN_MS`, or QA's), none for another role (the factory's). */
+export const taskRunMs = (role: string, env: NodeJS.ProcessEnv = process.env): number | undefined =>
+  role === "engineer" ? (qaEngineerMs(env) ?? ENGINEER_RUN_MS) : undefined;
 
 /** Process ownership only. The existing ledgers remain the work-state owners. */
 export class LiveRuntime {
@@ -684,10 +695,12 @@ export async function createLiveRuntime(
       workspace: new ContainerWorkspace(client.run),
       reviewer: new ContainerReviewer(client.run),
       verifier,
-      jobFor: (packet) =>
-        roleJob
-          ? roleJob(packet.role, packet.taskId, rolePrompt(packet))
-          : job(rolePrompt(packet)),
+      jobFor: (packet) => {
+        const ms = taskRunMs(packet.role);
+        return roleJob
+          ? roleJob(packet.role, packet.taskId, rolePrompt(packet), ms)
+          : job(rolePrompt(packet), ms);
+      },
     });
     // The G4 assessment follows the Reviewer's runner choice.
     const understandingFor = (taskId: string) =>

@@ -8,7 +8,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { claudeReachOf, probeClaudeLogin, PROBE_MODEL } from "../src/runners/claude-login-probe.ts";
-import { LOGIN_CHECK_TTL_MS, createContainerRunnerCheck, officeImageState, selfContainerId } from "../src/runtime/container-runner.ts";
+import { LOGIN_CHECK_TTL_MS, NOT_OK_RECHECK_MS, createContainerRunnerCheck, officeImageState, selfContainerId } from "../src/runtime/container-runner.ts";
 import { CONTAINER_HOME } from "../src/runtime/container.ts";
 
 const TOKEN = "sk-ant-oat01-test-only-not-a-real-token-0123456789";
@@ -196,19 +196,33 @@ test("createContainerRunnerCheck: the first problem that holds, and the login tu
   writeFileSync(files.claudeToken, `${TOKEN}x\n`, { mode: 0o600 });
   reach = "login";
   assert.equal(await check(), "login", "a new token the API refuses");
-  assert.equal(await check(), "login");
-  assert.equal(probes.length, 4, "a refusal is asked again each check");
+  assert.equal(probes.length, 3, "a new token is asked at once");
+  // container-office-followups E3: an answer that is not ok holds a minute while nothing changed.
+  for (const answer of ["login", "network", "ca", "limit", "billing"]) {
+    reach = answer;
+    clock += NOT_OK_RECHECK_MS;
+    const before = probes.length;
+    assert.equal(await check(), answer, `${answer} after a minute`);
+    assert.equal(probes.length, before + 1);
+    clock += NOT_OK_RECHECK_MS - 1;
+    assert.equal(await check(), answer, `${answer} within the minute`);
+    assert.equal(probes.length, before + 1, `${answer}: not asked again within the minute`);
+  }
+  writeFileSync(files.claudeToken, `${TOKEN}\n`, { mode: 0o600 });
   reach = "ok";
+  assert.equal(await check(), null, "a token written again (the install line) is asked at once");
+  assert.equal(probes.length, 9);
+  writeFileSync(files.claudeToken, `${TOKEN}x\n`, { mode: 0o600 });
   assert.equal(await check(), null);
   install = { ...ready, sha256: "b".repeat(64) };
   assert.equal(await check(), null);
-  assert.equal(probes.length, 6, "another claude");
+  assert.equal(probes.length, 11, "another claude");
   clock += LOGIN_CHECK_TTL_MS - 1;
   await check();
-  assert.equal(probes.length, 6);
+  assert.equal(probes.length, 11);
   clock += 1;
   reach = "ca";
   assert.equal(await check(), "ca", "after the time a revoked token or a lost certificate shows");
-  assert.equal(probes.length, 7);
-  assert.equal(disposed.length, 13, "every docker client is disposed, one per check");
+  assert.equal(probes.length, 12);
+  assert.equal(disposed.length, 23, "every docker client is disposed, one per check");
 });

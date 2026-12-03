@@ -1873,6 +1873,38 @@ test("E10: an approved Story reads 머지 중 on the Story board while its PL's 
   assert.ok(!stageOf(pl, "awaiting_g4").body.includes(`data-story="${m.number}"`));
 });
 
+test("container-office-followups E2: once approved, the Story page head and /tasks' Story row read 머지 중 as the board card does, the steps stay at 승인 대기, and 완료 follows the merge", async (t) => {
+  const h = await team(t);
+  const m = h.open(h.publish("머지 Story", ["a"]));
+  approved(h, m);
+  const w = h.open(h.publish("대기 Story", ["a"]));
+  advance(h, w, "awaiting_g4");
+  const head = (text) => /<section class="head">[\s\S]*?<\/section>/.exec(text)[0];
+  const lane = (text, s) => new RegExp(`<article class="lane" data-story="${s.number}"><div class="story">[\\s\\S]*?<span class="people">`).exec(text)[0];
+  for (const who of [h.pl, h.b]) {
+    const page = head((await h.get(`/stories/${m.storyId}`, who)).text);
+    assert.ok(page.includes('<h1>머지 Story</h1><p><span class="pill run">머지 중</span></p>'), page);
+    assert.ok(page.includes('<li class="now" aria-current="step">승인 대기</li>'), "the steps keep 승인 대기");
+    const tasks = (await h.get("/tasks", who)).text;
+    assert.ok(lane(tasks, m).includes('<span class="pill run">머지 중</span>'), lane(tasks, m));
+    assert.ok(!lane(tasks, m).includes("승인 대기"));
+    assert.ok(lane(tasks, w).includes('<span class="pill need">승인 대기</span>'), "a Story that truly waits keeps 승인 대기");
+    assert.ok(head((await h.get(`/stories/${w.storyId}`, who)).text).includes('<p><span class="pill need">승인 대기</span></p>'));
+  }
+  // A PR handed to a person is still a merge.
+  const pr = (repo, no) => `https://github.example.com/team/${repo}/pull/${no}`;
+  const b = h.board.finishView(h.plBe, m.number).branches[0];
+  h.board.finishReport(h.plBe, m.storyId, { kind: "repo", repoId: b.repoId, state: "handed", prNumber: 1, prUrl: pr(b.repoName, 1), mergeCommit: null, reason: "보호 규칙" });
+  assert.ok(head((await h.get(`/stories/${m.storyId}`, h.pl)).text).includes('<span class="pill run">머지 중</span>'));
+  h.board.finishView(h.plBe, m.number).branches.forEach((x, i) =>
+    h.board.finishReport(h.plBe, m.storyId, { kind: "repo", repoId: x.repoId, state: "merged", prNumber: i + 1, prUrl: pr(x.repoName, i + 1), mergeCommit: String(i + 5).repeat(40), reason: null }),
+  );
+  h.board.finishReport(h.plBe, m.storyId, { kind: "done" });
+  const done = head((await h.get(`/stories/${m.storyId}`, h.pl)).text);
+  assert.ok(done.includes('<span class="pill done">완료</span>') && !done.includes("머지 중"), done);
+  assert.ok(lane((await h.get("/tasks", h.pl)).text, m).includes('<span class="pill done">완료</span>'));
+});
+
 test("E10: an approval that ends (the re-check after the merge failed) puts the Story's card back to what it is", async (t) => {
   const h = await team(t);
   const m = h.open(h.publish("머지 Story", ["a"]));

@@ -15,7 +15,7 @@ import type { MacBadge, Member } from "./store.ts";
 import type { BoardCard, BoardProject, BoardStory } from "./story-store.ts";
 import type { BoardColumn } from "./board.ts";
 import type { StoryState } from "./story-protocol.ts";
-import { AWAITING_G4_BOARD, stoppedReason, storyStateLabel, taskStateLabel } from "./story-pages.ts";
+import { AWAITING_G4_BOARD, stoppedReason, storyStateLabel, storyWord, taskStateLabel } from "./story-pages.ts";
 
 const COLUMNS: { key: Exclude<BoardColumn, "hidden">; label: string }[] = [
   { key: "backlog", label: "백로그" },
@@ -73,11 +73,6 @@ const boardHref = (base: Base, f: Filters) => {
   return q ? `${base}?${q}` : base;
 };
 
-/** E10: after the PL approved the result, the Story's card reads 머지 중 while the PL's Office merges each repo. */
-const MERGING = "머지 중";
-/** A Story's word and color on the Story board: 머지 중 (running) once approved, else its stage word (E10). */
-const storyWord = (s: BoardStory): { label: string; tone: Tone } =>
-  s.merging ? { label: MERGING, tone: "run" } : { label: storyStateLabel(s.state), tone: tone("story", s.state) };
 /** A Story that still waits for its PL's result approval (one being merged no longer does, E10). */
 const awaitsApproval = (s: BoardStory) => s.state === "awaiting_g4" && !s.merging;
 
@@ -153,10 +148,16 @@ function people(s: BoardStory): string {
   return `<span class="lead">${avatar(s.pl)}PL ${esc(s.pl.name)}</span>${now}`;
 }
 
+/** The Story's word as a pill: 머지 중 once approved (E10, D33). */
+const storyPill = (s: BoardStory) => {
+  const w = storyWord(s.state, s.merging);
+  return pill(w.label, w.tone);
+};
+
 function storyLane(s: BoardStory, badges: Map<string, MacBadge>, cancelled: boolean, me: Member): string {
   const prog = `<span class="progress">${progressOf(s)}</span>`;
   const title = `<a class="story-title" href="/stories/${esc(s.id)}"><span class="num">#${s.number}</span> ${esc(s.title)}</a>`;
-  return `<article class="lane" data-story="${s.number}"><div class="story">${title}${pill(storyStateLabel(s.state), tone("story", s.state))}<span class="people">${people(s)}</span>${prog}</div>${taskColumns(s, badges, me)}${cancelled ? cancelledStrip(s) : ""}</article>`;
+  return `<article class="lane" data-story="${s.number}"><div class="story">${title}${storyPill(s)}<span class="people">${people(s)}</span>${prog}</div>${taskColumns(s, badges, me)}${cancelled ? cancelledStrip(s) : ""}</article>`;
 }
 
 /** What a cancelled Story had: its cancelled Tasks, and the ones that had finished before it was cancelled. */
@@ -182,7 +183,7 @@ function progressOf(s: BoardStory): string {
 function storyCard(s: BoardStory): string {
   const { stopped } = counts(s);
   const gone = s.state === "cancelled";
-  const w = storyWord(s);
+  const w = storyWord(s.state, s.merging);
   const cls = gone ? "gone" : stopped ? "stop" : w.tone;
   const stop = stopped ? `<p class="sflag"><span class="pill stop">멈춘 Task ${stopped}</span></p>` : "";
   // A cancelled Story is quiet: a plain word, and what it had instead of a progress bar.

@@ -448,6 +448,21 @@ test("each repo gets a lane: no link is no-link, a failed gh login is gh, otherw
   assert.ok(f.logs.some((line) => line.includes(d) && line.includes("hub-link")), f.logs.join("\n"));
 });
 
+test("container-office-followups E4: in the Office image a repo with no Hub link says to run the install line from 내 Mac 화면 again, never pazmo-office hub-link", async (t) => {
+  const before = process.env.PAZMO_OFFICE_CONTAINER;
+  process.env.PAZMO_OFFICE_CONTAINER = "1";
+  t.after(() => (before === undefined ? delete process.env.PAZMO_OFFICE_CONTAINER : (process.env.PAZMO_OFFICE_CONTAINER = before)));
+  const f = fixture(t);
+  const a = await f.repo("alpha");
+  const d = await f.repo("delta");
+  f.link(a, "a");
+  const office = await f.open({ containerRunner: async () => null, containerToken: () => true });
+  assert.equal(office.status().repos[1].state, "no-link");
+  const line = f.logs.find((l) => l.includes(`${d}: not claiming yet`));
+  assert.equal(line, `team: ${d}: not claiming yet: no Hub link yet; 허브의 내 Mac 화면(/mac)에서 설치 명령을 복사해 Mac 터미널에서 다시 실행하세요.`, f.logs.join("\n"));
+  assert.ok(!f.logs.some((l) => l.includes("hub-link --project")), "no command the Mac cannot run");
+});
+
 test("with no linkOf, the repo's own hub-link.json is read: none is no-link, a private one links, an unreadable one is no-link and logged", async (t) => {
   const f = fixture(t);
   const a = await f.repo("alpha");
