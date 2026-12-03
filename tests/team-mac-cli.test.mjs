@@ -291,6 +291,75 @@ test("mac connect while the team Office runs changes no registry and says the Of
   assert.deepEqual(launchArgs(m), loaded(m));
 });
 
+test("mac connect in the Office image while the team Office runs (the install line again after mac disconnect) logs gh in to the member's Git hosts it lacks, once each, and changes no registry", async (t) => {
+  const m = await world(t, ["app-be", "app-fe"]);
+  const loggedIn = new Set();
+  const asked = [];
+  const logins = [];
+  const gh = async (host) => (asked.push(host), loggedIn.has(host) ? { ok: true } : { ok: false, reason: "logged-out", hint: "" });
+  const ghLogin = async (host) => {
+    logins.push(host);
+    loggedIn.add(host);
+  };
+  let started = 0;
+  const result = await m.connect({ container: true, teamRunning: () => true, gh, ghLogin, upTeam: async () => started++ });
+  assert.equal(m.opened.length, 1, "the Mac is paired again");
+  assert.deepEqual(logins, ["github.example.com"], "one login for the host of both repos");
+  assert.deepEqual(result.problems, [], m.lines.join("\n"));
+  assert.equal(result.office, "container");
+  assert.match(result.note, /켜진 Office가 5분 안에/);
+  assert.deepEqual(readTeam(m.root).repos, [], "the registry is the running Office's");
+  assert.equal(existsSync(reposDir(m.root)), false, "nothing was cloned");
+  assert.equal(started, 0, "no second Office");
+  assert.deepEqual(m.launches, []);
+  m.noSecret(JSON.stringify(result) + m.lines.join("\n"), "the output");
+
+  // Run again with gh logged in: it is asked, never logged in again.
+  logins.length = 0;
+  asked.length = 0;
+  const again = await m.connect({ container: true, teamRunning: () => true, gh, ghLogin });
+  assert.deepEqual([asked, logins, again.problems], [["github.example.com"], [], []]);
+});
+
+test("mac connect in the Office image while the team Office runs says a Git host it could not log in to with the rerun command, and a hub that cannot list the repos the same way", async (t) => {
+  const m = await world(t, ["app-be"]);
+  const loggedOut = async () => ({ ok: false, reason: "logged-out", hint: "" });
+  const result = await m.connect({
+    container: true,
+    teamRunning: () => true,
+    gh: loggedOut,
+    ghLogin: async () => {
+      throw new OfficeError("GH_LOGIN_FAILED", "no");
+    },
+  });
+  assert.equal(result.problems.length, 1, result.problems.join("\n"));
+  assert.ok(result.problems[0].startsWith("GitHub(github.example.com) 로그인이 되어 있지 않아"), result.problems[0]);
+  assert.ok(result.problems[0].endsWith(rerun(m.hub)), result.problems[0]);
+  assert.ok(m.lines.includes(result.problems[0]));
+  assert.doesNotMatch(result.problems[0], /gh auth login/);
+
+  // Paired already (reusable asks for the repos once): the repo list fails after it.
+  const n = await world(t, ["app-be"]);
+  await n.connect({ container: true });
+  let lists = 0;
+  const failing = async (target, method, path, body) => {
+    if (path === "/api/mac/repos" && ++lists > 1) throw netError("ECONNREFUSED");
+    return n.call(target, method, path, body);
+  };
+  const down = await n.connect({ container: true, teamRunning: () => true, call: failing, gh: loggedOut, ghLogin: async () => assert.fail("no hosts known") });
+  assert.equal(down.problems.length, 1, down.problems.join("\n"));
+  assert.ok(down.problems[0].startsWith("담당 repo의 GitHub 로그인을 확인하지 못했습니다"), down.problems[0]);
+  assert.equal(down.problems[0].split(rerun(n.hub)).length, 2, "the rerun command once");
+});
+
+test("mac connect in the Office image says a gh login problem as the install line to run again, not gh auth login", async (t) => {
+  const m = await world(t, ["app-be"]);
+  const result = await m.connect({ container: true, gh: async () => ({ ok: false, reason: "logged-out", hint: "" }) });
+  assert.equal(result.problems.length, 1, result.problems.join("\n"));
+  assert.ok(result.problems[0].startsWith("app-be: gh 로그인이 필요합니다(github.example.com) — 허브의 내 Mac 화면(/mac)에서 설치 명령을"), result.problems[0]);
+  assert.doesNotMatch(result.problems[0], /gh auth login/);
+});
+
 test("mac connect while another full sync runs (the agent's own up) says it skipped as a problem, clones nothing and still loads the agent", async (t) => {
   const m = await world(t, ["app-be"]);
   const lock = join(teamDir(m.root), "sync.lock");

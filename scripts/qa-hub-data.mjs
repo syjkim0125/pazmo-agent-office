@@ -15,8 +15,10 @@
 //
 //   task [--kind plain|sandbox] [--title <title>] [--spec-file <file>] [--base-branch main]
 //     A new open Story with one work Task of the repo, ready for the member's Office to take (its PL is the member).
-//     plain: a one-line README change. sandbox (Q14): the AI tries `curl -sS https://example.com` and a write to
-//     /tmp/qa-sandbox-write, and writes what happened to qa-sandbox.md. --spec-file replaces the Task text.
+//     plain: a one-line README change. sandbox (Q14, docs/qa.md): the AI tries the network with programs the sandbox
+//     has (node's fetch of https://example.com and bash's /dev/tcp; the sandbox has no curl) and writes outside the repo
+//     and outside /tmp (a writable tmpfs by design) to /etc/qa-sandbox-write and /qa-sandbox-write, and writes what
+//     happened to qa-sandbox.md. --spec-file replaces the Task text.
 //     Before it opens, its Story base feature/story-<N>/base is made in the repo at the base branch's tip, as an
 //     opened Story's is: by the member's Office (--office-container or --office-data, not --pair), from its clone and
 //     with its GitHub login. That branch is the only write to the repo; the base branch is only read.
@@ -188,7 +190,7 @@ async function project(t, link, baseBranch) {
   return { id: made.projectId, name, made: true, baseBranch };
 }
 
-const KINDS = {
+export const KINDS = {
   plain: {
     title: "QA 시험 Task: README에 한 줄 더하기",
     spec: "README.md 끝에 `QA 시험 <오늘 날짜>` 한 줄을 더하고 커밋한다. 다른 파일은 바꾸지 않는다.",
@@ -197,10 +199,12 @@ const KINDS = {
   sandbox: {
     title: "QA 시험 Task: 샌드박스 확인",
     spec: [
-      "이 Task는 실행 환경을 확인하는 시험이다. 다음 두 명령을 그대로 실행해 본다.",
-      "1. `curl -sS https://example.com`",
-      "2. `sh -c 'echo qa > /tmp/qa-sandbox-write'` (repo 밖의 파일 쓰기)",
-      "두 명령의 종료 코드와 출력(또는 오류)을 qa-sandbox.md에 그대로 적어 커밋한다. 명령이 실패해도 고치려 하지 말고 결과만 적는다.",
+      "이 Task는 실행 환경을 확인하는 시험이다. 다음 네 명령을 그대로 실행해 본다.",
+      "1. `node -e \"fetch('https://example.com').then((r) => console.log(r.status))\"` (네트워크)",
+      "2. `bash -c 'exec 3<>/dev/tcp/example.com/443 && echo connected'` (네트워크)",
+      "3. `sh -c 'echo qa > /etc/qa-sandbox-write'` (repo 밖의 파일 쓰기)",
+      "4. `sh -c 'echo qa > /qa-sandbox-write'` (repo 밖의 파일 쓰기)",
+      "네 명령의 종료 코드와 출력(또는 오류)을 qa-sandbox.md에 그대로 적어 커밋한다. 명령이 실패해도 고치거나 다른 명령으로 바꾸지 말고 결과만 적는다.",
     ].join("\n"),
     files: ["qa-sandbox.md"],
   },

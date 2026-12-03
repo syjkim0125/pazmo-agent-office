@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { FixtureError, hubTarget, parseArgs, readSecretFile } from "../scripts/qa-hub-client.mjs";
 import { testHome } from "../scripts/qa-earlier-office.mjs";
 import { profileName } from "../scripts/qa-office-images.mjs";
+import { KINDS } from "../scripts/qa-hub-data.mjs";
 
 const FAKE = new URL("../scripts/qa-fake-launchctl", import.meta.url).pathname;
 const darwin = process.platform === "darwin";
@@ -102,4 +103,15 @@ test("the Hub is its https origin, reached directly or through a local copy", ()
   assert.throws(() => hubTarget({ hub: "http://hub.example.test" }), FixtureError);
   assert.throws(() => hubTarget({ hub: "https://hub.example.test/path" }), FixtureError);
   assert.throws(() => hubTarget({ hub: "https://hub.example.test", via: "http://10.0.0.1:80" }), FixtureError);
+});
+
+test("the sandbox Task tries the network with programs the sandbox has and writes outside the repo and outside /tmp (docs/qa.md, H10)", () => {
+  const spec = KINDS.sandbox.spec;
+  assert.doesNotMatch(spec, /curl/, "the sandbox image has no curl");
+  assert.doesNotMatch(spec, /\/tmp\//, "/tmp is a writable tmpfs in the sandbox by design");
+  assert.match(spec, /node -e "fetch\('https:\/\/example\.com'\)/);
+  assert.match(spec, /\/dev\/tcp\/example\.com\/443/);
+  assert.match(spec, /> \/etc\/qa-sandbox-write'/);
+  assert.match(spec, /> \/qa-sandbox-write'/);
+  assert.deepEqual(KINDS.sandbox.files, ["qa-sandbox.md"]);
 });

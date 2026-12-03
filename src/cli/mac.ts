@@ -12,6 +12,7 @@ import { printable, readLinkConfig, removeLinkConfig } from "../runtime/hub-link
 import type { HubLinkConfig } from "../runtime/hub-link.ts";
 import { runCommand } from "../runners/command.ts";
 import type { GitEnv } from "../team/branch.ts";
+import { ghStatus, remoteHost } from "../team/gh.ts";
 import type { GhResult } from "../team/gh.ts";
 import {
   bootoutCommand,
@@ -371,6 +372,9 @@ async function connect(e: Env, options: { hub?: string; name?: string }, d: MacC
     // The registry is the running Office's: it brings its repos in line within 5 minutes.
     e.say("팀 Office가 켜져 있어 담당 repo는 켜진 Office가 5분 안에 맞춥니다");
     note = `팀 Office가 이미 켜져 있어 담당 repo는 켜진 Office가 5분 안에 맞춥니다. 허브의 '내 Mac'에서 확인하세요.${container ? "" : ` 기록: ${log}`}`;
+    // Its own sync never logs gh in: in the image, the install line run again (after `mac disconnect` removed gh's
+    // login, D18) logs in here to the member's Git hosts gh lacks, as the full sync would (D25).
+    if (container) problems.push(...(await logInOwnHosts(e, file, hub, d)));
   } else {
     note = container
       ? "Office 컨테이너가 팀 Office를 켭니다. 몇 분 뒤 허브의 '내 Mac'에서 확인하세요."
@@ -388,6 +392,7 @@ async function connect(e: Env, options: { hub?: string; name?: string }, d: MacC
           ghLogin: d.ghLogin === undefined ? ttyGhLogin() : d.ghLogin,
           setupGit: d.setupGit,
           say: e.say,
+          container,
         },
         "full",
       );
@@ -461,6 +466,62 @@ async function connect(e: Env, options: { hub?: string; name?: string }, d: MacC
   }
   e.say(note);
   return { connected: true, member: file.memberName, mac: file.name, repos, problems, launchAgent: "loaded", log, note };
+}
+
+/**
+ * `mac connect` in the Office image while the team Office already runs: gh logged in to each Git host of the repos
+ * this Mac's member owns on the hub that gh is not logged in to, through `ghLogin` (the browser code, or QA's token,
+ * as `GitHub 로그인` does it, D25). The running Office checks gh before it claims, so this is what lets it take that
+ * host's work again. Changes no registry, folder or link; starts no Office. A host still not logged in, or a hub that
+ * cannot say the repos, is a problem line with the command to run again.
+ */
+async function logInOwnHosts(e: Env, file: MacLinkFile, hub: string, d: MacCliDeps): Promise<string[]> {
+  const problem = (line: string): string[] => {
+    const said = withRerun(line, hub);
+    e.say(said);
+    return [said];
+  };
+  let owned: MacRepo[];
+  try {
+    owned = await macClient(file, e.call).repos();
+  } catch (error) {
+    return problem(`담당 repo의 GitHub 로그인을 확인하지 못했습니다 — ${hubFailure(error, hub).message}`);
+  }
+  const hosts: string[] = [];
+  for (const { remote } of owned) {
+    try {
+      const host = remoteHost(remote);
+      if (!hosts.includes(host)) hosts.push(host);
+    } catch {
+      // A remote naming no host gh can take: the running Office says so for its repo.
+    }
+  }
+  const git = d.git ?? hostGit();
+  const gh = d.gh ?? ((host: string) => ghStatus(host, { pathEnv: git.pathEnv, home: git.home, container: true }));
+  const ask = async (host: string): Promise<GhResult> => {
+    try {
+      return await gh(host);
+    } catch {
+      return { ok: false, reason: "logged-out", hint: "" };
+    }
+  };
+  const login = d.ghLogin === undefined ? ttyGhLogin() : d.ghLogin;
+  const problems: string[] = [];
+  for (const host of hosts) {
+    let status = await ask(host);
+    if (status.ok) continue;
+    if (status.reason !== "missing" && login) {
+      try {
+        await login(host);
+      } catch {
+        // A login that could not finish is one that did not help; gh is asked again either way.
+      }
+      status = await ask(host);
+    }
+    if (!status.ok)
+      problems.push(...problem(`GitHub(${host}) 로그인이 되어 있지 않아 팀 Office가 이 호스트의 담당 repo 일을 가져가지 않습니다`));
+  }
+  return problems;
 }
 
 /** What this Mac is connected to and what it runs. A link file that cannot be used is reported, not thrown. */

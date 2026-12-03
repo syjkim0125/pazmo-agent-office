@@ -291,6 +291,14 @@ D34. 컨테이너 안 `mac disconnect`(Mac 쪽 `~/.pazmo/bin/pazmo-office mac di
 - To reverse: cheap
 - Kept true by: tests/team-mac-cli.test.mjs(mac disconnect in the Office image 시험 둘)
 
+D35. 컨테이너 안 `mac connect`는 팀 Office가 이미 켜져 있을 때도(`mac disconnect`가 gh 로그인을 지운 뒤 설치 한 줄을 다시 실행, 옮긴 clone이 남은 Mac) 이 Mac 팀원의 담당 레포 Git 호스트 중 gh 로그인이 없는 곳에 D25와 같은 방식(브라우저 코드, QA는 토큰 파일)으로 로그인한다. registry·폴더·연결은 바꾸지 않고 Office를 새로 켜지 않는다. 로그인하지 못한 호스트는 `GitHub(<호스트>) 로그인이 되어 있지 않아 팀 Office가 이 호스트의 담당 repo 일을 가져가지 않습니다 — 다시 하려면 Mac 터미널에서 실행하세요: <설치 한 줄>`로 말한다. 컨테이너 Office의 gh 이유(Office 기록의 `not claiming yet`, 담당 repo 맞추기의 문제 줄)는 `gh auth login` 대신 `허브의 내 Mac 화면(/mac)에서 설치 명령을 복사해 Mac 터미널에서 다시 실행하세요.`로 끝난다      Status: proposed
+- Chosen: 켜진 Office 길에서 Mac API의 담당 레포 목록으로 호스트를 구해, gh가 로그인되지 않은 호스트에만 `container gh-login`과 같은 로그인을 함. 컨테이너의 gh 문구는 D8·D30처럼 설치 한 줄을 가리킴
+- Instead of: 설치 한 줄이 `mac connect` 전에 컨테이너 Office를 멈추고 전체 맞추기를 하게 하기(일하는 Office를 멈추는 길이 늘고, 켜진 Office와 겹침); `GitHub 로그인` 단계를 `mac connect` 뒤로 한 번 더 부르기(설치 스크립트 단계가 바뀜); 문구는 그대로 두기(컨테이너에는 Mac 터미널에서 닿는 gh가 없음)
+- Because: E1·E9(QA 2026-12-03: `mac disconnect` 뒤 설치 한 줄을 다시 실행한 Mac의 Office가 gh 로그인이 없어 `not claiming yet`으로 Task를 가져가지 않음), D18, D25
+- You would notice it is wrong if: `mac disconnect` 뒤 설치 한 줄을 다시 실행한 Mac의 Office 기록에 `not claiming yet: gh가 … 로그인되어 있지 않습니다`가 남거나, 이미 로그인된 호스트의 코드를 다시 묻거나, 컨테이너 Office 기록이 `gh auth login`을 실행하라고 함
+- To reverse: cheap
+- Kept true by: tests/team-mac-cli.test.mjs(mac connect in the Office image while the team Office runs 시험 둘, gh login problem as the install line 시험), tests/team-gh.test.mjs(in the Office image the hints 시험)
+
 ## Flags
 - F1. Task 화면의 "쉬는 중" 문구(`src/hub/story-pages.ts` `waitText`, `src/hub/store.ts` `WAIT_DETAIL`)는 계획이 그대로 두는 화면인데, 이번 변경으로 틀리거나 날것이 된다. `claude: login`·`not_ready`는 여전히 "Mac 터미널에서 claude를 실행해 로그인…"이라고 하고, 새 `image`·`ca`·`network`는 "쉬는 중입니다(claude: ca)"처럼 나온다.
   - Options: (a) 그 문구가 `/mac`과 설치 한 줄을 가리키게 고치고 새 종류를 `WAIT_DETAIL`에 더함 / (b) 그대로 둠
