@@ -73,8 +73,10 @@
         "E6",
         "E9"
       ],
-      "status": "todo",
-      "commits": [],
+      "status": "built",
+      "commits": [
+        "05bb90c"
+      ],
       "note": null
     },
     {
