@@ -255,11 +255,12 @@ q5() { local log="${QA_INSTALL_LOG:?}" t st n
   four_rows_pass Q5; }
 
 # Q11: QA_TOKEN_FILES (claude and gh token files), QA_LEAK_FILES (files to search: install output, docker logs, the
-# auto-start log, launchctl.log, ps captures, the Hub data search result), QA_PLAN_ID. Prints where a token shows,
+# auto-start log, launchctl.log, ps captures, the Hub data search result), QA_PLAN_ID and/or QA_TASK_PATH (pages read as the PL). Prints where a token shows,
 # never the token.
 q11() { local pats="$TMPQ/pats" f hit p
   : >"$pats"; for f in ${QA_TOKEN_FILES:?}; do t=$(tr -d '\n' <"$f"); printf '%s\n%s\n' "$t" "${t:0:12}" >>"$pats"; done
-  for p in /mac /team "/plans/${QA_PLAN_ID:?}"; do fetch_as pl "$p" >"$TMPQ/page$(tr / _ <<<"$p")"; done
+  [ -n "${QA_PLAN_ID:-}${QA_TASK_PATH:-}" ] || { echo "FAIL Q11: set QA_PLAN_ID or QA_TASK_PATH"; failed=1; return; }
+  for p in /mac /team ${QA_PLAN_ID:+"/plans/$QA_PLAN_ID"} ${QA_TASK_PATH:+"$QA_TASK_PATH"}; do fetch_as pl "$p" >"$TMPQ/page$(tr / _ <<<"$p")"; done
   fetch_as admin /team >"$TMPQ/page_team_admin"
   dk logs "$QA_NAME" >"$TMPQ/docker.log" 2>&1
   for f in ${QA_LEAK_FILES:?} "$TMPQ/docker.log" "$TMPQ"/page_*; do
@@ -369,6 +370,76 @@ e9_h8() { local what=$1 st
   else echo "FAIL E9h8 $what volume: $st, expected token=no gh=no name=no email=no helper=yes"; failed=1; fi
   if [ "$what" = disconnect ]; then reject_row E9h8 pl "Mac 연결됨"; else expect_row E9h8 pl "Mac 연결됨" 통과; fi; }
 
+# E9h8:reconnect (D35): the install line run again after `mac disconnect` (QA_H8_LOG its output, QA_H8_EXIT its exit
+# code, QA_H8_SINCE when it started, epoch seconds, QA_H8_IMAGE, QA_H8_REPO the Office's registered project name as its
+# log says it, e.g. pazmo-story-test-be). The team Office runs again before 내 Mac 연결, so the login to the member's
+# repo host is what 내 Mac 연결 does next to it: the volume has a gh login, the claude token and the Mac's author again,
+# four checks pass, the Office's last word on its repo since then is ready (a gh "not claiming yet" before
+# that is shown as INFO), and nothing tells the person to run `gh auth login`. Never prints a value.
+e9_reconnect() { local st k mac office logf="$TMPQ/office-since.log" end
+  if [ "${QA_H8_EXIT:?}" = 0 ]; then echo "PASS E9h8 reconnect: exit 0"; else echo "FAIL E9h8 reconnect: exit $QA_H8_EXIT ($(tail -2 "${QA_H8_LOG:?}" | tr '\n' ' '))"; failed=1; fi
+  for k in "GitHub(github.com) 로그인을 마쳤습니다" '"problems":[]' "Office의 커밋 작성자로 이 Mac의 git 이름과 이메일을 넣었습니다"; do
+    if grep -qF -- "$k" "${QA_H8_LOG:?}"; then echo "PASS E9h8 reconnect: $k"; else echo "FAIL E9h8 reconnect: no \"$k\""; failed=1; fi; done
+  for k in "gh auth login" "로그인이 되어 있지 않아"; do
+    if grep -qF -- "$k" "$QA_H8_LOG"; then echo "FAIL E9h8 reconnect: the terminal says \"$k\""; failed=1; else echo "PASS E9h8 reconnect: no \"$k\" in the terminal"; fi; done
+  st=$(volume_state)
+  if [ "$st" = "token=yes gh=yes name=yes email=yes helper=yes" ]; then echo "PASS E9h8 reconnect volume: $st"
+  else echo "FAIL E9h8 reconnect volume: $st, expected token=yes gh=yes name=yes email=yes helper=yes"; failed=1; fi
+  if dk exec "$QA_NAME" gh auth status --hostname github.com >/dev/null 2>&1; then echo "PASS E9h8 reconnect: gh in the Office is logged in to github.com"
+  else echo "FAIL E9h8 reconnect: gh in the Office is not logged in to github.com"; failed=1; fi
+  for k in user.name user.email; do mac=$(cd / && HOME="$QA_HOME" git config --get "$k" 2>/dev/null); office=$(dk exec "$QA_NAME" git config --global --get "$k" 2>/dev/null)
+    if [ -z "$mac" ] || [ "$mac" != "$office" ]; then echo "FAIL E9h8 reconnect author: the Office's git $k is not the Mac's"; failed=1
+    else echo "PASS E9h8 reconnect author: the Office's git $k matches the Mac's"; fi; done
+  four_rows_pass E9h8
+  # The Office comes back at Office 준비, before 내 Mac 연결 logs gh in: it may say "not claiming yet" for its repo
+  # first. What counts is its last word on the repo since QA_H8_SINCE: none (ready when it started) or "ready again".
+  end=$((SECONDS + QA_WAIT))
+  while :; do dk logs --since "${QA_H8_SINCE:?}" "$QA_NAME" >"$logf" 2>&1
+    k=$(grep -F "team: ${QA_H8_REPO:?}: " "$logf" | tail -1)
+    grep -q "team: Office [0-9a-f]* 켜짐" "$logf" && { [ -z "$k" ] || grep -qF ": ready" <<<"$k"; } && break
+    [ $SECONDS -ge $end ] && break; sleep 15; done
+  if ! grep -q "team: Office [0-9a-f]* 켜짐" "$logf"; then echo "FAIL E9h8 reconnect Office log: no \"team: Office <commit> 켜짐\" within $QA_WAIT s"; failed=1
+  elif [ -z "$k" ]; then echo "PASS E9h8 reconnect Office log: the Office started with its repo ready (no \"not claiming yet\")"
+  elif grep -qF ": ready" <<<"$k"; then echo "PASS E9h8 reconnect Office log: ${k#*team: }"
+  else echo "FAIL E9h8 reconnect Office log: last word on the repo after $QA_WAIT s: ${k#*team: }"; failed=1; fi
+  grep -F "not claiming yet: gh" "$logf" | while IFS= read -r k; do echo "INFO E9h8 reconnect Office log (before ready): ${k#*team: }" | cut -c1-260; done
+  if grep -qF "gh auth login" "$logf"; then echo "FAIL E9h8 reconnect Office log: says \"gh auth login\""; failed=1; else echo "PASS E9h8 reconnect Office log: no \"gh auth login\""; fi
+  if fetch_as pl /mac | plain | grep -qF "gh auth login"; then echo "FAIL E9h8 reconnect /mac: says \"gh auth login\""; failed=1; else echo "PASS E9h8 reconnect /mac: no \"gh auth login\""; fi; }
+
+# E9h8:task: after E9h8:reconnect, the plain test Task QA_TASK_PATH (/tasks/<id>) of Story QA_TASK_STORY (number) and
+# Task QA_TASK_NUMBER: the Office takes it and hands over its change (the Task reads 완료 within QA_TASK_WAIT, default
+# 1800 s), and the Task's commit on feature/story-<N>/task-<M> of QA_TASK_REPO (owner/name) carries the Mac's git author.
+# Reads GitHub with this Mac's gh; never prints the author.
+e9_task() { local end=$((SECONDS + ${QA_TASK_WAIT:-1800})) s last="" br commits n e mn me
+  while :; do s=$(fetch_as pl "${QA_TASK_PATH:?}" | grep -oE '<span class="pill[^"]*">[^<]*</span>' | head -1 | sed -E 's/<[^>]+>//g')
+    [ "$s" != "$last" ] && { echo "INFO E9h8 $(date +%T) $QA_TASK_PATH: $s"; last=$s; }
+    case "$s" in 완료|"멈춤(실패)"|취소됨) break ;; esac
+    [ $SECONDS -ge $end ] && break; sleep 20; done
+  if [ "$s" = 완료 ]; then echo "PASS E9h8 task $QA_TASK_PATH: 완료"; else echo "FAIL E9h8 task $QA_TASK_PATH: \"$s\", expected 완료"; failed=1; fi
+  br="feature/story-${QA_TASK_STORY:?}/task-${QA_TASK_NUMBER:?}"
+  commits=$(gh api "repos/${QA_TASK_REPO:?}/commits?sha=$br&per_page=5" --jq '.[] | [.commit.message, .commit.author.name, .commit.author.email] | @tsv' 2>/dev/null \
+    | grep -F "Story #$QA_TASK_STORY Task #$QA_TASK_NUMBER" | head -1)
+  mn=$(cd / && HOME="$QA_HOME" git config --get user.name); me=$(cd / && HOME="$QA_HOME" git config --get user.email)
+  n=$(cut -f2 <<<"$commits"); e=$(cut -f3 <<<"$commits")
+  if [ -z "$commits" ]; then echo "FAIL E9h8 task $br: no commit \"Story #$QA_TASK_STORY Task #$QA_TASK_NUMBER\""; failed=1
+  elif [ "$n" = "$mn" ] && [ "$e" = "$me" ]; then echo "PASS E9h8 task $br: the Task's commit author matches the Mac's git author"
+  else echo "FAIL E9h8 task $br: the Task's commit author does not match the Mac's git author"; failed=1; fi; }
+
+# E9h8:gh-reason: the Office restarted at QA_H8_SINCE (epoch seconds) after its gh login was removed from the volume:
+# the Office's log says its repo QA_H8_REPO is not claimed for gh and points to the install line from /mac, never to
+# `gh auth login`.
+GH_RERUN="허브의 내 Mac 화면(/mac)에서 설치 명령을 복사해 Mac 터미널에서 다시 실행하세요."
+e9_gh_reason() { local logf="$TMPQ/office-gh.log" end=$((SECONDS + 300)) line
+  while :; do dk logs --since "${QA_H8_SINCE:?}" "$QA_NAME" >"$logf" 2>&1
+    grep -qF "team: ${QA_H8_REPO:?}: not claiming yet: gh" "$logf" && break
+    [ $SECONDS -ge $end ] && break; sleep 10; done
+  line=$(grep -F "team: $QA_H8_REPO: not claiming yet: gh" "$logf" | head -1)
+  if [ -z "$line" ]; then echo "FAIL E9h8 gh-reason Office log: no \"team: $QA_H8_REPO: not claiming yet: gh\" within 300 s"; failed=1
+  elif grep -qF -- "gh가 github.com에 로그인되어 있지 않습니다. $GH_RERUN" <<<"$line"; then echo "PASS E9h8 gh-reason Office log: ${line#*team: }"
+  else echo "FAIL E9h8 gh-reason Office log: \"${line#*team: }\", expected \"gh가 github.com에 로그인되어 있지 않습니다. $GH_RERUN\""; failed=1; fi
+  if grep -qF "gh auth login" "$logf"; then echo "FAIL E9h8 gh-reason Office log: says \"gh auth login\""; failed=1; else echo "PASS E9h8 gh-reason Office log: no \"gh auth login\""; fi
+  if fetch_as pl /mac | plain | grep -qF "gh auth login"; then echo "FAIL E9h8 gh-reason /mac: says \"gh auth login\""; failed=1; else echo "PASS E9h8 gh-reason /mac: no \"gh auth login\""; fi; }
+
 [ $# -eq 0 ] && set -- Q12 Q13
 for s in "$@"; do case "$s" in
   Q1) q1 ;; Q2) q2 ;; Q3) q3 ;; Q4) q4 ;; Q5) q5 ;; Q6) q6 ;; Q10) q10 ;; Q11) q11 ;; Q12) q12 ;; Q13) q13 ;;
@@ -376,6 +447,7 @@ for s in "$@"; do case "$s" in
   Q7[abcd]:broken) q7_broken "${s:2:1}" ;; Q7[abcd]:fixed) q7_fixed "${s:2:1}" ;;
   A11Y:*:*) r=${s#A11Y:}; a11y "Q17" "${r%%:*}" "${r#*:}" ;;
   Q7[abcd]:taken) q7_taken "${s:2:1}" ;; E5h9) e5_h9 ;; H6) h6 ;; E10) e10 ;; E9h8:disconnect) e9_h8 disconnect ;; E9h8:uninstall) e9_h8 uninstall ;;
+  E9h8:reconnect) e9_reconnect ;; E9h8:task) e9_task ;; E9h8:gh-reason) e9_gh_reason ;;
   *) echo "FAIL $s: unknown scenario"; failed=1 ;;
 esac; done
 exit $failed

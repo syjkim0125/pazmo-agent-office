@@ -14,7 +14,10 @@
 # (narrow), Q19 (states), Q20 (this Mac's claude in a working folder of the test repo with an approved test Story; it asks
 # the PL before approving) with E10 (start `qa/office-in-container.sh E10` before the approval), E5h9 (remove the token
 # file right after a runner check, start a plan and a Task at once), H6 (/me while the token is missing), E9h8:disconnect
-# and E9h8:uninstall (after ~/.pazmo/bin/pazmo-office mac disconnect | uninstall in the test home, last).
+# and E9h8:uninstall (after ~/.pazmo/bin/pazmo-office mac disconnect | uninstall in the test home, last); after
+# disconnect: the install line again, then E9h8:reconnect, a plain test Task (qa-hub-data task --kind plain) with E9h8:task,
+# then gh's hosts.yml removed in the volume and the container restarted for E9h8:gh-reason, the install line again and
+# E9h8:reconnect once more (D35); Q11 over those outputs with QA_TASK_PATH.
 # Needs a person: Q5, Q6, Q8, Q21.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
