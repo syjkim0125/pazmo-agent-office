@@ -74,7 +74,7 @@ export function hubCall(
   path: string,
   body?: unknown,
   protocol: string = HUB_PROTOCOL,
-  { keepAlive = true }: { keepAlive?: boolean } = {},
+  { keepAlive = true, maxBytes = 4 * 1024 * 1024 }: { keepAlive?: boolean; maxBytes?: number } = {},
 ): Promise<any> {
   let mode: "system" | "pinned";
   try {
@@ -108,7 +108,7 @@ export function hubCall(
       res.on("error", reject);
       res.on("data", (chunk: Buffer) => {
         size += chunk.length;
-        if (size > 4 * 1024 * 1024) req.destroy(new Error("HUB_RESPONSE_TOO_LARGE"));
+        if (size > maxBytes) req.destroy(new Error("HUB_RESPONSE_TOO_LARGE"));
         else chunks.push(chunk);
       });
       res.on("end", () => {

@@ -205,8 +205,42 @@ D24. 레포 나누기는 PL Office가 새 역할 `split`(`assets/roles/split.md`
 - To reverse: cheap
 - Kept true by: tests/team-kit-splitter.test.mjs (E2, strict output), tests/team-office.test.mjs (T5 claim tick)
 
+D25. 레포 몫의 kit 작업 사본은 Office가 그 몫마다 새로 받는 자기만의 레포(`<데이터>/team/kit-sessions/<몫 id>/work`, 레포 주소에서 기준 브랜치를 받고 origin은 그 주소)이고, 지금 Office의 `story-checkout`(등록한 레포의 linked worktree)이 아니다. Office는 kit가 쓴 그 폴더에서 git을 돌리지 않고 파일로만 브랜치·커밋·단계를 읽는다.   Status: proposed
+- Chosen: 위와 같다. 앞 레포는 수락 커밋을 따로 받아 그 파일만(`.git` 없이) `prev/<폴더>`에 둔다.
+- Instead of: Office의 story-checkout을 그대로 kit 컨테이너에 넣기.
+- Because: D2. linked worktree의 `.git`은 Office 컨테이너 안의 경로를 가리켜 kit 컨테이너에서 git이 깨지고, 권한 확인 없이 도는 kit(D9)가 Office 레포의 `.git/config`(예: `core.fsmonitor`)를 바꾸면 Office가 다음에 그 레포에서 git을 돌릴 때 토큰이 있는 Office 컨테이너에서 명령이 실행된다.
+- You would notice it is wrong if: 큰 레포의 레포 몫이 시작까지 오래 걸리거나 Office 데이터 디스크가 찬다.
+- To reverse: cheap
+- Kept true by: tests/team-kit-session.test.mjs (E3/E4/E5 turn by turn)
+
+D26. kit 세션의 첫 요청은 `/pazmo-story-to-dev:story <레포 몫 한 줄>`, 전체 Story(제목·하고 싶은 일)와 이 레포가 몇 번째 몫인지, 앞 레포마다 `<순서>. <이름> (/prev/<폴더>): 커밋 <sha>, 계획 /prev/<폴더>/<경로>, 최종 리뷰 /prev/<폴더>/<경로> — <그 몫 한 줄>`이다. PL은 이 글을 Office의 말로 그대로 본다.   Status: proposed
+- Chosen: 위와 같다. 명령은 `/story`가 아니라 플러그인 이름을 붙인 것이다.
+- Instead of: `/story <요청>`(claude가 짧은 이름을 다른 story 명령에 맞출 수 있음); 앞 레포 글을 요청에 통째로 넣기(요청이 128 KiB를 넘을 수 있음, 파일은 /prev에 있음).
+- Because: E5("다음 세션의 첫 요청에는 앞 레포의 수락된 커밋과 그 계획·최종 리뷰 글"), D2.
+- You would notice it is wrong if: kit가 story 단계로 시작하지 않거나, 앞 레포 파일을 찾지 못했다고 말한다.
+- To reverse: cheap
+- Kept true by: tests/team-kit-session.test.mjs (E3/E4/E5, first request)
+
+D27. kit 세션의 hook 검사: 차례마다 kit 컨테이너 안에서 claude 자신의 hook 목록(`get_hooks_listing`, 같은 kit 프로필)이 허브 kit의 `hooks/hooks.json`(와 plugin.json `hooks`)에 적힌 hook만(출처 pluginHook, 플러그인 `pazmo-story-to-dev@inline`, 같은 이벤트·matcher·명령) 담아야 차례를 돌리고, 차례 중에는 kit가 적은 이벤트·matcher의 hook 사건만 통과한다. 다른 hook이 하나라도 있으면 "kit의 것이 아닌 hook"과 그 이름으로 멈춘다.   Status: proposed
+- Chosen: 위와 같다. Office 역할 실행의 규칙(hook이 있으면 멈춤, D29/D40)과 실행기 찾기의 hook 막기는 그대로다: kit는 kit 세션의 claude에만 `--plugin-dir`로 실린다.
+- Instead of: 역할 실행처럼 모든 hook에서 멈추기(kit 0.5.2의 PreToolUse hook 때문에 kit가 돌지 못함); 차례 중 사건만 보기(SessionEnd hook은 사건으로 나오지 않음).
+- Because: D9(kit와 내장 것만), 작업 노트(kit 0.5.2는 플러그인 hook을 싣는다), E11.
+- You would notice it is wrong if: 새 kit 버전에서 레포 몫이 "kit의 것이 아닌 hook"으로 멈춘다(그 kit의 hook 적는 방식이 바뀜).
+- To reverse: cheap
+- Kept true by: tests/team-kit-session.test.mjs (kit 0.5.2 hooks, E11)
+
+D28. 허용 목록(H2, D3)의 주소는 `api.anthropic.com`, `registry.npmjs.org`, 그 레포 주소의 Git 호스트이고 443 포트만이다. kit 컨테이너의 claude는 필수가 아닌 통신(원격 측정·오류 보고·업데이트 확인)을 끈다. 한 차례는 2시간, kit 컨테이너는 메모리 4 GB·CPU 2개다.   Status: proposed
+- Chosen: 위와 같다.
+- Instead of: Anthropic의 다른 주소까지 열기; 차례 시간 제한 없음.
+- Because: H2("Claude API, 회사 GitHub, npm 레지스트리"). 한 차례에 kit가 만들기·QA·리뷰까지 할 수 있다.
+- You would notice it is wrong if: kit 세션이 Claude 주소에 닿지 못해 멈추거나, 큰 작업의 차례가 "시간 안에 차례를 끝내지 못해 멈췄습니다"로 끝난다.
+- To reverse: cheap
+- Kept true by: tests/team-kit-session.test.mjs (proxy, E3/E4/E5)
+
 ## Flags
 - F1 (T1, blocks nothing). The deployed Hub now needs a `git` binary and outbound access to the kit source (github.com). Whether the company Hub's build image has git and can reach github.com is not checked. Options: confirm at deploy time (O8); or set `PAZMO_HUB_KIT_SOURCE` to a mirror the Hub can reach. If neither holds, that Hub never gets a kit. → final review.
 - F2 (T1, blocks nothing). E1 shows "kit 0.5.1" as an example; the public kit is at 0.5.2 now, so the page will read "kit 0.5.2로 진행합니다". Read the version in E1 as an example; QA may pin or seed a copy.
 - F3 (T2, blocks nothing). A share's executor is fixed at 이대로 시작 (D14). If that member stops owning the repo or leaves the team before the share ends, no Office can take the share and it stays where it is; no example covers this. Options: leave it until an admin restores the owner (the PL can cancel); let the PL pick another owner for that share; re-pick the executor by the D14 rule when the share is next leased. → final review.
 - F4 (T3, blocks nothing in E1–E11). Kit plans are not on the board (기획 중 column, 확인할 것) or on /me (내가 쓰는 Story): the PL reaches a kit plan by the redirect after 기획 시작 or by its `/plans/<id>` address only. No task lists them, and adding cards changes the board the plan keeps Unchanged. Options: add kit plan cards (`KitPlanBoard.projectPlans` / `myPlans` exist) to the board and /me as a new task; or leave it to a later Epic. → final review.
+- F5 (T6, blocks E5 for a share whose executor does not own the earlier repo). The share record's earlier shares carry the repo's id, name and base branch but not its address, so an Office that has no link for an earlier repo cannot fetch that repo's accepted commit: `prepare` stops with "이 Office는 레포 <이름>의 주소를 모릅니다" (the usual case when be and fe have different owners). An earlier repo the member's own git login cannot read fails the same way. Options: the Hub adds each earlier repo's address to the share record (it already sends repo addresses to Offices for a Story finish); or the Office mounts nothing for such a repo and the first request only names the commit (the kit cannot read that code, against D2). → T7 or the person.
+- F6 (T6, blocks E4's small path into E5). kit 0.5.x small work sets `Status: Approved (small, not asked)` and goes on to build, but writes no final review file (its step 6 is a five-line report and "the person merges"), so by D5 a small share stays `building` and never reaches `review` or `accepted`: the PL gets no 수락 and the next share never starts. Options: read a small plan whose turn ended with the kit branch committed as `review`, with the kit's report as the review text; let the PL accept from `building` when the plan says small; or leave small work out of kit plans. → the person.

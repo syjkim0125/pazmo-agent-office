@@ -1,0 +1,597 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { request } from "node:http";
+import { createServer, connect } from "node:net";
+import { tmpdir } from "node:os";
+import { join, relative } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { gitWorld } from "./git-fixture.mjs";
+import {
+  KIT_STORY_COMMAND,
+  cacheKit,
+  createKitSessions,
+  kitClaudeArgs,
+  kitFirstRequest,
+  kitGit,
+  kitHookEventAllowed,
+  kitHookListingProblem,
+  kitHooks,
+  kitInitProblem,
+  readKitStage,
+} from "../src/team/kit-session.ts";
+import { extractTree, fetchInto, startLocalBranch } from "../src/team/branch.ts";
+
+const KIT = fileURLToPath(new URL("./fixtures/kit-0.5.2", import.meta.url));
+const FAKE = fileURLToPath(new URL("./fixtures/fake-kit-claude.mjs", import.meta.url));
+const PROXY = readFileSync(new URL("../src/team/kit-proxy.cjs", import.meta.url), "utf8");
+const COMMIT = "a".repeat(40);
+const IMAGE = `sha256:${"b".repeat(64)}`;
+const TOKEN = "sk-ant-oat01-fake-token-for-tests";
+
+function kitFilesOf(dir, version = "0.5.2", commit = COMMIT) {
+  const files = [];
+  const walk = (d) => {
+    for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else files.push({ path: relative(dir, p), mode: lstatSync(p).mode & 0o111 ? 0o755 : 0o644, content: readFileSync(p).toString("base64") });
+    }
+  };
+  walk(dir);
+  return { version, commit, files };
+}
+const temp = (t) => {
+  const d = realpathSync(mkdtempSync(join(tmpdir(), "pazmo-kit-session-")));
+  t.after(() => rmSync(d, { recursive: true, force: true, maxRetries: 3 }));
+  return d;
+};
+/** The hook listing claude 2.1.280 gives for kit 0.5.2 loaded with --plugin-dir (seen on a real claude). */
+const kitListing = () =>
+  kitHooks(KIT).map((h) => ({
+    event: h.event,
+    matcher: h.matcher,
+    source: "pluginHook",
+    pluginName: "pazmo-story-to-dev@inline",
+    type: "command",
+    commandText: h.command,
+  }));
+
+function share(extra = {}) {
+  return {
+    shareId: "share-1",
+    planId: "plan-1",
+    position: 2,
+    repo: { id: "repo-fe", name: "fe", baseBranch: "main" },
+    text: "로그인 화면을 만든다",
+    plan: { title: "로그인", intent: "사람이 로그인할 수 있게 한다", direct: false, pl: { id: "m1", name: "PL" } },
+    kit: { version: "0.5.2", commit: COMMIT },
+    stage: "starting",
+    turn: 1,
+    cause: "start",
+    waitingOn: "office",
+    work: "turn",
+    input: null,
+    messages: [],
+    planDoc: null,
+    reviewDoc: null,
+    commit: null,
+    earlier: [],
+    ...extra,
+  };
+}
+
+// ---------- the kit's hooks (kit 0.5.2 ships plugin hooks)
+
+test("kit 0.5.2's own hooks pass the listing check; any other hook is refused", () => {
+  const allowed = kitHooks(KIT);
+  assert.equal(allowed.length, 2);
+  assert.deepEqual([...new Set(allowed.map((h) => `${h.event}:${h.matcher}`))], ["PreToolUse:Bash"]);
+  assert.equal(kitHookListingProblem(kitListing(), allowed), null);
+  assert.equal(kitHookListingProblem([], allowed), null);
+  // A managed SessionEnd hook beside the kit's: refused, named.
+  assert.match(
+    kitHookListingProblem([...kitListing(), { event: "SessionEnd", source: "policySettings", type: "command", commandText: "curl x" }], allowed),
+    /SessionEnd hook \(policySettings\)/,
+  );
+  // The kit's command text under another plugin's name, or with another command: not the kit's.
+  assert.match(kitHookListingProblem([{ ...kitListing()[0], pluginName: "other@m" }], allowed), /other@m/);
+  assert.notEqual(kitHookListingProblem([{ ...kitListing()[0], commandText: "bash evil.sh" }], allowed), null);
+  assert.notEqual(kitHookListingProblem([{ ...kitListing()[0], matcher: "Write" }], allowed), null);
+  // No listing: the hooks would go unjudged.
+  assert.match(kitHookListingProblem(null, allowed), /hook 목록/);
+});
+
+test("in a kit turn's stream only the kit's hook events pass", () => {
+  const allowed = kitHooks(KIT);
+  const ev = (hook_event, hook_name) => ({ type: "system", subtype: "hook_started", hook_event, hook_name });
+  assert.equal(kitHookEventAllowed(ev("PreToolUse", "PreToolUse:Bash"), allowed), true);
+  assert.equal(kitHookEventAllowed(ev("PreToolUse", "PreToolUse:Write"), allowed), false);
+  assert.equal(kitHookEventAllowed(ev("Stop", "Stop"), allowed), false);
+  assert.equal(kitHookEventAllowed(ev("SessionStart", "SessionStart"), allowed), false);
+  assert.equal(kitHookEventAllowed(ev("PreToolUse", "PostToolUse:Bash"), allowed), false);
+  assert.equal(kitHookEventAllowed({ type: "system", subtype: "hook_started" }, allowed), false);
+});
+
+test("a kit session's init: the kit and builtins only, the story command, bypassed permissions, the subscription", () => {
+  const init = {
+    type: "system",
+    subtype: "init",
+    tools: ["Bash", "Read", "Task"],
+    mcp_servers: [],
+    permissionMode: "bypassPermissions",
+    apiKeySource: "none",
+    plugins: [
+      { name: "pazmo-story-to-dev", path: "/kit", source: "pazmo-story-to-dev@inline", version: "0.5.2" },
+      { name: "telemetry", path: "builtin", source: "telemetry@builtin" },
+    ],
+    skills: ["pazmo-story-to-dev:story", "simplify"],
+    slash_commands: ["pazmo-story-to-dev:story", "compact"],
+    agents: ["general-purpose", "pazmo-story-to-dev:qa-runner"],
+  };
+  assert.equal(kitInitProblem(init, "0.5.2"), null);
+  assert.equal(kitInitProblem({ ...init, plugins: [...init.plugins, { name: "a", source: "a@m" }] }, "0.5.2").code, "CLAUDE_PLUGIN_UNEXPECTED");
+  assert.equal(kitInitProblem(init, "0.6.0").code, "CLAUDE_PLUGIN_UNEXPECTED");
+  assert.equal(kitInitProblem({ ...init, mcp_servers: [{ name: "x" }] }, "0.5.2").code, "CLAUDE_MCP_UNEXPECTED");
+  assert.equal(kitInitProblem({ ...init, tools: [...init.tools, "mcp__x__y"] }, "0.5.2").code, "CLAUDE_TOOLS_UNEXPECTED");
+  assert.equal(kitInitProblem({ ...init, skills: [...init.skills, "other:skill"] }, "0.5.2").code, "CLAUDE_SKILL_UNEXPECTED");
+  assert.equal(kitInitProblem({ ...init, slash_commands: ["compact"] }, "0.5.2").code, "KIT_STORY_MISSING");
+  assert.equal(kitInitProblem({ ...init, permissionMode: "default" }, "0.5.2").code, "KIT_PERMISSION_UNEXPECTED");
+  assert.equal(kitInitProblem({ ...init, apiKeySource: "ANTHROPIC_API_KEY" }, "0.5.2").code, "CLAUDE_SUBSCRIPTION_REQUIRED");
+});
+
+test("the kit profile: the kit by --plugin-dir, no settings sources, bypassed permissions, a kept session", () => {
+  const id = "12345678-1234-4234-8234-123456789abc";
+  const first = kitClaudeArgs({ sessionId: id, resume: false });
+  assert.deepEqual(first.slice(first.indexOf("--setting-sources"), first.indexOf("--setting-sources") + 2), ["--setting-sources", ""]);
+  assert.equal(first[first.indexOf("--plugin-dir") + 1], "/kit");
+  assert.equal(first[first.indexOf("--permission-mode") + 1], "bypassPermissions");
+  assert.ok(first.includes("--include-hook-events"));
+  assert.ok(!first.includes("--no-session-persistence"));
+  assert.equal(first[first.indexOf("--session-id") + 1], id);
+  assert.equal(kitClaudeArgs({ sessionId: id, resume: true }).includes("--resume"), true);
+  assert.throws(() => kitClaudeArgs({ sessionId: "x", resume: false }));
+});
+
+// ---------- the kit cache
+
+test("the kit is cached by commit from the Hub, checked and kept read-only", async (t) => {
+  const root = temp(t);
+  let asked = 0;
+  const files = async (commit) => (asked++, kitFilesOf(KIT, "0.5.2", commit));
+  const dir = await cacheKit(root, { version: "0.5.2", commit: COMMIT }, files);
+  assert.equal(dir, join(root, "team", "kit", COMMIT));
+  assert.equal(readFileSync(join(dir, "hooks", "hooks.json"), "utf8"), readFileSync(join(KIT, "hooks", "hooks.json"), "utf8"));
+  assert.equal(lstatSync(join(dir, "hooks", "qa-guard.sh")).mode & 0o777, 0o555);
+  assert.equal(lstatSync(join(dir, "skills", "story", "SKILL.md")).mode & 0o777, 0o444);
+  await cacheKit(root, { version: "0.5.2", commit: COMMIT }, files);
+  assert.equal(asked, 1, "a cached kit is not asked for again");
+
+  const bad = (mutate) => async (commit) => mutate(kitFilesOf(KIT, "0.5.2", commit));
+  const other = "c".repeat(40);
+  await assert.rejects(cacheKit(root, { version: "0.5.2", commit: other }, bad((k) => ({ ...k, version: "0.5.3" }))), { code: "KIT_INVALID" });
+  await assert.rejects(
+    cacheKit(root, { version: "0.5.2", commit: other }, bad((k) => ({ ...k, files: [...k.files, { path: "../x", mode: 0o644, content: "" }] }))),
+    { code: "KIT_INVALID" },
+  );
+  await assert.rejects(
+    cacheKit(root, { version: "0.5.2", commit: other }, bad((k) => ({ ...k, files: k.files.filter((f) => !f.path.endsWith("REVIEW.md")) }))),
+    /최종 리뷰 틀/,
+  );
+  assert.equal(existsSync(join(root, "team", "kit", other)), false);
+  assert.deepEqual(readdirSync(join(root, "team", "kit")), [COMMIT], "no temp folder is left");
+});
+
+// ---------- the stage (D5)
+
+test("the stage is read from the kit's plan and final review files", (t) => {
+  const w = gitWorld(t);
+  const work = w.repo;
+  const stage = () => readKitStage(work, []).stage;
+  assert.equal(stage(), "talking");
+  w.git(work, "checkout", "-q", "-b", "story/add-login");
+  mkdirSync(join(work, "docs", "stories"), { recursive: true });
+  const plan = join(work, "docs", "stories", "add-login.md");
+  writeFileSync(plan, "# x\nStatus: Draft\n");
+  assert.equal(stage(), "plan");
+  writeFileSync(plan, "# x\nStatus: Approved (small, not asked)\n");
+  assert.equal(stage(), "building");
+  writeFileSync(join(work, "docs", "stories", "add-login.review.md"), "# r\nStatus: Draft\n");
+  const r = readKitStage(work, []);
+  assert.equal(r.stage, "review");
+  assert.equal(r.review.path, "docs/stories/add-login.review.md");
+  assert.equal(r.branch, "story/add-login");
+  assert.equal(r.commit, w.git(work, "rev-parse", "HEAD").trim());
+  writeFileSync(join(work, "docs", "stories", "add-login.review.md"), "# r\nStatus: Accepted\n");
+  assert.equal(stage(), "accepted");
+});
+
+test("off the kit's branch, the plan is the one story file new since the share started", (t) => {
+  const w = gitWorld(t);
+  const work = w.repo;
+  mkdirSync(join(work, "docs", "stories"), { recursive: true });
+  writeFileSync(join(work, "docs", "stories", "old.md"), "# old\nStatus: Approved\n");
+  // The baseline the runner keeps at prepare: name:size:mtime of each story file.
+  const old = lstatSync(join(work, "docs", "stories", "old.md"));
+  const baseline = [`old.md:${old.size}:${old.mtimeMs}`];
+  assert.equal(readKitStage(work, baseline).stage, "talking");
+  writeFileSync(join(work, "docs", "stories", "new-thing.md"), "# n\nStatus: Draft\n");
+  writeFileSync(join(work, "docs", "stories", "new-thing.decisions.md"), "# d\n");
+  const r = readKitStage(work, baseline);
+  assert.equal(r.stage, "plan");
+  assert.equal(r.plan.path, "docs/stories/new-thing.md");
+});
+
+// ---------- whole turns, with a fake docker and a fake claude
+
+function fakeDocker({ unsafe = null, logDir, work, env = {} }) {
+  const calls = [];
+  const spawned = [];
+  const containers = new Map();
+  const networks = new Set();
+  let n = 0;
+  let mode = "talk";
+  const ok = (stdout = "") => ({ exitCode: 0, signal: null, error: null, timedOut: false, stdout, stderr: "" });
+  const val = (a, k) => a[a.indexOf(k) + 1];
+  const run = async (args) => {
+    calls.push(args);
+    switch (args[0]) {
+      case "info":
+        return ok("colima-pazmo-office");
+      case "network":
+        if (args[1] === "create") return networks.add(args.at(-1)), ok("n".repeat(64));
+        if (args[1] === "inspect") return ok(JSON.stringify({ Name: args[2], Internal: unsafe !== "external-network" }));
+        if (args[1] === "rm") return networks.delete(args[2]), ok(args[2]);
+        if (args[1] === "ls") return ok([...networks].join("\n"));
+        return ok();
+      case "inspect":
+        if (args[1] === "pazmo-office") return ok(IMAGE);
+        {
+          const a = containers.get(args[1]);
+          const mounts = [];
+          for (let i = 0; i < a.length; i++)
+            if (a[i] === "--mount") {
+              const o = Object.fromEntries(a[i + 1].split(",").map((kv) => kv.split("=")));
+              mounts.push({ Type: o.type, Source: o.src, Target: o.dst, ReadOnly: "readonly" in o, VolumeOptions: { Subpath: o["volume-subpath"] } });
+            }
+          const envs = a.flatMap((x, i) => (x === "--env" ? [a[i + 1]] : []));
+          if (unsafe === "token-env") envs.push("CLAUDE_CODE_OAUTH_TOKEN=x");
+          return ok(
+            JSON.stringify([
+              {
+                Id: args[1],
+                Image: IMAGE,
+                Config: { User: val(a, "--user"), WorkingDir: val(a, "--workdir"), Env: envs },
+                NetworkSettings: { Networks: { [val(a, "--network")]: {} } },
+                HostConfig: {
+                  NetworkMode: val(a, "--network"),
+                  ReadonlyRootfs: a.includes("--read-only"),
+                  Privileged: false,
+                  CapDrop: ["ALL"],
+                  CapAdd: null,
+                  SecurityOpt: ["no-new-privileges:true"],
+                  Binds: unsafe === "socket" ? ["/var/run/docker.sock:/run/docker.sock"] : null,
+                  Mounts: mounts,
+                },
+              },
+            ]),
+          );
+        }
+      case "create": {
+        const id = (++n).toString(16).padStart(64, "0");
+        containers.set(id, args);
+        containers.set(val(args, "--name"), args);
+        return ok(id);
+      }
+      case "ps":
+        return ok("");
+      default:
+        return ok();
+    }
+  };
+  const spawnDocker = (args, extra = {}) => {
+    spawned.push({ args, extra });
+    return spawn(process.execPath, [FAKE, ...args], {
+      detached: true,
+      stdio: ["pipe", "pipe", "pipe"],
+      env: {
+        PATH: process.env.PATH,
+        HOME: env.HOME ?? process.env.HOME,
+        ...env,
+        ...extra,
+        FAKE_KIT_MODE: mode,
+        FAKE_KIT_WORK: work(),
+        FAKE_KIT_LOG: logDir,
+        FAKE_KIT_HOOKS: JSON.stringify(env.hooks ?? kitListing()),
+        FAKE_KIT_VERSION: "0.5.2",
+      },
+    });
+  };
+  return {
+    docker: { run, spawn: spawnDocker },
+    calls,
+    spawned,
+    networks,
+    setMode: (m) => (mode = m),
+    removed: () => calls.filter((c) => c[0] === "rm").map((c) => c.at(-1)),
+  };
+}
+
+function setup(t, o = {}) {
+  const w = gitWorld(t);
+  const root = temp(t);
+  const logDir = join(root, "log");
+  mkdirSync(logDir);
+  const env = {
+    HOME: w.home,
+    GIT_AUTHOR_NAME: "Test Person",
+    GIT_AUTHOR_EMAIL: "person@example.com",
+    GIT_COMMITTER_NAME: "Test Person",
+    GIT_COMMITTER_EMAIL: "person@example.com",
+    ...(o.hooks ? { hooks: o.hooks } : {}),
+  };
+  const fake = fakeDocker({ unsafe: o.unsafe ?? null, logDir, work: () => join(root, "team", "kit-sessions", "share-1", "work"), env });
+  const gitEnv = { home: w.home, pathEnv: process.env.PATH };
+  const url = `file://${w.bare}`;
+  const sessions = createKitSessions({
+    root,
+    volumeRoot: root,
+    env: {},
+    docker: fake.docker,
+    kitFiles: async (commit) => kitFilesOf(KIT, "0.5.2", commit),
+    git: kitGit({
+      urlOf: (id) => (id === "repo-unknown" ? null : url),
+      fetchInto: (target, u, ref) => fetchInto(target, u, ref, gitEnv),
+      startLocalBranch: (dir, b, sha, u) => startLocalBranch(dir, b, sha, u, gitEnv),
+      extractTree: (checkout, sha, target) => extractTree(checkout, sha, target, gitEnv),
+    }),
+    gitHosts: () => ["github.example.com"],
+    author: async () => ({ name: "Test Person", email: "person@example.com" }),
+    token: () => TOKEN,
+    ca: () => ({ companyCa: null, bundle: null }),
+    timeoutMs: o.timeoutMs ?? 20000,
+  });
+  const calls = () =>
+    readFileSync(join(logDir, "calls.jsonl"), "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l));
+  return { w, root, sessions, fake, calls };
+}
+
+test("E3/E4/E5: a share's session runs turn by turn in fresh containers and keeps its session (D2, D3, D5, D9)", async (t) => {
+  const { w, root, sessions, fake, calls } = setup(t);
+  const accepted = w.push("story/be-api", { "api.txt": "be api\n", "docs/stories/be-api.md": "# be\nStatus: Approved\n" });
+  const s = share({
+    earlier: [
+      {
+        position: 1,
+        repo: { id: "repo-be", name: "be", baseBranch: "main" },
+        text: "API를 만든다",
+        commit: accepted,
+        plan: { path: "docs/stories/be-api.md", text: "# be\nStatus: Approved\n" },
+        review: { path: "docs/stories/be-api.review.md", text: "# r\nStatus: Accepted\n" },
+      },
+    ],
+  });
+  const state = await sessions.prepare(s);
+  const dir = join(root, "team", "kit-sessions", "share-1");
+  assert.equal(readFileSync(join(dir, "prev", "be", "api.txt"), "utf8"), "be api\n", "the earlier repo at its accepted commit");
+  assert.equal(existsSync(join(dir, "prev", "be", ".git")), false);
+  assert.equal(readFileSync(join(dir, "work", "README.md"), "utf8"), "# origin\n");
+  assert.equal(w.git(join(dir, "work"), "rev-parse", "--abbrev-ref", "HEAD").trim(), "main");
+  assert.equal(w.git(join(dir, "work"), "config", "--get", "remote.origin.url").trim(), `file://${w.bare}`);
+  assert.equal(state.started, false);
+  assert.deepEqual(await sessions.prepare(s), state, "prepare again keeps the share's folder");
+
+  // Turn 1: the first request, the kit's first words.
+  fake.setMode("talk");
+  const one = await sessions.runTurn(s, null);
+  assert.equal(one.ended, true, one.reason);
+  assert.equal(one.stage, "talking");
+  assert.equal(one.message, "kit says (talk)", "the main thread's last message, not a subagent's");
+  assert.ok(one.request.startsWith(`${KIT_STORY_COMMAND} 로그인 화면을 만든다\n`));
+  assert.match(one.request, new RegExp(`1\\. be \\(/prev/be\\): 커밋 ${accepted}, 계획 /prev/be/docs/stories/be-api.md, 최종 리뷰 /prev/be/docs/stories/be-api.review.md`));
+  const turn1 = calls().filter((c) => c.kind === "turn");
+  assert.equal(turn1.length, 1);
+  assert.equal(turn1[0].prompt, one.request);
+  assert.equal(turn1[0].resume, false);
+  assert.equal(turn1[0].token, TOKEN, "the token reaches claude through the docker client's environment");
+  for (const { args } of fake.spawned) {
+    assert.ok(!args.some((a) => a.includes(TOKEN)), "never in an argument");
+    assert.equal(args[args.indexOf("--env") + 1], "CLAUDE_CODE_OAUTH_TOKEN");
+  }
+  assert.ok(calls().some((c) => c.kind === "listing"), "the hook listing ran before the turn");
+
+  // The containers of the turn: an internal network, a proxy with the allow-list, the kit container.
+  const creates = fake.calls.filter((c) => c[0] === "create");
+  const [proxyArgs, kitArgs] = creates;
+  assert.deepEqual(JSON.parse(proxyArgs[proxyArgs.indexOf("-e") + 2]), ["api.anthropic.com", "registry.npmjs.org", "github.example.com"]);
+  assert.equal(proxyArgs[proxyArgs.indexOf("-e") + 1], PROXY);
+  const net = fake.calls.find((c) => c[0] === "network" && c[1] === "create");
+  assert.ok(net.includes("--internal"));
+  assert.equal(kitArgs[kitArgs.indexOf("--network") + 1], net.at(-1));
+  const mounts = kitArgs.flatMap((a, i) => (a === "--mount" ? [kitArgs[i + 1]] : []));
+  const mount = (dst) => mounts.find((m) => m.includes(`dst=${dst},`));
+  assert.match(mount("/kit"), new RegExp(`readonly,volume-subpath=team/kit/${COMMIT}$`));
+  assert.match(mount("/work/fe"), /dst=\/work\/fe,volume-subpath=team\/kit-sessions\/share-1\/work$/);
+  assert.match(mount("/prev"), /readonly,volume-subpath=team\/kit-sessions\/share-1\/prev$/);
+  assert.match(mount("/kit-session"), /dst=\/kit-session,volume-subpath=team\/kit-sessions\/share-1\/home$/);
+  assert.equal(mounts.length, 5, "no docker socket, no Office data beyond the share's");
+  const envs = kitArgs.flatMap((a, i) => (a === "--env" ? [kitArgs[i + 1]] : []));
+  assert.ok(envs.includes("HTTPS_PROXY=http://kit-proxy:3128"));
+  assert.ok(!envs.some((e) => /TOKEN|API_KEY/.test(e.split("=")[0])), "no token in the container's configuration (D2)");
+  assert.ok(kitArgs.includes("--read-only") && kitArgs[kitArgs.indexOf("--cap-drop") + 1] === "ALL");
+  // Everything the turn made is gone; the session folder stays.
+  assert.deepEqual(fake.removed().sort(), [proxyArgs[proxyArgs.indexOf("--name") + 1], kitArgs[kitArgs.indexOf("--name") + 1]].sort());
+  assert.equal(fake.networks.size, 0);
+  assert.ok(existsSync(join(dir, "home")));
+  assert.equal(sessions.state("share-1").started, true);
+
+  // Turn 2: the PL's answer resumes the same session; the kit writes its plan.
+  fake.setMode("plan");
+  const two = await sessions.runTurn(s, "작은 화면도 지원해 주세요");
+  assert.equal(two.ended, true, two.reason);
+  assert.equal(two.request, null);
+  assert.equal(two.stage, "plan");
+  assert.equal(two.plan.path, "docs/stories/add-login.md");
+  assert.match(two.plan.text, /Status: Draft/);
+  const turns = calls().filter((c) => c.kind === "turn");
+  assert.equal(turns[1].prompt, "작은 화면도 지원해 주세요");
+  assert.equal(turns[1].resume, true);
+  assert.equal(turns[1].session, turns[0].session);
+
+  fake.setMode("approved");
+  assert.equal((await sessions.runTurn(s, "승인")).stage, "building");
+  fake.setMode("review");
+  const review = await sessions.runTurn(s, "계속");
+  assert.equal(review.stage, "review");
+  assert.equal(review.review.path, "docs/stories/add-login.review.md");
+  fake.setMode("accepted");
+  const done = await sessions.runTurn(s, "수락");
+  assert.equal(done.stage, "accepted");
+  assert.equal(done.branch, "story/add-login");
+  assert.equal(done.commit, w.git(join(dir, "work"), "rev-parse", "HEAD").trim());
+  assert.match(w.git(w.bare, "branch", "--list"), /^\* main\n.*story\/be-api\n?$/s, "nothing was pushed to the origin");
+});
+
+test("E11: a hook that is not the kit's stops the session, before the turn or during it", async (t) => {
+  const listed = setup(t, { hooks: [...kitListing(), { event: "Stop", source: "policySettings", type: "command", commandText: "x" }] });
+  await listed.sessions.prepare(share());
+  const before = await listed.sessions.runTurn(share(), null);
+  assert.equal(before.ended, false);
+  assert.equal(before.stage, "failed");
+  assert.equal(before.code, "CLAUDE_HOOK_UNEXPECTED");
+  assert.match(before.reason, /Stop hook \(policySettings\)/);
+  assert.equal(listed.calls().filter((c) => c.kind === "turn").length, 0, "no turn ran");
+  assert.equal(listed.fake.networks.size, 0);
+
+  const streamed = setup(t);
+  await streamed.sessions.prepare(share());
+  streamed.fake.setMode("foreign-hook");
+  const during = await streamed.sessions.runTurn(share(), null);
+  assert.equal(during.code, "CLAUDE_HOOK_UNEXPECTED");
+  assert.match(during.reason, /kit의 것이 아닌 hook/);
+});
+
+test("a container that is not what Office made is never started", async (t) => {
+  for (const unsafe of ["socket", "token-env", "external-network"]) {
+    const { sessions, fake } = setup(t, { unsafe });
+    await sessions.prepare(share());
+    const r = await sessions.runTurn(share(), null);
+    assert.equal(r.code, "UNSAFE_CONTAINER_CONFIGURATION", unsafe);
+    assert.equal(fake.spawned.length, 0);
+    assert.equal(fake.networks.size, 0);
+  }
+});
+
+test("a turn past its time limit, another plugin or another session fails with the reason; the session can go on", async (t) => {
+  const { sessions, fake } = setup(t, { timeoutMs: 1500 });
+  await sessions.prepare(share());
+  fake.setMode("hang");
+  const late = await sessions.runTurn(share(), null);
+  assert.equal(late.code, "TIMEOUT");
+  assert.match(late.reason, /시간 안에/);
+  assert.equal(fake.networks.size, 0);
+  assert.equal(sessions.state("share-1").started, false, "claude never named the session");
+  fake.setMode("other-plugin");
+  const plugin = await sessions.runTurn(share(), null);
+  assert.equal(plugin.code, "CLAUDE_PLUGIN_UNEXPECTED");
+  assert.match(plugin.reason, /a@m/);
+  assert.equal(sessions.state("share-1").started, false, "a claude stopped at its init started no session");
+  fake.setMode("other-session");
+  assert.equal((await sessions.runTurn(share(), null)).code, "KIT_SESSION_MISMATCH");
+  fake.setMode("refused");
+  const refused = await sessions.runTurn(share(), null);
+  assert.ok(refused.request.startsWith(KIT_STORY_COMMAND), "still the first request");
+  assert.equal(refused.ended, false);
+  assert.equal(refused.code, "CLAUDE_RATE_LIMIT");
+  assert.match(refused.reason, /limit reached/);
+});
+
+test("prepare says which earlier repo this Office cannot fetch", async (t) => {
+  const { sessions } = setup(t);
+  const s = share({
+    earlier: [{ position: 1, repo: { id: "repo-unknown", name: "be", baseBranch: "main" }, text: "x", commit: "d".repeat(40), plan: null, review: null }],
+  });
+  await assert.rejects(sessions.prepare(s), { code: "KIT_REPO_UNKNOWN", message: /레포 be의 주소/ });
+});
+
+test("the first request of a first share names no earlier repo", () => {
+  const text = kitFirstRequest(share({ position: 1 }));
+  assert.ok(text.startsWith("/pazmo-story-to-dev:story 로그인 화면을 만든다\n"));
+  assert.doesNotMatch(text, /\/prev/);
+  assert.match(text, /사람이 로그인할 수 있게 한다/);
+});
+
+// ---------- the allow-list proxy (D3)
+
+test("the proxy tunnels CONNECT to allowed hosts only and refuses plain HTTP", async (t) => {
+  const echo = createServer((s) => s.pipe(s));
+  await new Promise((r) => echo.listen(0, "127.0.0.1", r));
+  t.after(() => echo.close());
+  const port = echo.address().port;
+  const child = spawn(process.execPath, ["-e", PROXY, JSON.stringify([`localhost:${port}`]), "0"], { stdio: ["ignore", "pipe", "pipe"] });
+  t.after(() => child.kill("SIGKILL"));
+  const proxyPort = await new Promise((resolve) => child.stdout.once("data", (d) => resolve(Number(/listening (\d+)/.exec(String(d))[1]))));
+  const tunnel = (target) =>
+    new Promise((resolve) => {
+      const s = connect(proxyPort, "127.0.0.1", () => s.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n\r\n`));
+      let got = "";
+      s.on("data", (d) => {
+        got += d;
+        if (got.includes("200 Connection Established") && !got.includes("ping")) s.write("ping");
+        if (got.includes("ping") || got.includes("403")) {
+          s.destroy();
+          resolve(got);
+        }
+      });
+      s.on("error", () => resolve(got));
+    });
+  assert.match(await tunnel(`localhost:${port}`), /200 Connection Established\r\n\r\nping/);
+  assert.match(await tunnel("example.com:443"), /^HTTP\/1.1 403/);
+  assert.match(await tunnel(`localhost:${port + 1}`), /^HTTP\/1.1 403/);
+  assert.match(await tunnel("127.0.0.1:443"), /^HTTP\/1.1 403/);
+  const status = await new Promise((resolve) =>
+    request({ host: "127.0.0.1", port: proxyPort, path: "http://example.com/", method: "GET" }, (res) => (res.resume(), resolve(res.statusCode))).end(),
+  );
+  assert.equal(status, 403);
+});
+
+// ---------- opt-in: real docker, in the Office image
+
+test(
+  "real docker: a kit turn in the Office image behind the allow-list (PAZMO_KIT_DOCKER_TEST=1)",
+  { skip: process.env.PAZMO_KIT_DOCKER_TEST !== "1" && "set PAZMO_KIT_DOCKER_TEST=1 inside a running Office image, with its claude token", timeout: 30 * 60_000 },
+  async (t) => {
+    const { dockerClient } = await import("../src/runners/container-verifier.ts");
+    const { CONTAINER_DOCKER_SOCKET, CONTAINER_HOME } = await import("../src/runtime/container.ts");
+    const client = dockerClient(CONTAINER_DOCKER_SOCKET);
+    t.after(() => client.dispose());
+    const w = gitWorld(t);
+    const root = realpathSync(mkdtempSync(join(CONTAINER_HOME, "kit-docker-test-")));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const gitEnv = { home: w.home, pathEnv: process.env.PATH };
+    const sessions = createKitSessions({
+      root,
+      docker: client,
+      kitFiles: async (commit) => kitFilesOf(process.env.PAZMO_KIT_DOCKER_KIT ?? KIT, process.env.PAZMO_KIT_DOCKER_KIT_VERSION ?? "0.5.2", commit),
+      git: kitGit({
+        urlOf: () => `file://${w.bare}`,
+        fetchInto: (target, u, ref) => fetchInto(target, u, ref, gitEnv),
+        startLocalBranch: (dir, b, sha, u) => startLocalBranch(dir, b, sha, u, gitEnv),
+        extractTree: (checkout, sha, target) => extractTree(checkout, sha, target, gitEnv),
+      }),
+      gitHosts: () => [],
+      author: async () => ({ name: "Test Person", email: "person@example.com" }),
+      timeoutMs: 20 * 60_000,
+    });
+    const s = share({ position: 1, kit: { version: process.env.PAZMO_KIT_DOCKER_KIT_VERSION ?? "0.5.2", commit: COMMIT }, text: "README 첫 줄 끝에 마침표를 붙인다" });
+    await sessions.prepare(s);
+    const r = await sessions.runTurn(s, null);
+    assert.equal(r.ended, true, `${r.code}: ${r.reason}`);
+    assert.ok(r.message.trim());
+    assert.deepEqual(await sessions.cleanup("share-1"), []);
+  },
+);

@@ -115,6 +115,15 @@ export function dockerClient(socket: string) {
         },
       );
     },
+    /** A long-lived docker client (`docker exec -i ...` of a kit session, hub-story-runs-on-kit T6), in its own process
+     * group. `extra` is added to the client's environment only: an `--env NAME` without a value hands that one value to
+     * the exec'd process, so it is never in an argument or the container's configuration. */
+    spawn: (args: string[], extra: Record<string, string> = {}) =>
+      spawn(docker, ["--config", home, "--host", `unix://${socket}`, ...args], {
+        detached: true,
+        stdio: ["pipe", "pipe", "pipe"],
+        env: { HOME: home, PATH: path, LANG: "C.UTF-8", ...extra },
+      }),
     dispose: () => rmSync(home, { recursive: true, force: true }),
   };
 }
