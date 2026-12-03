@@ -124,7 +124,7 @@
       ],
       "status": "todo",
       "commits": [],
-      "note": null
+      "note": "kit 0.5.2 ships plugin hooks (hooks/hooks.json: PreToolUse Bash → qa-guard.sh, review-guard.sh). Office's hook guards (runner discovery blockHookedClaude, claude-controller hook-event check, D29/D40) must not refuse the Hub's own kit plugin's hooks in a kit session, while still refusing any other hook. Prove it with a test against a 0.5.2-shaped kit fixture."
     },
     {
       "id": "T7",
@@ -148,7 +148,7 @@
       ],
       "status": "todo",
       "commits": [],
-      "note": null
+      "note": "Also: AGENTS.md, README(_ko).md, skills/pazmo-hub-upload/SKILL.md and assets/roles/pm.md still name /story-qa (kit 0.5.x has no story-qa skill; the repo's own dev process is now /story). Point what describes how things are now at /story; team upload itself stays as is (O2)."
     }
   ]
 }
