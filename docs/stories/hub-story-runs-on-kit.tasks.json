@@ -103,8 +103,10 @@
       "serves": [
         "E10"
       ],
-      "status": "todo",
-      "commits": [],
+      "status": "built",
+      "commits": [
+        "ad34e69"
+      ],
       "note": null
     },
     {
