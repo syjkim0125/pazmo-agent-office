@@ -35,8 +35,8 @@
       "rounds": 0
     },
     "E9": {
-      "status": "passed",
-      "rounds": 0
+      "status": "failed",
+      "rounds": 1
     },
     "Unchanged": {
       "status": "passed",
@@ -236,9 +236,10 @@
       "status": "passed",
       "commits": [
         "9df15b2",
-        "e7a754a"
+        "e7a754a",
+        "a449adf"
       ],
-      "note": "D32. | 리뷰: 로그인·작성자를 허브 해제보다 먼저 지움(D34)."
+      "note": "D32. | 리뷰: 로그인·작성자를 허브 해제보다 먼저 지움(D34). | QA 5차: 해제 뒤 다시 연결할 때 gh 로그인(D35)."
     },
     {
       "id": "T15",
