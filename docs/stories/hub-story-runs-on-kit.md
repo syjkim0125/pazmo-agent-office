@@ -1,7 +1,7 @@
 # Epic: 허브 Story가 레포마다 kit 세션으로 돈다
 
 ## Why
-- Today: 허브와 Office는 자체 엔진(PM·Lead·개발·리뷰어 역할 프롬프트, 그 출력 형식, 형식 검사 코드)으로 돈다. kit(pazmo-story-to-dev)는 사람이 직접 쓰는 claude에서만 쓰이고, Office는 kit 형식을 코드에 옮겨 적어 흉내 낸다(`src/runners/planning.ts:869`, `src/core/contract-shape.ts:8`). 그래서 kit가 바뀔 때마다 Office 코드를 고쳐야 하고(Office는 story-qa 0.2 형식, kit는 0.5.1), 그 사이 팀은 두 형식을 읽으며, kit의 보안·QA·최종 리뷰 단계가 Office에는 없다.
+- Today: 허브와 Office는 자체 엔진(PM·Lead·개발·리뷰어 역할 프롬프트, 그 출력 형식, 형식 검사 코드)으로 돈다. kit(pazmo-story-to-dev)는 사람이 직접 쓰는 claude에서만 쓰이고, Office는 kit 형식을 코드에 옮겨 적어 흉내 낸다(`src/runners/planning.ts:869`, `src/core/contract-shape.ts:8`). 그래서 kit가 바뀔 때마다 Office 코드를 고쳐야 하고(Office는 story-qa 0.2 형식, kit는 0.5.3), 그 사이 팀은 두 형식을 읽으며, kit의 보안·QA·최종 리뷰 단계가 Office에는 없다.
 - Outcome: 허브+Office가 kit 위에서 도는 협업 도구가 된다. 허브 Story는 레포마다 kit 세션 하나로 나뉘어 차례로 돌고, 각 세션은 그 레포 담당자의 Office(또는 "직접 수행"이면 PL Office)가 허브가 정한 kit로 실행한다. Office는 kit 글을 해석하지 않고 허브 웹의 사람과 이어 주기만 한다. kit 새 버전은 Office 재배포 없이 다음 세션부터 쓰인다.
 
 ## Users
@@ -10,7 +10,7 @@
 - 화면 읽기 프로그램과 키보드로 허브를 쓰는 사람, 한국어 화면.
 
 ## What the person will see
-- E1. 새 Story 화면(`/projects/<id>/new-story`) · 열기 → "kit 0.5.1로 진행합니다" 줄과 **직접 수행** 스위치(기본 꺼짐)가 보인다.
+- E1. 새 Story 화면(`/projects/<id>/new-story`) · 열기 → "kit 0.5.3으로 진행합니다" 줄과 **직접 수행** 스위치(기본 꺼짐)가 보인다. (승인 뒤 고침, 2026-12-03, 사람: "0.5.3으로 업뎃해". 승인 때는 "kit 0.5.1로".)
 - E2. 새 Story · 하고 싶은 일을 적어 시작 → 몇 분 안에 기획 화면(`/plans/<id>`)에 **레포 나누기** 제안이 보인다: 레포마다 그 레포에서 할 몫 한 줄, 순서(예: 1. be → 2. fe), 실행할 Office(담당자 이름, 직접 수행이면 "PL Office"). PL은 레포를 빼거나 더하고 순서를 바꾼 뒤 **이대로 시작**을 누른다.
 - E3. 이대로 시작 → 기획 화면에 레포별 칸(be: kit 대화 · 담당자 Office / fe: 대기)이 보이고, 몇 분 안에 첫 레포 kit 세션의 첫 말(크기와 이유 한 줄, 질문)이 kit 글 그대로 나타나며 아래에 답 칸과 **보내기**가 있다.
 - E4. 답을 적고 보내기 → kit의 다음 말이 이어서 보이고, kit가 계획을 쓰면 그 계획 글이 그대로 보인다. 중간·큰 작업은 **계획 승인**을 눌러야 "만들고 확인"으로 바뀌고 승인 전에는 그 레포에 커밋이 생기지 않는다. 작은 작업은 "작은 작업(바로 진행): 지금 → 바뀐 뒤" 줄 뒤 바로 "만들고 확인"으로 간다.
