@@ -64,14 +64,24 @@ const stagePill = (s: KitShareView, isPl: boolean) => {
     s.stage === "failed" ? "stop" : s.stage === "accepted" || s.stage === "cancelled" ? "done" : s.waitingOn === "pl" && isPl ? "need" : "run";
   return tonePill(t, stageLabel(s));
 };
-/**
- * A kit plan on the board and on /me (F4), where old plans showed: its word is the running share's stage (시작하는 중
- * while the Office is on it), else the plan's state.
- */
-export function kitCardWord(c: KitPlanCard): string {
+/** A failed merge of an accepted share (F7), on the board, /me and in 확인할 것. */
+export const KIT_MERGE_FAILED = "머지 실패";
+/** The running share's stage word (시작하는 중 while the Office is on it), else the plan's state. */
+function stageWord(c: KitPlanCard): string {
   const s = c.state === "running" ? c.current : null;
   if (s) return s.stage === "starting" && s.leased ? "시작하는 중" : STAGE_LABEL[s.stage];
   return kitPlanStateLabel(c.state, c.leased);
+}
+/**
+ * A kit plan on the board and on /me (F4), where old plans showed: its word is 머지 실패 while an accepted share's merge
+ * failed (F7: it waits for the PL whatever runs next), else the running share's stage, else the plan's state.
+ */
+export function kitCardWord(c: KitPlanCard): string {
+  return c.mergeFailed ? KIT_MERGE_FAILED : stageWord(c);
+}
+/** The repo a kit plan card names: the one whose merge failed (F7), else the running share's. */
+export function kitCardRepo(c: KitPlanCard): string | null {
+  return c.mergeFailed?.repoName ?? (c.state === "running" && c.current ? c.current.repoName : null);
 }
 /** What waits on a kit plan's PL, said on another page than the plan's: the board's 확인할 것. */
 const KIT_ASKS = {
@@ -81,12 +91,12 @@ const KIT_ASKS = {
   review: "kit의 최종 리뷰가 나왔습니다. 기획 화면에서 읽고 수락, 고쳐서 수락, 방향이 다름 중에서 답하세요.",
   splitStopped: "기획이 멈췄습니다. 기획 화면에서 다시 시도하세요.",
   shareStopped: "레포 몫이 멈췄습니다. 기획 화면에서 다시 하기를 누르세요.",
+  mergeStopped: "수락한 레포 몫의 머지가 실패했습니다. 기획 화면에서 이유를 읽고 다시 하기를 누르세요.",
 } as const;
-/**
- * What a kit plan's PL must do now (the split waits for 이대로 시작; the running share waits for their answer, 계획 승인
- * or final review), or that it stopped (`stop`, with the step that goes on); null when nothing waits on the PL.
- */
-export function kitCardAsk(c: KitPlanCard): { tone: "need" | "stop"; why: string } | null {
+/** One thing a kit plan's PL must do, with its word and the repo it is in. */
+export type KitAsk = { tone: "need" | "stop"; why: string; word: string; repo: string | null };
+/** What the split or the running share asks of the PL, or that it stopped; null when nothing waits on the PL. */
+function stepAsk(c: KitPlanCard): Pick<KitAsk, "tone" | "why"> | null {
   if (c.state === "failed") return { tone: "stop", why: KIT_ASKS.splitStopped };
   if (c.state === "proposed") return { tone: "need", why: KIT_ASKS.split };
   const s = c.state === "running" ? c.current : null;
@@ -96,6 +106,22 @@ export function kitCardAsk(c: KitPlanCard): { tone: "need" | "stop"; why: string
   if (s.stage === "plan") return { tone: "need", why: KIT_ASKS.plan };
   if (s.stage === "review") return { tone: "need", why: KIT_ASKS.review };
   return s.stage === "talking" || s.stage === "building" ? { tone: "need", why: KIT_ASKS.answer } : null;
+}
+/**
+ * Everything a kit plan's PL must do now, for 확인할 것: a failed merge to do again (F7) first, then what the split or the
+ * running share asks (the split waits for 이대로 시작; the share waits for their answer, 계획 승인 or final review) or
+ * that it stopped (`stop`, with the step that goes on). Empty when nothing waits on the PL.
+ */
+export function kitCardAsks(c: KitPlanCard): KitAsk[] {
+  const asks: KitAsk[] = [];
+  if (c.mergeFailed) asks.push({ tone: "stop", why: KIT_ASKS.mergeStopped, word: KIT_MERGE_FAILED, repo: c.mergeFailed.repoName });
+  const step = stepAsk(c);
+  if (step) asks.push({ ...step, word: stageWord(c), repo: c.state === "running" && c.current ? c.current.repoName : null });
+  return asks;
+}
+/** The first thing a kit plan's PL must do (the card's tone), or null. */
+export function kitCardAsk(c: KitPlanCard): KitAsk | null {
+  return kitCardAsks(c)[0] ?? null;
 }
 /** A kit plan card's tone for the viewer: its PL is asked (need); anyone else only watches it, as with old plans. */
 export function kitCardTone(me: Member, c: KitPlanCard): Tone {

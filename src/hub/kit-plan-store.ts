@@ -107,6 +107,8 @@ export type KitPlanCard = {
   leased: boolean;
   /** The share running now, if any; `leased`: its executor's Office is on it. */
   current: { repoName: string; stage: KitShareStage; waitingOn: KitWaitingOn | null; leased: boolean } | null;
+  /** The first accepted share whose merge failed and waits for the PL's 다시 하기 (F7), in a running or done plan. */
+  mergeFailed: { repoName: string } | null;
   updatedAt: number;
 };
 
@@ -192,6 +194,11 @@ const MY_PLANS_MAX = 20;
 const PLAN_SELECT = `SELECT p.*,j.name project_name,m.name pl_name FROM hub_kit_plans p
   JOIN hub_projects j ON j.id=p.project_id JOIN hub_members m ON m.id=p.pl_member_id`;
 type NamedPlanRow = PlanRow & { project_name: string; pl_name: string };
+/** The accepted shares of plan `plan` (an SQL term) whose merge failed (F7): the PL retries them from the plan page, even after the plan is done. */
+const mergeFailedIn = (plan: string) =>
+  `SELECT s.repo_name FROM hub_kit_shares s WHERE s.plan_id=${plan} AND s.stage='accepted' AND json_extract(s.merge,'$.state')='failed'`;
+/** The plans the board and /me show: unfinished ones, and done ones with a failed merge to do again (F7). */
+const ON_BOARD = `(p.state NOT IN ('done','cancelled') OR (p.state='done' AND EXISTS(${mergeFailedIn("p.id")})))`;
 
 const MESSAGES = {
   createForbidden: "프로젝트의 모든 레포 담당자만 새 Story를 만들 수 있습니다.",
@@ -638,6 +645,10 @@ export class KitPlanBoard {
        ORDER BY (stage='accepted'),position DESC LIMIT 1`,
       row.id,
     );
+    const mergeFailed =
+      row.state === "running" || row.state === "done"
+        ? this.#get<{ repo_name: string }>(`${mergeFailedIn("?")} ORDER BY s.position LIMIT 1`, row.id)
+        : undefined;
     return {
       id: row.id,
       kind: "kit",
@@ -647,20 +658,21 @@ export class KitPlanBoard {
       state: row.state,
       leased: this.#live(row),
       current: current ? { repoName: current.repo_name, stage: current.stage, waitingOn: current.waiting_on, leased: this.#live(current) } : null,
+      mergeFailed: mergeFailed ? { repoName: mergeFailed.repo_name } : null,
       updatedAt: row.updated_at,
     };
   }
-  /** The member's unfinished kit plans, the one that changed last first. */
+  /** The member's unfinished kit plans and done ones with a failed merge (F7), the one that changed last first. */
   myPlans(memberId: string): KitPlanCard[] {
     return this.#all<NamedPlanRow>(
-      `${PLAN_SELECT} WHERE p.pl_member_id=? AND p.state NOT IN ('done','cancelled') ORDER BY p.updated_at DESC,p.id LIMIT ${MY_PLANS_MAX}`,
+      `${PLAN_SELECT} WHERE p.pl_member_id=? AND ${ON_BOARD} ORDER BY p.updated_at DESC,p.id LIMIT ${MY_PLANS_MAX}`,
       memberId,
     ).map((row) => this.#card(row));
   }
-  /** A project's unfinished kit plans, oldest first. */
+  /** A project's unfinished kit plans and done ones with a failed merge (F7), oldest first. */
   projectPlans(projectId: string): KitPlanCard[] {
     return this.#all<NamedPlanRow>(
-      `${PLAN_SELECT} WHERE p.project_id=? AND p.state NOT IN ('done','cancelled') ORDER BY p.created_at,p.id`,
+      `${PLAN_SELECT} WHERE p.project_id=? AND ${ON_BOARD} ORDER BY p.created_at,p.id`,
       projectId,
     ).map((row) => this.#card(row));
   }

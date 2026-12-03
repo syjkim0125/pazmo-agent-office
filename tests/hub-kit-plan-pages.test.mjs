@@ -454,3 +454,62 @@ test("F4: kit plans show on the board's 기획 중 column, in the PL's 확인할
   assert.ok(!text.includes(`/plans/${id}`) && !text.includes(`/plans/${split}`));
   assert.ok(!(await w.get("/me", w.pl)).text.includes("내가 쓰는 Story"));
 });
+
+test("F7: a failed merge of an accepted share stays on the board, in the PL's 확인할 것 and on /me as 머지 실패, even once the plan is done", async (t) => {
+  const w = await world(t);
+  const needs = (text) => /<section class="needs" aria-labelledby="needs">([\s\S]*?)<\/section>/.exec(text)?.[1] ?? "";
+  const board = async (who = w.pl, path = "/") => (await w.get(path, who)).text;
+  const card = (id, word, tone, repo) =>
+    `<li class="scard draft"><p class="kind">웹 기획</p><a class="stitle" href="/plans/${id}">쿠폰 발급</a><p><span class="pill ${tone}">${word}</span></p><p class="sprog">${repo} 레포 몫</p><p class="speople">`;
+  const row = (id, word, tone, why, repo) =>
+    `<li><p class="ghead"><span class="pill ${tone}">${word}</span><span class="count">1</span><span class="gwhy">${why}</span></p><p class="glinks"><a href="/plans/${id}"><b>쿠폰 발급</b> <span class="muted">${repo}</span></a></p></li>`;
+  const mine = (id, word, tone, where) =>
+    `<li><p><a href="/plans/${id}">쿠폰 발급</a> <span class="pill ${tone}">${word}</span></p><p class="muted">${where}</p></li>`;
+  const MERGE = "수락한 레포 몫의 머지가 실패했습니다. 기획 화면에서 이유를 읽고 다시 하기를 누르세요.";
+  const ANSWER = "kit가 답을 기다립니다. 기획 화면에서 답을 적어 보내세요.";
+
+  // app-be is accepted; app-fe starts and its kit asks the PL.
+  const id = w.running();
+  const cBe = w.linkOf(w.c, w.be);
+  const be = office(w, cBe);
+  be.report(1, { stage: "review", message: "최종 리뷰입니다.", review: { path: "docs/stories/coupon.review.md", text: "# 최종 리뷰\n\nStatus: Draft\n" } });
+  w.kitPlans().review(w.pl.member, be.lease.share.shareId, 1, "accept", null);
+  be.report(2, { stage: "accepted", message: "수락했습니다.", commit: SHA });
+  const fe = office(w, w.linkOf(w.b, w.fe));
+  fe.report(1, { stage: "talking", message: "질문?" });
+  assert.ok((await board()).includes(card(id, "kit 대화", "need", "app-fe")));
+
+  // app-be's merge fails: the card says so whatever app-fe is at, and 확인할 것 has both, the stopped merge first.
+  w.kitPlans().merged(cBe, H, be.lease.share.shareId, be.lease.leaseId, { kind: "failed", reason: "CI가 실패했습니다." });
+  let text = await board();
+  assert.ok(text.includes(card(id, "머지 실패", "stop", "app-be")));
+  let box = needs(text);
+  assert.ok(box.includes(row(id, "머지 실패", "stop", MERGE, "app-be")));
+  assert.ok(box.includes(row(id, "kit 대화", "need", ANSWER, "app-fe")));
+  assert.ok(box.indexOf("머지 실패") < box.indexOf("kit 대화"));
+  assert.ok((await board(w.b)).includes(card(id, "머지 실패", "stop", "app-be")), "stopped for anyone who looks");
+  assert.ok(!needs(await board(w.b)).includes(`/plans/${id}`), "only the PL is asked");
+  assert.ok((await w.get("/me", w.pl)).text.includes(mine(id, "머지 실패", "stop", "쿠폰 개편 · app-be 레포 몫")));
+  text = await board(w.pl, "/tasks");
+  assert.ok(text.includes(`<li class="card stop"><a class="title" href="/plans/${id}">쿠폰 발급</a><p><span class="pill stop">머지 실패</span></p>`));
+
+  // app-fe is accepted too: the plan is done, and its failed merge still waits for the PL.
+  w.kitPlans().send(w.pl.member, fe.lease.share.shareId, 1, "한 번만 씁니다.");
+  fe.report(2, { stage: "review", message: "최종 리뷰입니다.", review: { path: "docs/stories/coupon.review.md", text: "# 최종 리뷰\n\nStatus: Draft\n" } });
+  w.kitPlans().review(w.pl.member, fe.lease.share.shareId, 2, "accept", null);
+  fe.report(3, { stage: "accepted", message: "수락했습니다.", commit: "2".repeat(40) });
+  assert.equal(w.view(id).state, "done");
+  text = await board();
+  assert.ok(text.includes(card(id, "머지 실패", "stop", "app-be")));
+  box = needs(text);
+  assert.ok(box.includes(row(id, "머지 실패", "stop", MERGE, "app-be")));
+  assert.ok(!box.includes("kit 대화"));
+  assert.ok((await w.get("/me", w.pl)).text.includes(mine(id, "머지 실패", "stop", "쿠폰 개편 · app-be 레포 몫")));
+
+  // 다시 하기: the merge is the Office's again, and the done plan leaves the board and /me.
+  const s = w.view(id).shares[0];
+  w.kitPlans().retryShare(w.pl.member, s.id, s.turn);
+  text = await board();
+  assert.ok(!text.includes(`/plans/${id}`));
+  assert.ok(!(await w.get("/me", w.pl)).text.includes(`/plans/${id}`));
+});

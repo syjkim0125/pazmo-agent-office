@@ -285,6 +285,30 @@ D34. kit 기획은 옛 기획이 보이던 곳에 같은 모양으로 보인다(
 - To reverse: cheap
 - Kept true by: tests/hub-kit-plan-pages.test.mjs (F4)
 
+D35. 얕은 사본(`git clone --depth`)도 kit 출처가 된다: 허브는 그 사본의 얕은 기록을 그대로 받아(`--update-shallow`), D1의 "버전이 바뀐 커밋"은 사본에 있는 기록 안에서만 찾는다. 허브의 kit 캐시가 얕아진 뒤 출처가 전체 기록을 주면 다시 깊게 받는다(`--unshallow`).   Status: proposed
+- Chosen: 위와 같다. 매 확인은 기본 브랜치를 먼저 지운 받는 칸(`refs/kit/incoming`)에 받고, 받지 못했으면(git이 0으로 끝나도) "kit 저장소의 기본 브랜치(HEAD)를 받지 못했습니다: <git의 말>"로 실패한다.
+- Instead of: 얕은 출처를 거절하고 이유만 보이기(QA의 "시험용 kit 사본"이 흔히 얕은 사본); 허브가 늘 `--depth`로 받기(전체 출처에서도 D1이 500커밋까지 못 봄).
+- Because: E7("kit 저장소에 새 버전이 생김"), D10(QA는 로컬 사본을 출처로 둠), T10.
+- You would notice it is wrong if: 깊이 1인 사본을 출처로 두고 허브를 띄웠는데 새 Story 화면이 "kit <버전>으로 진행합니다" 대신 "아직 kit를 받지 못했습니다"에 머문다. 얕은 사본에서 버전을 바꾼 커밋이 사본 밖에 있으면 허브는 사본의 가장 오래된 커밋을 그 버전으로 고정한다(같은 버전의 파일).
+- To reverse: cheap
+- Kept true by: tests/hub-kit.test.mjs(a shallow copy as the source)
+
+D36. 허브가 아직 kit를 하나도 받아들이지 않았는데 확인이 실패하면, 새 Story 화면의 "아직 kit를 받지 못했습니다" 아래에 "허브가 kit 저장소를 확인하지 못했습니다: <이유>. 허브 관리자는 kit 출처(PAZMO_HUB_KIT_SOURCE)와 고정(PAZMO_HUB_KIT_PIN)이 맞는지, 허브에서 그 저장소에 닿는지 확인하세요. …"가 보인다.   Status: proposed
+- Chosen: 위와 같다. <이유>는 허브가 남긴 마지막 실패(git의 fatal·error·warning 줄, 또는 고정 커밋을 못 찾음 같은 허브의 문장, 500자까지; git의 말에는 출처 주소나 경로가 들어가며, 출처에는 사용자 정보를 넣을 수 없다(D10))이고, 새 Story 화면을 여는 누구에게나 보인다. kit를 받아들인 뒤의 실패는 지금처럼 화면에 말하지 않고 지금 kit로 돈다.
+- Instead of: 허브 관리자에게만 보이기(새 Story 화면을 여는 PL이 관리자에게 그대로 전할 수 있어야 함); 로그에만 남기기(지금, 관리자가 이유를 모름).
+- Because: T10("관리자가 고칠 수 있는 이유"), D10(처음 확인 전 문장은 그대로).
+- You would notice it is wrong if: 출처 주소를 틀리게 두고 허브를 띄운 뒤 새 Story 화면에 이유 줄이 없거나, kit가 이미 있는데 일시적인 실패로 이유 줄이 보인다.
+- To reverse: cheap
+- Kept true by: tests/hub-kit.test.mjs(a check that fails before any kit was accepted)
+
+D37. F7을 이렇게 만든다: 수락한 레포 몫의 머지가 실패하면, 기획이 끝났든(모두 수락) 다음 레포 몫이 돌든, 보드·/tasks·/me 카드의 말은 "머지 실패"(멈춤 색, 그 레포 이름)이고, PL의 확인할 것에는 "머지 실패" 줄과, 도는 레포 몫이 PL을 기다리면 그 줄도 함께 들어간다. PL이 다시 하기를 누르면 끝난 기획은 보드와 /me에서 빠진다.   Status: proposed
+- Chosen: 위와 같다. 확인할 것의 문장은 "수락한 레포 몫의 머지가 실패했습니다. 기획 화면에서 이유를 읽고 다시 하기를 누르세요."이고, 머지 실패가 여럿이면 카드는 순서가 앞선 레포를 말한다.
+- Instead of: 카드에는 도는 레포 몫의 단계를 그대로 두고 확인할 것에만 넣기(보드에서 멈춘 것이 안 보임); 끝난 기획만 남기기(돌고 있는 기획에서는 다음 몫이 가림, F7).
+- Because: F7(옛 흐름은 머지 실패를 PL에게 보였다), D34(멈춘 것은 멈춤 색, 확인할 것에 한 줄).
+- You would notice it is wrong if: 수락한 레포 몫의 머지가 실패했는데 PL의 보드 확인할 것에 "머지 실패"가 없거나, 다시 하기 뒤에도 끝난 기획이 보드에 남는다.
+- To reverse: cheap
+- Kept true by: tests/hub-kit-plan-pages.test.mjs (F7)
+
 ## Flags
 - F1 (T1, blocks nothing). The deployed Hub now needs a `git` binary and outbound access to the kit source (github.com). Whether the company Hub's build image has git and can reach github.com is not checked. Options: confirm at deploy time (O8); or set `PAZMO_HUB_KIT_SOURCE` to a mirror the Hub can reach. If neither holds, that Hub never gets a kit. → final review.
 - F2 (T1, blocks nothing). E1 shows "kit 0.5.1" as an example; the public kit is at 0.5.2 now, so the page will read "kit 0.5.2로 진행합니다". Read the version in E1 as an example; QA may pin or seed a copy.

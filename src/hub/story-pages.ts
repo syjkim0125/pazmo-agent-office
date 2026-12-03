@@ -8,7 +8,7 @@ import type { PlanCard } from "./plan-store.ts";
 import { runnerProblem } from "./setup.ts";
 import { planStateLabel } from "./plan-pages.ts";
 import type { KitPlanCard } from "./kit-plan-store.ts";
-import { kitCardTone, kitCardWord } from "./kit-plan-pages.ts";
+import { kitCardRepo, kitCardTone, kitCardWord } from "./kit-plan-pages.ts";
 import { OLD_STORY_MESSAGE } from "./old-way.ts";
 
 const STAGE: Record<string, string> = { build: "진행 중(구현)", review: "진행 중(리뷰)", verify: "진행 중(검증)", merge: "머지 중" };
@@ -194,7 +194,8 @@ const failureLine = (c: WorkCard) => (failedNow(c) ? `<p>${say(failureElsewhere(
 const planLink = (p: PlanCard) => `<a href="/plans/${esc(p.id)}">${esc(p.title)}</a> ${planPill(p)}`;
 /** A kit plan in progress (F4), the same way: its page, its word, its project and the repo its running share is in. */
 const kitPlanItem = (me: Member, x: KitPlanCard) => {
-  const repo = x.state === "running" && x.current ? ` · ${x.current.repoName} 레포 몫` : "";
+  const name = kitCardRepo(x);
+  const repo = name ? ` · ${name} 레포 몫` : "";
   return `<li><p><a href="/plans/${esc(x.id)}">${esc(x.title)}</a> ${tonePill(kitCardTone(me, x), kitCardWord(x))}</p><p class="muted">${esc(x.project.name + repo)}</p></li>`;
 };
 

@@ -9,7 +9,7 @@ import type { PlanRepo, PlanView } from "./plan-store.ts";
 import type { MacBadge, Member } from "./store.ts";
 import type { OpenTaskRef, ProjectView } from "./story-store.ts";
 import { LIMITS } from "./story-protocol.ts";
-import { kitRefusalLine, kitUsingLine, type KitLine } from "./kit.ts";
+import { kitProblemLine, kitRefusalLine, kitUsingLine, type KitLine } from "./kit.ts";
 import { OLD_PLAN_MESSAGE } from "./old-way.ts";
 
 const LABEL: Record<PlanState, string> = {
@@ -118,11 +118,15 @@ function stepOf(v: PlanView): number {
   }
 }
 
-/** The kit's version, and the newest version the Hub refused while it is the newest (hub-story-runs-on-kit E1, E7, E8). */
+/**
+ * The kit's version, and the newest version the Hub refused while it is the newest (hub-story-runs-on-kit E1, E7, E8);
+ * before any kit was accepted, why the last check failed, for the Hub's admin.
+ */
 export const KIT_NONE = "아직 kit를 받지 못했습니다. 허브가 kit 저장소를 확인하면 여기에 버전이 보입니다.";
 export function kitLines(kit: KitLine): string {
   const using = `<p class="kitline wrap">${kit.current ? `<b>${esc(kitUsingLine(kit.current.version))}</b>` : esc(KIT_NONE)}</p>`;
-  return using + (kit.refusal ? `<p class="kitline muted wrap">${esc(kitRefusalLine(kit.refusal))}</p>` : "");
+  const problem = !kit.current && kit.problem ? `<p class="kitline muted wrap">${esc(kitProblemLine(kit.problem))}</p>` : "";
+  return using + problem + (kit.refusal ? `<p class="kitline muted wrap">${esc(kitRefusalLine(kit.refusal))}</p>` : "");
 }
 
 /** `values`: what the member typed, sent back with `error` when the hub refused it. `kit`: the kit lines, when the Hub has a kit. */

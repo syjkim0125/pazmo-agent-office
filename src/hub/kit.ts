@@ -51,8 +51,15 @@ export type KitStatus = { source: string | null; pin: string | null; lastCheckAt
 export type KitFile = { path: string; mode: 0o644 | 0o755; content: string };
 /** What `GET /api/link/story/kit-files` answers: each file's path, mode and base64 content. */
 export type KitFiles = { version: string; commit: string; files: KitFile[] };
-/** What the new Story page shows about the kit. */
-export type KitLine = { current: { version: string } | null; refusal: { version: string | null; commit: string; reason: string } | null };
+/**
+ * What the new Story page shows about the kit. `problem`: why the last check failed, while the Hub has accepted no kit
+ * yet (a check that fails later keeps the current kit and says nothing there).
+ */
+export type KitLine = {
+  current: { version: string } | null;
+  refusal: { version: string | null; commit: string; reason: string } | null;
+  problem: string | null;
+};
 
 /** The source and pin from the Hub's environment; a malformed one stops the Hub at start. */
 export function kitSettings(env: NodeJS.ProcessEnv = process.env): KitSettings {
@@ -145,6 +152,18 @@ export function kitRefusalLine(r: { version: string | null; commit: string; reas
   return `kit ${r.version}${eun} 이 허브와 맞지 않습니다: ${r.reason}`;
 }
 
+/** How much of a failed check's reason the new Story page shows. */
+const PROBLEM_MAX = 500;
+/** "허브가 kit 저장소를 확인하지 못했습니다: <이유>." and what the Hub's admin can do about it. */
+export function kitProblemLine(reason: string): string {
+  const why = reason.length > PROBLEM_MAX ? `${reason.slice(0, PROBLEM_MAX)}…` : reason.replace(/[\s.]+$/, "");
+  return (
+    `허브가 kit 저장소를 확인하지 못했습니다: ${why}. ` +
+    "허브 관리자는 kit 출처(PAZMO_HUB_KIT_SOURCE)와 고정(PAZMO_HUB_KIT_PIN)이 맞는지, 허브에서 그 저장소에 닿는지 확인하세요. " +
+    `설정을 고쳤으면 허브를 다시 띄우세요. 그 밖에는 허브가 ${KIT_CHECK_MS / 60_000}분마다 다시 확인합니다.`
+  );
+}
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS hub_kit_versions(
   commit_sha TEXT PRIMARY KEY,
@@ -168,6 +187,14 @@ type StateRow = { current_commit: string | null; current_since: number | null; t
 type Arg = string | number | null;
 
 class KitGitError extends Error {}
+/** Where each pass fetches the source's default branch to. */
+const INCOMING = "refs/kit/incoming";
+/** What git said, on one line: its last fatal, error and warning lines (else its last lines), not the advice around them. */
+const lastLines = (text: string) => {
+  const lines = text.split("\n").map((line) => line.trim()).filter(Boolean);
+  const said = lines.filter((line) => /^(?:fatal|error|warning):/.test(line));
+  return (said.length ? said : lines).slice(-3).join(" ");
+};
 
 /**
  * The Hub's kit: its records live in the Hub database, its files under `root` (`<data>/team-hub/kit`). `refresh()` is
@@ -230,7 +257,8 @@ export class HubKit {
   line(): KitLine {
     const c = this.current();
     const r = this.latestRefusal();
-    return { current: c ? { version: c.version } : null, refusal: r ? { version: r.version, commit: r.commit, reason: r.reason } : null };
+    const error = c ? null : this.#state().last_error;
+    return { current: c ? { version: c.version } : null, refusal: r ? { version: r.version, commit: r.commit, reason: r.reason } : null, problem: error || null };
   }
   /** An accepted kit's files, for a linked Office; null for a commit the Hub has not accepted. */
   files(commit: string): KitFiles | null {
@@ -285,7 +313,11 @@ export class HubKit {
     }
   }
 
-  #git(args: string[], env: Record<string, string> = {}, workTree?: string): Promise<string> {
+  async #git(args: string[], env: Record<string, string> = {}, workTree?: string): Promise<string> {
+    return (await this.#gitOut(args, env, workTree)).stdout;
+  }
+  /** git on the Hub's cache, with what it printed on stderr when it succeeded (a fetch reports refused refs there and still exits 0). */
+  #gitOut(args: string[], env: Record<string, string> = {}, workTree?: string): Promise<{ stdout: string; stderr: string }> {
     return new Promise((resolve, reject) => {
       execFile(
         "git",
@@ -298,7 +330,7 @@ export class HubKit {
           env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", SSH_ASKPASS: "", LANG: "C", ...env },
         },
         (error, stdout, stderr) =>
-          error ? reject(new KitGitError(`git ${args[0]}: ${(stderr || error.message).trim().split("\n").slice(-3).join(" ")}`)) : resolve(stdout),
+          error ? reject(new KitGitError(`git ${args[0]}: ${lastLines(stderr || error.message)}`)) : resolve({ stdout, stderr }),
       );
     });
   }
@@ -316,8 +348,21 @@ export class HubKit {
       rmSync(join(this.#root, "cache.git"), { recursive: true, force: true });
       await this.#git(["init", "-q", "--bare"]);
     }
-    await this.#git(["fetch", "-q", "--no-tags", "--", source, "+HEAD:refs/kit/head"]);
-    const head = (await this.#git(["rev-parse", "--verify", "refs/kit/head^{commit}"])).trim();
+    // A shallow source (a `git clone --depth` copy) is fetched as it is: the cache takes its shallow roots
+    // (--update-shallow), and a cache made shallow that way is deepened again once the source has the history
+    // (--unshallow). The branch lands on a ref deleted first, so a fetch that exits 0 but refused the ref is seen;
+    // refs/kit/head stays as what the next fetch negotiates from.
+    const shallow = existsSync(join(this.#root, "cache.git", "shallow"));
+    await this.#git(["update-ref", "-d", INCOMING]);
+    const fetched = await this.#gitOut(["fetch", "-q", "--no-tags", "--update-shallow", ...(shallow ? ["--unshallow"] : []), "--", source, `+HEAD:${INCOMING}`]);
+    let head: string;
+    try {
+      head = (await this.#git(["rev-parse", "--verify", "-q", `${INCOMING}^{commit}`])).trim();
+    } catch {
+      const why = lastLines(fetched.stderr);
+      throw new KitGitError(`kit 저장소의 기본 브랜치(HEAD)를 받지 못했습니다${why ? `: ${why}` : "."}`);
+    }
+    await this.#git(["update-ref", "refs/kit/head", head]);
     let target: string;
     let version: string | null;
     if (this.#settings.pin) {

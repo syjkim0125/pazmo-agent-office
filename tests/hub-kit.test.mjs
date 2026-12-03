@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { HubKit, KIT_DEFAULT_SOURCE, checkKitFiles, kitRefusalLine, kitSettings, kitUsingLine } from "../src/hub/kit.ts";
+import { HubKit, KIT_DEFAULT_SOURCE, checkKitFiles, kitProblemLine, kitRefusalLine, kitSettings, kitUsingLine } from "../src/hub/kit.ts";
 import { KIT_NONE } from "../src/hub/plan-pages.ts";
 import { startHub } from "../src/hub/run.ts";
 import { gitWorld } from "./git-fixture.mjs";
@@ -101,7 +101,7 @@ test("E7/E8: the Hub takes the commit that set each version, refuses an incompat
   w.push("main", { "README.md": "# kit\nlater fix, same version\n" });
   const { kit, log } = kitOver(t, w);
   assert.equal(kit.current(), null);
-  assert.deepEqual(kit.line(), { current: null, refusal: null });
+  assert.deepEqual(kit.line(), { current: null, refusal: null, problem: null });
   await kit.refresh();
   // D1: the commit where plugin.json says 0.5.1, not the later commit with the same version.
   assert.equal(kit.current().commit, v051);
@@ -134,7 +134,7 @@ test("E7/E8: the Hub takes the commit that set each version, refuses an incompat
   await kit.refresh();
   assert.deepEqual({ version: kit.current().version, commit: kit.current().commit }, { version: "0.6.1", commit: merge });
   assert.equal(kit.latestRefusal(), null, "the refusal line goes once a newer version is in");
-  assert.deepEqual(kit.line(), { current: { version: "0.6.1" }, refusal: null });
+  assert.deepEqual(kit.line(), { current: { version: "0.6.1" }, refusal: null, problem: null });
 
   // Both accepted kits stay servable: a session keeps the kit it started on.
   const old = kit.files(v051);
@@ -186,6 +186,81 @@ test("a source the Hub cannot read keeps the last kit and records the error", as
   assert.equal(gone.current().commit, v051);
   assert.match(gone.status().lastError, /^git fetch:/);
   assert.equal(log[0].event, "kit_check_failed");
+});
+
+test("a shallow copy as the source: the Hub takes its kit, follows it and deepens once the source has the history", async (t) => {
+  const w = gitWorld(t);
+  const v051 = w.push("main", KIT("0.5.1"));
+  const later = w.push("main", { "README.md": "# kit\nlater fix, same version\n" });
+  // A `git clone --depth 1` copy: fetching from it used to exit 0 with the ref refused ("shallow roots are not allowed to be updated").
+  const copy = join(w.root, "shallow");
+  w.git(w.root, "clone", "-q", "--depth", "1", `file://${w.bare}`, copy);
+  assert.equal(w.git(copy, "rev-parse", "--is-shallow-repository").trim(), "true");
+  const db = new DatabaseSync(":memory:");
+  const root = join(tmp(t), "kit");
+  let at = 1_000;
+  const log = [];
+  const kit = new HubKit(db, root, { source: copy, pin: null }, { now: () => (at += 1000), log: (line) => log.push(line) });
+  t.after(() => kit.stop());
+  await kit.refresh();
+  assert.equal(kit.status().lastError, null);
+  // D1 looks back only as far as the copy has history: its one commit says 0.5.1.
+  assert.deepEqual({ version: kit.current()?.version, commit: kit.current()?.commit }, { version: "0.5.1", commit: later });
+
+  // The copy moves to 0.6.0, still one commit deep: the Hub follows it.
+  const v060 = w.push("main", KIT("0.6.0"));
+  w.git(copy, "fetch", "-q", "--depth", "1", "origin", "main");
+  w.git(copy, "reset", "-q", "--hard", "FETCH_HEAD");
+  await kit.refresh();
+  assert.equal(kit.status().lastError, null);
+  assert.deepEqual({ version: kit.current().version, commit: kit.current().commit }, { version: "0.6.0", commit: v060 });
+  assert.equal(kit.files(later).version, "0.5.1", "the kit taken from the shallow copy stays servable");
+
+  // The full repository as the source again: the cache gets the history, and an older pin there is found.
+  const full = new HubKit(db, root, { source: w.bare, pin: v051 }, { now: () => (at += 1000), log: () => {} });
+  t.after(() => full.stop());
+  await full.refresh();
+  assert.equal(full.status().lastError, null);
+  assert.equal(existsSync(join(root, "cache.git", "shallow")), false);
+  assert.equal(full.current().commit, v051);
+  assert.deepEqual(log.map((l) => l.event), ["kit_accepted", "kit_accepted"]);
+});
+
+test("a check that fails before any kit was accepted says why on the new Story page, for the Hub's admin", async (t) => {
+  const w = gitWorld(t);
+  const missing = join(w.root, "missing.git");
+  let hubKit;
+  const h = await startTestHub(t, {
+    kit: (db) => (hubKit = new HubKit(db, join(tmp(t), "kit"), { source: missing, pin: null }, { log: () => {} })),
+  });
+  t.after(() => hubKit.stop());
+  const admin = await h.enter(h.store.bootstrapAdmin());
+  const adminMember = h.store.session(admin.cookie.split("=")[1]).member;
+  const be = h.store.addRepo(adminMember, "app-be", "git@github.example.com:team/app-be.git");
+  h.store.addOwner(adminMember, be, adminMember.id);
+  const link = h.store.link(h.store.pair(h.store.createLinkCode(adminMember, be), "https://github.example.com/team/app-be").token);
+  const { projectId } = h.board.createProject(link, "쿠폰 개편", [{ repoId: be, baseBranch: "main" }]);
+  const page = async () => (await h.call("GET", `/projects/${projectId}/new-story`, { cookie: admin.cookie })).text;
+
+  assert.ok(!(await page()).includes("확인하지 못했습니다"), "nothing to say before the first check");
+  await hubKit.refresh();
+  const line = hubKit.line();
+  assert.equal(line.current, null);
+  assert.match(line.problem, /^git fetch: .*missing\.git/);
+  const text = await page();
+  assert.ok(text.includes(`<p class="kitline wrap">${KIT_NONE}</p><p class="kitline muted wrap">허브가 kit 저장소를 확인하지 못했습니다: git fetch: `));
+  assert.ok(text.includes("허브 관리자는 kit 출처(PAZMO_HUB_KIT_SOURCE)와 고정(PAZMO_HUB_KIT_PIN)이 맞는지, 허브에서 그 저장소에 닿는지 확인하세요. 설정을 고쳤으면 허브를 다시 띄우세요. 그 밖에는 허브가 10분마다 다시 확인합니다.</p>"));
+  assert.equal(kitProblemLine("x".repeat(600)).includes(`${"x".repeat(500)}…. `), true, "a long reason is cut");
+  assert.equal(kitProblemLine("이유입니다.").startsWith("허브가 kit 저장소를 확인하지 못했습니다: 이유입니다. 허브 관리자는"), true);
+
+  // A kit in the source: the version line, and the reason is gone.
+  w.push("main", KIT("0.5.1"));
+  const { renameSync } = await import("node:fs");
+  renameSync(w.bare, missing);
+  await hubKit.refresh();
+  const after = await page();
+  assert.ok(after.includes('<p class="kitline wrap"><b>kit 0.5.1로 진행합니다</b></p>'));
+  assert.ok(!after.includes("확인하지 못했습니다"));
 });
 
 test("a kit with a symbolic link is refused rather than served without it", async (t) => {

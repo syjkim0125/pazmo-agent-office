@@ -11,7 +11,7 @@
 import { avatar, esc, inColumn, info, layout, macLine, say, tone, tonePill, type Chrome, type Tone } from "./pages.ts";
 import { planStateLabel, planStateText } from "./plan-pages.ts";
 import type { PlanCard } from "./plan-store.ts";
-import { kitCardAsk, kitCardTone, kitCardWord } from "./kit-plan-pages.ts";
+import { kitCardAsks, kitCardRepo, kitCardTone, kitCardWord } from "./kit-plan-pages.ts";
 import type { KitPlanCard } from "./kit-plan-store.ts";
 import type { MacBadge, Member } from "./store.ts";
 import type { BoardCard, BoardProject, BoardStory } from "./story-store.ts";
@@ -206,9 +206,9 @@ const planTone = (me: Member, x: PlanCard): Tone => {
 const planCard = (me: Member) => (x: PlanCard) =>
   `<li class="scard draft"><p class="kind">웹 기획</p><a class="stitle" href="/plans/${esc(x.id)}">${esc(x.title)}</a><p>${pill(planStateLabel(x.state, x.leased), planTone(me, x))}</p><p class="speople"><span class="lead">${avatar(x.pl)}PL ${esc(x.pl.name)}</span></p></li>`;
 
-/** The repo a kit plan's running share is in, after its title. */
-const kitRepo = (x: KitPlanCard) => (x.state === "running" && x.current ? x.current.repoName : null);
-/** A kit plan (F4): a draft in 기획 중 like a web plan, its word the running share's stage, with that share's repo. */
+/** The repo after a kit plan's title: the running share's, or the one whose merge failed (F7). */
+const kitRepo = kitCardRepo;
+/** A kit plan (F4): a draft in 기획 중 like a web plan, its word the running share's stage (or 머지 실패, F7), with that share's repo. */
 const kitPlanCard = (me: Member) => (x: KitPlanCard) => {
   const repo = kitRepo(x);
   return `<li class="scard draft"><p class="kind">웹 기획</p><a class="stitle" href="/plans/${esc(x.id)}">${esc(x.title)}</a><p>${pill(kitCardWord(x), kitCardTone(me, x))}</p>${repo ? `<p class="sprog">${esc(repo)} 레포 몫</p>` : ""}<p class="speople"><span class="lead">${avatar(x.pl)}PL ${esc(x.pl.name)}</span></p></li>`;
@@ -249,13 +249,14 @@ function waitingOnMe(me: Member, v: BoardView, f: Filters): string {
     const why = t === "stop" ? STOPPED_PLAN : planStateText({ state: x.state, leased: x.leased, isPl: true, story: null });
     if (x.pl.id === me.id && (t === "need" || t === "stop")) items.push({ rank: t === "stop" ? 0 : 1, tone: t, word: planStateLabel(x.state, x.leased), why, link: waitLink(`/plans/${x.id}`, x.title) });
   }
-  // A kit plan of theirs whose split waits for 이대로 시작, whose share waits for their answer, 계획 승인 or final review, or that stopped (F4).
+  // A kit plan of theirs whose split waits for 이대로 시작, whose share waits for their answer, 계획 승인 or final review, or that stopped (F4),
+  // and one with a failed merge of an accepted share (F7), done or not, beside what its running share asks.
   for (const x of v.kitPlans ?? []) {
-    const ask = kitCardAsk(x);
-    if (x.pl.id !== me.id || !ask) continue;
-    const repo = kitRepo(x);
-    const link = `<a href="/plans/${esc(x.id)}"><b>${esc(x.title)}</b>${repo ? ` <span class="muted">${esc(repo)}</span>` : ""}</a>`;
-    items.push({ rank: ask.tone === "stop" ? 0 : 1, tone: ask.tone, word: kitCardWord(x), why: ask.why, link });
+    if (x.pl.id !== me.id) continue;
+    for (const ask of kitCardAsks(x)) {
+      const link = `<a href="/plans/${esc(x.id)}"><b>${esc(x.title)}</b>${ask.repo ? ` <span class="muted">${esc(ask.repo)}</span>` : ""}</a>`;
+      items.push({ rank: ask.tone === "stop" ? 0 : 1, tone: ask.tone, word: ask.word, why: ask.why, link });
+    }
   }
   if (!items.length) return "";
   // A stable sort keeps the board's order inside a kind; a kind's row stands where its first item falls.
