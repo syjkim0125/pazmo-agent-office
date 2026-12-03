@@ -87,6 +87,13 @@ if (mode === "plan") {
   writeDoc("add-login.review.md", "# 최종 리뷰\n\n---\nStatus: Draft\n");
   git("add", "-A");
   git("commit", "-q", "-m", "review");
+} else if (mode === "small") {
+  // kit 0.5.x small work: its plan approved without asking, built and committed, no final review file (F6).
+  git("checkout", "-q", "-b", "story/add-login");
+  writeDoc("add-login.md", "# 로그인 추가\n\n---\nSize: small\nStatus: Approved (small, not asked)\n");
+  writeFileSync(join(work, "login.txt"), "login\n");
+  git("add", "-A");
+  git("commit", "-q", "-m", "small work");
 } else if (mode === "accepted") {
   writeDoc("add-login.review.md", "# 최종 리뷰\n\n7. 수락\n\n---\nStatus: Accepted\n");
   git("add", "-A");

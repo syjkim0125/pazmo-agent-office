@@ -22,6 +22,8 @@ import {
   readKitStage,
 } from "../src/team/kit-session.ts";
 import { extractTree, fetchInto, startLocalBranch } from "../src/team/branch.ts";
+import { KIT_REPORT_DOC_PATH } from "../src/hub/kit-plan-protocol.ts";
+import { execFileSync } from "node:child_process";
 
 const KIT = fileURLToPath(new URL("./fixtures/kit-0.5.2", import.meta.url));
 const FAKE = fileURLToPath(new URL("./fixtures/fake-kit-claude.mjs", import.meta.url));
@@ -232,6 +234,8 @@ function fakeDocker({ unsafe = null, logDir, work, env = {} }) {
   const networks = new Set();
   let n = 0;
   let mode = "talk";
+  /** What `git status --porcelain` in the kit container says after a turn (F6). */
+  let status = "";
   const ok = (stdout = "") => ({ exitCode: 0, signal: null, error: null, timedOut: false, stdout, stderr: "" });
   const val = (a, k) => a[a.indexOf(k) + 1];
   const run = async (args) => {
@@ -286,6 +290,16 @@ function fakeDocker({ unsafe = null, logDir, work, env = {} }) {
       }
       case "ps":
         return ok("");
+      case "exec":
+        return args.includes("status") ? ok(status) : ok();
+      case "run": {
+        // The export container: git bundle over the work copy, as its mounts map onto the share's folder.
+        const at = args.indexOf("bundle");
+        if (at < 0) return ok();
+        const share = join(work(), "..");
+        execFileSync("git", ["-C", work(), "bundle", "create", "--quiet", join(share, "out", "kit.bundle"), args.at(-1)]);
+        return ok();
+      }
       default:
         return ok();
     }
@@ -314,6 +328,7 @@ function fakeDocker({ unsafe = null, logDir, work, env = {} }) {
     spawned,
     networks,
     setMode: (m) => (mode = m),
+    setStatus: (s) => (status = s),
     removed: () => calls.filter((c) => c[0] === "rm").map((c) => c.at(-1)),
   };
 }
@@ -341,7 +356,7 @@ function setup(t, o = {}) {
     docker: fake.docker,
     kitFiles: async (commit) => kitFilesOf(KIT, "0.5.2", commit),
     git: kitGit({
-      urlOf: (id) => (id === "repo-unknown" ? null : url),
+      urlOf: (id, remote) => (id === "repo-unknown" ? null : remote === "github.example.com/team/locked" ? "file:///no/such/repo.git" : url),
       fetchInto: (target, u, ref) => fetchInto(target, u, ref, gitEnv),
       startLocalBranch: (dir, b, sha, u) => startLocalBranch(dir, b, sha, u, gitEnv),
       extractTree: (checkout, sha, target) => extractTree(checkout, sha, target, gitEnv),
@@ -456,6 +471,81 @@ test("E3/E4/E5: a share's session runs turn by turn in fresh containers and keep
   assert.match(w.git(w.bare, "branch", "--list"), /^\* main\n.*story\/be-api\n?$/s, "nothing was pushed to the origin");
 });
 
+test("F6: small work's committed turn is its final review, the kit's report as its text; a dirty tree or a medium plan is not", async (t) => {
+  const { w, root, sessions, fake } = setup(t);
+  const s = share({ position: 1 });
+  await sessions.prepare(s);
+  fake.setMode("talk");
+  assert.equal((await sessions.runTurn(s, null)).stage, "talking", "no commit yet: talking");
+  fake.setStatus(" M login.txt\n");
+  fake.setMode("small");
+  const dirty = await sessions.runTurn(s, "진행하세요");
+  assert.equal(dirty.stage, "building", "a work tree with changes left is not a finished share");
+  fake.setStatus("");
+  fake.setMode("talk");
+  const small = await sessions.runTurn(s, "커밋했나요?");
+  assert.equal(small.stage, "review");
+  assert.deepEqual(small.review, { path: KIT_REPORT_DOC_PATH, text: "kit says (talk)" });
+  assert.equal(small.plan.path, "docs/stories/add-login.md");
+  assert.equal(small.commit, w.git(join(root, "team", "kit-sessions", "share-1", "work"), "rev-parse", "HEAD").trim());
+  const statusCall = fake.calls.find((c) => c[0] === "exec" && c.includes("status"));
+  assert.ok(statusCall, "git status ran in the kit container, never in the Office (D25)");
+
+  // The bundle of the work copy for the push (D7): git in a networkless container, the work copy read-only.
+  const out = await sessions.exportHead("share-1");
+  assert.equal(out.branch, "story/add-login");
+  assert.equal(out.commit, small.commit);
+  assert.ok(existsSync(out.bundle));
+  const exp = fake.calls.find((c) => c[0] === "run");
+  assert.equal(exp[exp.indexOf("--network") + 1], "none");
+  assert.ok(exp.includes("--read-only") && exp.includes("--rm"));
+  const mounts = exp.flatMap((a, i) => (a === "--mount" ? [exp[i + 1]] : []));
+  assert.deepEqual(mounts, [
+    "type=volume,src=pazmo-office-data,dst=/work/fe,readonly,volume-subpath=team/kit-sessions/share-1/work",
+    "type=volume,src=pazmo-office-data,dst=/kit-out,volume-subpath=team/kit-sessions/share-1/out",
+  ]);
+  await sessions.drop("share-1");
+  assert.equal(existsSync(join(root, "team", "kit-sessions", "share-1")), false);
+});
+
+test("F6 read from the files: a medium plan approved and building stays building; no plan and a commit is a review", (t) => {
+  const w = gitWorld(t);
+  const work = w.repo;
+  const base = w.git(work, "rev-parse", "HEAD").trim();
+  const end = (clean = true) => ({ base, clean, report: "끝났습니다." });
+  assert.equal(readKitStage(work, [], end()).stage, "talking", "no commit beyond the base");
+  w.git(work, "checkout", "-q", "-b", "story/x");
+  writeFileSync(join(work, "x.txt"), "x\n");
+  w.git(work, "add", "-A");
+  w.git(work, "commit", "-q", "-m", "x");
+  const direct = readKitStage(work, [], end());
+  assert.equal(direct.stage, "review", "the direct lane: no plan file, committed");
+  assert.equal(direct.review.text, "끝났습니다.");
+  assert.equal(readKitStage(work, [], end(null)).stage, "talking", "a tree that could not be checked is not a review");
+  assert.equal(readKitStage(work, []).stage, "talking", "without the turn's end there is no F6");
+  mkdirSync(join(work, "docs", "stories"), { recursive: true });
+  writeFileSync(join(work, "docs", "stories", "x.md"), "# x\nSize: medium\nStatus: Approved\n");
+  assert.equal(readKitStage(work, [], end()).stage, "building");
+  writeFileSync(join(work, "docs", "stories", "x.md"), "# x\nSize: small\nStatus: Draft\n");
+  assert.equal(readKitStage(work, [], end()).stage, "plan", "a plan awaiting approval is never a review");
+});
+
+test("the first request of a later share puts an earlier share's kit report in words when it has no review file (F6, E5)", () => {
+  const text = kitFirstRequest(
+    share({
+      earlier: [
+        {
+          position: 1, repo: { id: "repo-be", name: "be", baseBranch: "main", remote: "github.example.com/team/be" }, text: "API", commit: "d".repeat(40),
+          plan: { path: "docs/stories/api.md", text: "Status: Approved (small, not asked)" },
+          review: { path: KIT_REPORT_DOC_PATH, text: "작은 작업(바로 진행): 없음 → API 있음" },
+        },
+      ],
+    }),
+  );
+  assert.match(text, /- 1\. be \(\/prev\/be\): 커밋 d{40}, 계획 \/prev\/be\/docs\/stories\/api\.md, 최종 리뷰 파일 없음\(kit의 보고는 아래\) — API/);
+  assert.match(text, /1\. be의 kit 보고\(최종 리뷰\):\n작은 작업\(바로 진행\): 없음 → API 있음$/);
+});
+
 test("E11: a hook that is not the kit's stops the session, before the turn or during it", async (t) => {
   const listed = setup(t, { hooks: [...kitListing(), { event: "Stop", source: "policySettings", type: "command", commandText: "x" }] });
   await listed.sessions.prepare(share());
@@ -516,6 +606,11 @@ test("prepare says which earlier repo this Office cannot fetch", async (t) => {
     earlier: [{ position: 1, repo: { id: "repo-unknown", name: "be", baseBranch: "main" }, text: "x", commit: "d".repeat(40), plan: null, review: null }],
   });
   await assert.rejects(sessions.prepare(s), { code: "KIT_REPO_UNKNOWN", message: /레포 be의 주소/ });
+  // F5: the Hub's address of the earlier repo is fetched with this Mac's git login; one it cannot read says so.
+  const locked = share({
+    earlier: [{ position: 1, repo: { id: "repo-be", name: "be", baseBranch: "main", remote: "github.example.com/team/locked" }, text: "x", commit: "d".repeat(40), plan: null, review: null }],
+  });
+  await assert.rejects(sessions.prepare(locked), { code: "KIT_EARLIER_UNREADABLE", message: /앞 레포 be의 수락 커밋 ddddddd을 받지 못했습니다/ });
 });
 
 test("the first request of a first share names no earlier repo", () => {

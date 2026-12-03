@@ -8,11 +8,30 @@ import { openLeanDb } from "../lean/schema.ts";
 import { printable, readLinkConfig } from "../runtime/hub-link.ts";
 import type { LiveConfig } from "../runtime/live.ts";
 import { keptClaudeBlock, loadRunnerCatalog } from "../runtime/runner-settings.ts";
-import { CONTAINER_HOME, CONTAINER_PATH, inOfficeContainer, readClaudeToken } from "../runtime/container.ts";
+import { CONTAINER_DOCKER_SOCKET, CONTAINER_HOME, CONTAINER_PATH, inOfficeContainer, readClaudeToken } from "../runtime/container.ts";
 import { createContainerRunnerCheck } from "../runtime/container-runner.ts";
 import type { ContainerRunnerDeps, ContainerRunnerKind } from "../runtime/container-runner.ts";
 import type { RunnerCatalog } from "../runtime/runner-settings.ts";
-import { STORY_CHECKOUT, checkoutStoryBase, prepareStoryMerge, pushDevBranch, revertDevMerge, storyBaseTip } from "./branch.ts";
+import {
+  STORY_CHECKOUT,
+  checkoutStoryBase,
+  extractTree,
+  fetchInto,
+  fetchKitBundle,
+  isAncestor,
+  prepareStoryMerge,
+  pushDevBranch,
+  pushKitBranch,
+  readGitAuthor,
+  revertDevMerge,
+  startLocalBranch,
+  storyBaseTip,
+} from "./branch.ts";
+import { dockerClient } from "../runners/container-verifier.ts";
+import { createKitLane, createKitPublish, kitRepoUrl } from "./kit-lane.ts";
+import type { KitLane, KitLaneRepo, KitPublish } from "./kit-lane.ts";
+import { createKitSessions, kitGit } from "./kit-session.ts";
+import type { KitDocker, KitSessions } from "./kit-session.ts";
 import { branchOps, createExecutor, prOps } from "./executor.ts";
 import type { BranchOps, Executor, PrOps } from "./executor.ts";
 import { GH_RERUN_INSTALL, ghStatus, remoteHost } from "./gh.ts";
@@ -38,7 +57,7 @@ import { createStoryChecker } from "./story-check.ts";
 import type { StoryCheckGit, StoryChecker } from "./story-check.ts";
 import { createStoryFinisher } from "./story-finish.ts";
 import type { FinishGit, FinishLane, FinishPr, StoryFinisher } from "./story-finish.ts";
-import { closeDevPr, closeStoryPr, ensureDevPr, ensureStoryPr, mergeStoryPr, viewDevPr, viewStoryPr } from "./pr.ts";
+import { closeDevPr, closeStoryPr, ensureDevPr, ensureKitPr, ensureStoryPr, mergeKitPr, mergeStoryPr, viewDevPr, viewStoryPr } from "./pr.ts";
 import { createStoryDev } from "./story-dev.ts";
 import type { DevGit, DevPrApi, StoryDev } from "./story-dev.ts";
 import { openTeamStore, waitingOf } from "./store.ts";
@@ -144,6 +163,10 @@ export type TeamConfig = {
    * PR steps of `pr.ts` with `host`. */
   devGit?: DevGit;
   devPr?: DevPrApi;
+  /** Tests only: a kit share's session runner and its push and merge (hub-story-runs-on-kit T7); default
+   * `createKitSessions` on the Office VM's docker and `createKitPublish` with `host`'s git and gh. */
+  kitSessions?: Pick<KitSessions, "prepare" | "runTurn" | "drop">;
+  kitPublish?: KitPublish;
   /** The gh login for a Git host; default: `gh auth status --hostname` with `host`'s PATH and HOME. */
   ghOf?: (host: string) => Promise<GhResult>;
   /** The person's own HOME and PATH (and ssh agent) for the host git and gh of a Story Task; default: this
@@ -379,6 +402,8 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
   /** The PL Office's merge of a locally approved Story (D48), made with the planner (live only). */
   let finisher: StoryFinisher | undefined;
   let devWork: StoryDev | undefined;
+  /** The executor's kit shares (hub-story-runs-on-kit T7), made with the planner (live only). */
+  let kitLane: KitLane | undefined;
   const timers: ReturnType<typeof setInterval>[] = [];
   let stopped = false;
   let store: TeamStore | undefined;
@@ -403,6 +428,7 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
       stopTimers();
       planner?.stop();
       kitSplitter?.stop();
+      kitLane?.stop();
       gate.stop();
       let failure: unknown;
       for (const result of await Promise.allSettled(engines.map(async (engine) => engine.office?.close())))
@@ -668,7 +694,7 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
         detail: runnersKind ? `claude: ${runnersKind}` : runnersWaiting.length ? `${runnersWaiting.join(", ")}: not_ready` : "not_ready",
         until: null,
       };
-    if (gate.busy() || planner?.active() || kitSplitter?.active() || checker?.active() || finisher?.active() || devWork?.active() || (open !== null && open.phase !== "failed"))
+    if (gate.busy() || planner?.active() || kitSplitter?.active() || kitLane?.active() || checker?.active() || finisher?.active() || devWork?.active() || (open !== null && open.phase !== "failed"))
       return { state: "working", detail: null, until: null };
     return { state: "idle", detail: null, until: null };
   }
@@ -722,6 +748,7 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
     !claimTicking &&
     !planner?.active() &&
     !kitSplitter?.active() &&
+    !kitLane?.active() &&
     !checker?.active() &&
     !finisher?.active() &&
     !devWork?.active() &&
@@ -731,7 +758,7 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
    * Task's open record waits for its PL and runs nothing, so it does not keep the Office on its old version. */
   const updateIdle = (): boolean => {
     if (stopped || claimTicking || ex.busy() || gate.busy()) return false;
-    if (planner?.active() || kitSplitter?.active() || checker?.active() || finisher?.active() || devWork?.active()) return false;
+    if (planner?.active() || kitSplitter?.active() || kitLane?.active() || checker?.active() || finisher?.active() || devWork?.active()) return false;
     const open = teamStore.openClaim();
     return open === null || open.phase === "failed";
   };
@@ -983,6 +1010,79 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
         log,
       })
     : undefined;
+  // The executor's kit shares (hub-story-runs-on-kit T7), only when live: a turn runs in the background, beside the other
+  // lanes (it may take two hours, D28), and starts where a plan step could, apart from Task runs.
+  if (live) {
+    /** The ready repos with a plan link: a share comes through the link of its own repo. */
+    const kitLanes = (): KitLaneRepo[] =>
+      planLanes().map((l) => ({ project: l.project, repoId: l.repoId, remote: engineOf(l.project).remote, link: l.link }));
+    const sessions = c.kitSessions ?? defaultKitSessions(kitLanes);
+    kitLane = createKitLane({
+      lanes: kitLanes,
+      sessions,
+      publish:
+        c.kitPublish ??
+        createKitPublish({
+          sessions: sessions as KitSessions,
+          git: {
+            fetchKitBundle: (target, bundle) => fetchKitBundle(target, bundle, hostEnv),
+            isAncestor: (dir, a, b) => isAncestor(dir, a, b, hostEnv),
+            pushKitBranch: (dir, url, sha, branch) => pushKitBranch(dir, url, sha, branch, hostEnv),
+          },
+          pr: {
+            ensure: (remote, p) => ensureKitPr(remote, p, hostEnv),
+            merge: (remote, p) => mergeKitPr(remote, p, hostEnv),
+          },
+        }),
+      canStart: () => live && !held() && !stopped && runnersUsable(),
+      recheckMs,
+      log,
+      now: c.now,
+    });
+  }
+  /** The kit session runner on the Office VM's docker (only in the Office image: elsewhere a turn says so). */
+  function defaultKitSessions(kitLanes: () => KitLaneRepo[]): KitSessions {
+    let client: ReturnType<typeof dockerClient> | null = null;
+    const docker = (): ReturnType<typeof dockerClient> => {
+      if (!inOfficeContainer())
+        fail("KIT_NEEDS_CONTAINER", "kit 세션은 컨테이너로 도는 Office에서만 실행됩니다. Office를 컨테이너로 다시 설치하세요.");
+      return (client ??= dockerClient(CONTAINER_DOCKER_SOCKET));
+    };
+    const kitDocker: KitDocker = {
+      run: (args, timeoutMs, maxBytes, signal) => docker().run(args, timeoutMs, maxBytes, signal),
+      spawn: (args, extra) => docker().spawn(args, extra),
+    };
+    const remoteOf = (repoId: string) => kitLanes().find((l) => l.repoId === repoId)?.remote ?? null;
+    return createKitSessions({
+      root: c.root,
+      docker: kitDocker,
+      kitFiles: (commit) => {
+        const via = planLanes()[0]?.link;
+        return via ? via.kitFiles(commit) : Promise.reject(Object.assign(new Error("HUB_NO_LINK"), { code: "HUB_NO_LINK" }));
+      },
+      git: kitGit({
+        // The share's own repo is this Office's registered one; an earlier repo is fetched from the Hub's address of it (F5).
+        urlOf: (repoId, remote) => {
+          const own = remoteOf(repoId);
+          return own ? kitRepoUrl(own) : remote ? kitRepoUrl(remote) : null;
+        },
+        fetchInto: (target, url, ref) => fetchInto(target, url, ref, hostEnv),
+        startLocalBranch: (dir, branch, sha, url) => startLocalBranch(dir, branch, sha, url, hostEnv),
+        extractTree: (checkout, sha, target) => extractTree(checkout, sha, target, hostEnv),
+      }),
+      gitHosts: (share) => {
+        const own = remoteOf(share.repo.id);
+        if (!own) return [];
+        try {
+          return [remoteHost(own)];
+        } catch {
+          return [];
+        }
+      },
+      author: () => readGitAuthor(hostEnv),
+      log,
+    });
+  }
   // The PL's Story check (D47), only when live and where a Task could run (runners ready, no record open, no run, no
   // restart held, the executor's drive idle): whatever the PL's 자동으로 일하기 says. A paused Office takes no new
   // check but goes on with one it holds, so that claim does not sit held without a heartbeat.
@@ -1016,6 +1116,10 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
       if (stopped) return;
       // Then a dev PR the PL asked for, or one to follow (D50); a tick that pushed or opened one claims nothing.
       if (devWork && (await devWork.tick()).ran) return;
+      if (stopped) return;
+      // Then a kit share this Office executes: its turn or merge only starts here and runs in the background, so the
+      // claim goes on in the same tick.
+      if (kitLane) await kitLane.tick();
       if (stopped) return;
       return await scheduler.tick();
     } finally {
@@ -1053,6 +1157,8 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
     return scheduler.beat();
   });
   every(recheckMs, "repo check", recheckLanes);
+  // The kit shares' leases, while a turn runs or the PL has the turn.
+  if (kitLane) every(c.beatMs ?? BEAT_MS, "kit share heartbeat", () => kitLane!.beat());
   if (live) every(c.driveMs ?? DRIVE_MS, "drive", () => ex.drive());
   // A connected Mac: its presence at once and every beat (nothing without a Mac link), its repo set every recheck.
   let firstChecked = firstCheck === null;
@@ -1104,6 +1210,7 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
       stopTimers();
       planner?.stop();
       kitSplitter?.stop();
+      kitLane?.stop();
       checker?.stop();
       finisher?.stop();
       devWork?.stop();

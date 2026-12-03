@@ -392,3 +392,67 @@ export async function closeDevPr(remote: string, pr: { number: number; comment: 
   await gh(env, ["pr", "close", String(pr.number), "-R", remote, "--comment", pr.comment]);
   return "OPEN";
 }
+
+// hub-story-runs-on-kit D7: the PR of an accepted kit share, its kit branch into the repo's base branch. Never a branch
+// of the old engine's Stories, never a base branch into itself.
+function checkKitPr(base: string, head: string): void {
+  const plain = (name: string) => BASE_NAME.test(name) && !/\.\.|\/\/|\/$|\.$|\.lock(\/|$)/.test(name);
+  if (!plain(head) || head.startsWith("feature/story-")) fail("INVALID", "A kit PR's head must be the kit share's own branch.");
+  if (!plain(base) || base.startsWith("feature/story-")) fail("INVALID", "A kit PR's base must be the repo's base branch.");
+  if (head === base) fail("INVALID", "A kit PR's head and base must differ.");
+}
+
+/** The open PR of a kit share's branch into its base branch, else one merged at `headSha` (a restart after its merge),
+ * else a new one; a fork's PR is never it. */
+export async function ensureKitPr(
+  remote: string,
+  p: { base: string; head: string; headSha: string; title: string; body: string },
+  env: GhEnv,
+): Promise<PullRequest> {
+  checkRemote(remote);
+  checkKitPr(p.base, p.head);
+  checkText(p);
+  if (!OBJECT_ID.test(p.headSha)) fail("INVALID", "A kit PR needs the accepted commit's full id.");
+  const live = async () => {
+    const listed = parseJson(
+      await gh(env, [
+        "pr", "list", "-R", remote, "--head", p.head, "--base", p.base, "--state", "all",
+        "--json", "number,url,state,mergeCommit,headRefOid,isCrossRepository",
+      ]),
+    );
+    if (!Array.isArray(listed)) return fail("GH_FAILED", "gh returned a list that could not be read.");
+    const own = listed.filter((o) => (o as { isCrossRepository?: unknown })?.isCrossRepository !== true);
+    const head = (o: unknown) => String((o as { headRefOid?: unknown })?.headRefOid ?? "").toLowerCase();
+    const found =
+      own.find((o) => (o as { state?: unknown })?.state === "OPEN") ??
+      own.find((o) => (o as { state?: unknown })?.state === "MERGED" && head(o) === p.headSha);
+    return found ? pullRequest(found) : null;
+  };
+  const existing = await live();
+  if (existing) return existing;
+  await gh(env, ["pr", "create", "-R", remote, "--base", p.base, "--head", p.head, "--title", p.title, "--body", p.body]);
+  return (await live()) ?? fail("GH_FAILED", "gh created a pull request that could not be found again.");
+}
+
+/** Merges a kit share's PR with a merge commit, only while its head is still `headSha` (the accepted commit), and returns
+ * the merge commit; a PR merged at that commit already is not merged again. A refusal is GH_FAILED with gh's reason. */
+export async function mergeKitPr(
+  remote: string,
+  pr: { number: number; headSha: string; base: string; head: string },
+  env: GhEnv,
+): Promise<{ mergeCommit: string }> {
+  checkRemote(remote);
+  checkKitPr(pr.base, pr.head);
+  if (!Number.isInteger(pr.number) || pr.number < 1) fail("INVALID", "A PR number must be a positive integer.");
+  if (!OBJECT_ID.test(pr.headSha)) fail("INVALID", "A merge needs the PR head's full commit id.");
+  const none = () => fail("GH_FAILED", `Pull request #${pr.number} has no merge commit (a merge queue may be holding it).`);
+  const before = await viewPr(remote, pr.number, "state,mergeCommit,baseRefName,headRefName,headRefOid", env);
+  if (before.base !== pr.base || before.head !== pr.head) fail("INVALID", `Pull request #${pr.number} is not this kit share's PR.`);
+  if (before.state === "MERGED") {
+    if (before.headOid !== pr.headSha.toLowerCase()) fail("INVALID", `Pull request #${pr.number} was merged at another commit.`);
+    return { mergeCommit: before.mergeCommit ?? none() };
+  }
+  await gh(env, ["pr", "merge", String(pr.number), "-R", remote, "--merge", "--match-head-commit", pr.headSha]);
+  const after = await viewPr(remote, pr.number, "mergeCommit", env);
+  return { mergeCommit: after.mergeCommit ?? none() };
+}

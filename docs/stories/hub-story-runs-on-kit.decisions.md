@@ -237,6 +237,46 @@ D28. 허용 목록(H2, D3)의 주소는 `api.anthropic.com`, `registry.npmjs.org
 - To reverse: cheap
 - Kept true by: tests/team-kit-session.test.mjs (proxy, E3/E4/E5)
 
+D29. 실행 Office의 kit 레인은 claim tick마다 그 레포의 링크로 레포 몫을 묻고, 차례와 머지는 백그라운드에서 한 번에 하나만 돌린다. 리스는 1분마다 heartbeat로 유지하고, PL이 차례를 가진 동안은 heartbeat만으로 차례가 돌아왔는지 본다. kit 차례가 도는 동안에도 같은 tick의 다른 일(기획 단계, 레포 나누기, Story 검사·머지, Task 가져가기)은 그대로 돈다.   Status: proposed
+- Chosen: 위와 같다. kit 차례나 머지가 도는 동안 Office는 일하는 중이라 재시작·버전 바꾸기를 기다린다. kit 차례는 Task 실행과 같은 VM에서 동시에 돌 수 있다(4 GB·CPU 2개, D28).
+- Instead of: claim tick 안에서 차례를 끝까지 기다리기(최대 2시간 동안 다른 일이 멈춤); Task 실행과 kit 차례를 한 번에 하나로 묶기(Task가 이어지면 kit 차례가 밀림).
+- Because: E3("몇 분 안에 첫 말"), D28(한 차례 2시간), E9(Mac이 켜지면 이어서).
+- You would notice it is wrong if: kit 차례가 도는 동안 같은 Mac의 Task·Story 검사가 멈추거나, Task와 kit 차례가 함께 돌 때 VM 메모리가 모자라 둘 중 하나가 실패한다.
+- To reverse: cheap
+- Kept true by: tests/team-kit-lane.test.mjs (E3/E4), tests/team-office.test.mjs (T7 claim tick)
+
+D30. Office가 스스로 시작하는 차례(PL의 다시 하기, 차례 중에 Office가 꺼졌다 켜짐)는 kit 세션이 이미 시작됐으면 "Office: 앞 차례가 끝나지 못해 이어서 합니다. 멈춘 곳부터 이어서 하세요."와, 끝나지 못한 차례에 PL이 보낸 말이 있으면 그 말을 함께 보낸다. 그 글은 Office의 말로 대화에 남는다. 실패 이유는 첫 줄에 PL이 읽는 문장(실행기나 준비 단계의 문장), 다음 줄에 코드다. 허브가 답하지 않아 세션을 준비하지 못한 것은 실패로 알리지 않고 다음 tick에 다시 한다.   Status: proposed
+- Chosen: 위와 같다. 차례 결과를 허브에 보내지 못하면 차례를 다시 돌리지 않고 같은 결과를 다음 tick에 다시 보낸다(최대 3번, 레포 나누기와 같다).
+- Instead of: 다시 하기에 kit에 아무것도 보내지 않기(세션이 시작됐으면 claude에 보낼 말이 없다); PL의 말을 다시 보내지 않기(그 말이 claude에 닿지 못했을 수 있다).
+- Because: 품질 기준 states("멈춤(이유와 다시 하는 법, 쓴 답은 남음)"), E9.
+- You would notice it is wrong if: 다시 하기 뒤 kit가 같은 질문을 처음부터 다시 하거나, 실패 칸의 첫 줄이 PL이 무엇을 할지 말하지 않는다.
+- To reverse: cheap
+- Kept true by: tests/team-kit-lane.test.mjs (kitNudge, kitReport, a report sent again)
+
+D31. 수락한 레포 몫(D7)은 수락 차례가 끝나면 허브에 accepted를 알리기 전에 브랜치부터 올린다. 작업 사본의 이력은 네트워크 없는 컨테이너의 git이 bundle로 꺼내고, Office는 그 파일만 자기 저장소로 받아 사람의 git 로그인으로 `<kit 브랜치>-<몫 id 앞 8자>`(kit 브랜치가 없거나 기준 브랜치면 `kit/<몫 id 앞 8자>`)에 강제 없이 push한다. PR은 제목 "<Story 제목> · <레포>", 한국어 본문으로 열고, 수락한 커밋 그대로(--match-head-commit) merge commit으로 머지한다. 머지된 몫과 취소된 기획의 몫은 그 Mac의 세션 폴더(작업 사본)를 지운다.   Status: proposed
+- Chosen: 위와 같다. 머지가 거절되면(보호 규칙, 필요한 리뷰·검사) PR 주소와 gh의 이유로 머지 실패가 되고 PL의 다시 하기가 같은 PR을 다시 머지한다. 머지에 실패한 몫의 작업 사본은 다시 하기를 위해 남는다.
+- Instead of: kit 브랜치 이름 그대로(두 기획의 kit가 같은 `story/<slug>`를 쓰면 두 번째 push가 거절됨); 머지 때 push(다음 레포 몫의 Office가 그 커밋을 받지 못함, F5); Office가 작업 사본 폴더에서 git을 돌려 push(D25).
+- Because: D7, D18(수락하면 머지를 기다리지 않고 다음 몫 시작), D25, E5.
+- You would notice it is wrong if: 수락했는데 다음 레포 몫이 "앞 레포 …의 수락 커밋을 받지 못했습니다"로 멈추거나, GitHub에 그 레포 몫의 브랜치·PR이 없다.
+- To reverse: costly (GitHub에 남은 브랜치와 머지)
+- Kept true by: tests/team-kit-lane.test.mjs (E5, D7 on real git), tests/team-kit-session.test.mjs (F6 … exportHead)
+
+D32. F6를 이렇게 만든다: 리뷰 파일이 없고, 승인을 기다리는 계획이 없으며(계획 파일이 없거나 `Status: Approved (small…`), 차례가 끝날 때 kit 컨테이너 안의 `git status`가 깨끗하고, 기준 커밋 뒤에 커밋이 있으면 그 차례의 kit 말을 최종 리뷰로 본다. 그 리뷰의 경로 칸은 "kit의 보고(최종 리뷰 파일 없음)"이다. 그 리뷰에 PL이 수락하면 그 차례의 커밋으로 accepted가 되고 리뷰 글은 PL이 본 그대로 남는다. 다음 레포 몫의 첫 요청에는 그 보고 글이 16 KiB까지 들어간다.   Status: proposed
+- Chosen: 위와 같다. 중간·큰 계획이 승인되어 만드는 중인 차례는 커밋이 있어도 `building`이다(그 kit는 최종 리뷰 파일을 쓴다).
+- Instead of: 승인된 모든 계획에 같은 규칙(중간 작업이 만드는 중에 질문하면 최종 리뷰로 잘못 읽음); 작은 작업을 kit 기획에서 빼기.
+- Because: F6 답(작은 작업과 계획 없는 직접 진행), E4, E5, D5.
+- You would notice it is wrong if: 작은 작업이 끝났는데 수락 버튼이 안 보이거나, 중간 작업이 만드는 중에 수락 버튼이 나온다.
+- To reverse: cheap
+- Kept true by: tests/team-kit-session.test.mjs (F6), tests/team-kit-lane.test.mjs (F6)
+
+D33. F5를 이렇게 만든다: 허브의 레포 몫 기록에서 앞 레포마다 허브가 가진 레포 주소(`host/path`, 소문자)를 함께 준다. 실행 Office는 자기 레포가 아니면 `https://<주소>.git`에서 수락 커밋을 사람의 git 로그인으로 받는다. 받지 못하면 "이 Mac의 git 로그인으로 앞 레포 <이름>의 수락 커밋 <7자리>을 받지 못했습니다: <git의 이유>. 앞 레포 몫의 머지 결과를 확인한 뒤 다시 하기를 누르세요."로 멈춘다.   Status: proposed
+- Chosen: 위와 같다(허브는 이미 Story 머지 때 레포 주소를 Office에 보낸다).
+- Instead of: 그 레포의 링크가 있는 Office만 실행하기; 커밋만 이름으로 알리고 코드는 넣지 않기(D2와 어긋남).
+- Because: F5 답, D2, E5.
+- You would notice it is wrong if: be와 fe의 담당자가 다른 Story에서 fe 몫이 "레포 be의 주소를 모릅니다"로 멈춘다.
+- To reverse: cheap
+- Kept true by: tests/hub-kit-plan-store.test.mjs (E5, E7), tests/team-kit-session.test.mjs (prepare says which earlier repo)
+
 ## Flags
 - F1 (T1, blocks nothing). The deployed Hub now needs a `git` binary and outbound access to the kit source (github.com). Whether the company Hub's build image has git and can reach github.com is not checked. Options: confirm at deploy time (O8); or set `PAZMO_HUB_KIT_SOURCE` to a mirror the Hub can reach. If neither holds, that Hub never gets a kit. → final review.
 - F2 (T1, blocks nothing). E1 shows "kit 0.5.1" as an example; the public kit is at 0.5.2 now, so the page will read "kit 0.5.2로 진행합니다". Read the version in E1 as an example; QA may pin or seed a copy.

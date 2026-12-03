@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { hubCall, type HubLinkConfig } from "../runtime/hub-link.ts";
 import { KIT_PLAN_LIMITS } from "../hub/kit-plan-protocol.ts";
-import type { KitSplitLease, KitSplitResult } from "../hub/kit-plan-protocol.ts";
+import type { KitMergeResult, KitShareLease, KitShareReport, KitShareRecord, KitSplitLease, KitSplitResult, KitWaitingOn } from "../hub/kit-plan-protocol.ts";
 import { PLAN_LIMITS } from "../hub/plan-protocol.ts";
 import type { PlanLease, PlanResult } from "../hub/plan-protocol.ts";
 import { withOfficeLine } from "./office-version.ts";
@@ -44,7 +44,56 @@ export type PlanLink = {
   kitSplitHeartbeat(planId: string, leaseId: string): Promise<void>;
   /** The split, or why it failed, for the revision it was leased at; the lease ends with it. */
   kitSplitResult(planId: string, leaseId: string, revision: number, r: KitSplitResult): Promise<void>;
+  /** hub-story-runs-on-kit T7: this Office's leased kit share on this link's repo, or null when none has Office work for
+   * it. Asking again while leased returns the same lease with the share as it is now. */
+  kitShareNext(): Promise<KitShareLease | null>;
+  /** Keeps the share's lease and says whose turn it is. */
+  kitShareHeartbeat(shareId: string, leaseId: string): Promise<{ turn: number; waitingOn: KitWaitingOn | null; work: KitShareRecord["work"] }>;
+  /** One kit turn's outcome, for the turn it ran. */
+  kitShareReport(shareId: string, leaseId: string, turn: number, r: KitShareReport): Promise<void>;
+  /** The accepted share's merge (D7); the lease ends with it. */
+  kitShareMerged(shareId: string, leaseId: string, r: KitMergeResult): Promise<void>;
+  /** An accepted kit's files by commit (D12): up to 20 MB of files, base64 in JSON. */
+  kitFiles(commit: string): Promise<unknown>;
 };
+
+/** A share record grows with its conversation (each message up to 128 KiB) and the kit's files reach 20 MB as base64:
+ * both are read with more room than other Hub answers. */
+const KIT_SHARE_MAX_BYTES = 64 * 1024 * 1024;
+const KIT_FILES_MAX_BYTES = 40 * 1024 * 1024;
+const WORKS = ["turn", "merge", "wait"];
+const isDoc = (d: unknown) => d === null || (isObject(d) && typeof d.path === "string" && typeof d.text === "string");
+/** A lease whose share is the documented shape: its fields name folders, branches and what the kit is sent. */
+function shareLeaseOf(lease: unknown): KitShareLease | null {
+  if (!isObject(lease) || typeof lease.leaseId !== "string" || !isObject(lease.share)) return null;
+  const s = lease.share;
+  const repo = (r: unknown) => isObject(r) && typeof r.id === "string" && typeof r.name === "string" && typeof r.baseBranch === "string";
+  const ok =
+    typeof s.shareId === "string" &&
+    typeof s.planId === "string" &&
+    typeof s.position === "number" &&
+    repo(s.repo) &&
+    typeof s.text === "string" &&
+    isObject(s.plan) &&
+    typeof s.plan.title === "string" &&
+    typeof s.plan.intent === "string" &&
+    isObject(s.kit) &&
+    typeof s.kit.version === "string" &&
+    typeof s.kit.commit === "string" &&
+    typeof s.stage === "string" &&
+    typeof s.turn === "number" &&
+    WORKS.includes(s.work as string) &&
+    (s.input === null || (isObject(s.input) && typeof s.input.kind === "string" && typeof s.input.text === "string")) &&
+    Array.isArray(s.messages) &&
+    isDoc(s.planDoc) &&
+    isDoc(s.reviewDoc) &&
+    (s.commit === null || typeof s.commit === "string") &&
+    Array.isArray(s.earlier) &&
+    s.earlier.every(
+      (e) => isObject(e) && repo(e.repo) && typeof e.position === "number" && typeof e.commit === "string" && typeof e.text === "string" && isDoc(e.plan) && isDoc(e.review),
+    );
+  return ok ? (lease as KitShareLease) : null;
+}
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 /** A reply that is not the documented shape is never trusted: a lease's fields drive the plan step. */
@@ -68,8 +117,10 @@ export function planLink(
   office: string | null = null,
 ): PlanLink {
   if (!HOLDER.test(holder)) throw new Error("A plan link's holder id must be 32 lowercase hex characters.");
-  const send = (method: "GET" | "POST", path: string, body?: unknown): Promise<unknown> =>
-    call(cfg, method, `/api/link/story/${path}`, body, HUB_STORY_PROTOCOL);
+  const send = (method: "GET" | "POST", path: string, body?: unknown, maxBytes?: number): Promise<unknown> =>
+    maxBytes === undefined
+      ? call(cfg, method, `/api/link/story/${path}`, body, HUB_STORY_PROTOCOL)
+      : call(cfg, method, `/api/link/story/${path}`, body, HUB_STORY_PROTOCOL, { maxBytes });
   return {
     repoId: cfg.repoId,
     async next() {
@@ -127,6 +178,29 @@ export function planLink(
     async kitSplitResult(planId, leaseId, revision, r) {
       const result = r.kind === "failed" ? { ...r, reason: withOfficeLine(r.reason, office, KIT_PLAN_LIMITS.failureMax) } : r;
       await send("POST", "kit-split-result", { planId, leaseId, revision, result, holder });
+    },
+    async kitShareNext() {
+      const reply = await send("POST", "kit-share-next", { holder }, KIT_SHARE_MAX_BYTES);
+      if (isObject(reply) && reply.lease === null) return null;
+      return shareLeaseOf(isObject(reply) ? reply.lease : undefined) ?? badResponse();
+    },
+    async kitShareHeartbeat(shareId, leaseId) {
+      const reply = await send("POST", "kit-share-heartbeat", { shareId, leaseId, holder });
+      return isObject(reply) && typeof reply.turn === "number" && WORKS.includes(reply.work as string)
+        ? { turn: reply.turn, waitingOn: (reply.waitingOn ?? null) as KitWaitingOn | null, work: reply.work as KitShareRecord["work"] }
+        : badResponse();
+    },
+    async kitShareReport(shareId, leaseId, turn, r) {
+      const report = r.stage === "failed" && typeof r.reason === "string" ? { ...r, reason: withOfficeLine(r.reason, office, KIT_PLAN_LIMITS.failureMax) } : r;
+      await send("POST", "kit-share-report", { shareId, leaseId, turn, report, holder });
+    },
+    async kitShareMerged(shareId, leaseId, r) {
+      const result = r.kind === "failed" ? { ...r, reason: withOfficeLine(r.reason, office, KIT_PLAN_LIMITS.failureMax) } : r;
+      await send("POST", "kit-share-merged", { shareId, leaseId, result, holder });
+    },
+    async kitFiles(commit) {
+      if (!/^[0-9a-f]{40}$/.test(commit)) throw Object.assign(new Error("KIT_INVALID"), { code: "KIT_INVALID" });
+      return send("GET", `kit-files?commit=${commit}`, undefined, KIT_FILES_MAX_BYTES);
     },
     async story(storyId) {
       const reply = await send("GET", `story?id=${encodeURIComponent(storyId)}`);

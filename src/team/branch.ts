@@ -270,6 +270,47 @@ export async function startLocalBranch(dir: string, branch: string, sha: string,
   await git(dir, ["remote", "add", "origin", url], env);
 }
 
+/**
+ * A repo of its own at `target` (missing or empty) holding the HEAD of a git bundle the kit's work copy was exported
+ * to (hub-story-runs-on-kit D7, D25); returns that commit. Only the bundle file is read: no git runs in the kit's
+ * folder.
+ */
+export async function fetchKitBundle(target: string, bundle: string, env: GitEnv): Promise<string> {
+  const file = resolve(bundle);
+  if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) fail("GIT_FAILED", "The kit bundle is not a file.");
+  const folder = resolve(target);
+  rmSync(folder, { recursive: true, force: true });
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  await git(folder, ["init", "-q"], env);
+  await git(folder, ["fetch", "--no-tags", "--no-recurse-submodules", "--refmap=", "--", file, "HEAD"], env, {
+    timeoutMs: CLONE_TIMEOUT_MS,
+  });
+  return (await git(folder, ["rev-parse", "--verify", "FETCH_HEAD^{commit}"], env)).stdout.trim();
+}
+
+/** Whether commit `ancestor` is `descendant` or one of its ancestors, in the repo at `dir`; false when the repo does not
+ * have `ancestor` at all. */
+export async function isAncestor(dir: string, ancestor: string, descendant: string, env: GitEnv): Promise<boolean> {
+  checkObject(ancestor);
+  checkObject(descendant);
+  const has = await git(dir, ["cat-file", "-e", `${ancestor}^{commit}`], env, { ok: [0, 1, 128] });
+  if (has.exitCode !== 0) return false;
+  const r = await git(dir, ["merge-base", "--is-ancestor", ancestor, descendant], env, { ok: [0, 1] });
+  return r.exitCode === 0;
+}
+
+/**
+ * Pushes `sha` of the repo at `dir` to `branch` of `url` with the person's credentials (D7: the accepted kit share's
+ * branch). Never forced: a branch the origin has at another commit is refused with git's reason; the same commit is
+ * nothing to do.
+ */
+export async function pushKitBranch(dir: string, url: string, sha: string, branch: string, env: GitEnv): Promise<void> {
+  checkBase(branch, "The kit branch");
+  checkObject(sha);
+  if (!/^(?:https:\/\/|file:\/\/\/)[^\s]+$/.test(url)) fail("GIT_FAILED", "A repo is pushed to only by an https or file URL.");
+  await git(dir, ["push", "--no-verify", "--", url, `${sha}:refs/heads/${branch}`], env, { remote: true, timeoutMs: CLONE_TIMEOUT_MS });
+}
+
 /** The commit author of the person's git (`user.name`, `user.email` of the global settings), or null without one. */
 export async function readGitAuthor(env: GitEnv): Promise<{ name: string; email: string } | null> {
   const get = async (key: string) => {

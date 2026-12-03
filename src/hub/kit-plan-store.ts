@@ -756,7 +756,12 @@ export class KitPlanBoard {
       plan.id, share.position,
     ).map((s) => ({
       position: s.position,
-      repo: { id: s.repo_id, name: s.repo_name, baseBranch: s.base_branch },
+      repo: {
+        id: s.repo_id,
+        name: s.repo_name,
+        baseBranch: s.base_branch,
+        remote: this.#get<{ remote: string }>("SELECT remote FROM hub_repos WHERE id=?", s.repo_id)!.remote,
+      },
       text: s.text,
       commit: s.commit_sha as string,
       plan: parsed<KitDoc>(s.plan_doc),

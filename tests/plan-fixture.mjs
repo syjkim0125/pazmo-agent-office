@@ -188,6 +188,32 @@ export function fakePlanLink(repoId, calls, name = repoId) {
       await link.on.kitSplitResult?.(r);
       link.kitLease = null;
     },
+    // A kit share (hub-story-runs-on-kit T7): recorded in `shareCalls`. `kitShare` is what `kitShareNext` answers.
+    kitShare: null,
+    shareCalls: [],
+    async kitShareNext() {
+      link.shareCalls.push(["kitShareNext"]);
+      await link.on.kitShareNext?.();
+      return link.kitShare;
+    },
+    async kitShareHeartbeat(shareId, leaseId) {
+      link.shareCalls.push(["kitShareHeartbeat", shareId, leaseId]);
+      await link.on.kitShareHeartbeat?.();
+      const s = link.kitShare?.share;
+      return { turn: s?.turn ?? 0, waitingOn: s?.waitingOn ?? null, work: s?.work ?? "wait" };
+    },
+    async kitShareReport(shareId, leaseId, turn, r) {
+      link.shareCalls.push(["kitShareReport", shareId, leaseId, turn, r]);
+      await link.on.kitShareReport?.(r);
+    },
+    async kitShareMerged(shareId, leaseId, r) {
+      link.shareCalls.push(["kitShareMerged", shareId, leaseId, r]);
+      await link.on.kitShareMerged?.(r);
+    },
+    async kitFiles(commit) {
+      link.shareCalls.push(["kitFiles", commit]);
+      return null;
+    },
   };
   return link;
 }

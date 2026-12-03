@@ -40,7 +40,7 @@ import {
 import { isAbsolute, join, relative, sep } from "node:path";
 import { OfficeError, fail } from "../cli/project.ts";
 import { KIT_PLUGIN_NAME, checkKitFiles, kitVersionOf } from "../hub/kit.ts";
-import { KIT_PLAN_LIMITS } from "../hub/kit-plan-protocol.ts";
+import { KIT_PLAN_LIMITS, KIT_REPORT_DOC_PATH } from "../hub/kit-plan-protocol.ts";
 import type { KitDoc, KitEarlierShare, KitReportStage, KitShareRecord } from "../hub/kit-plan-protocol.ts";
 import { isHookEvent } from "../runners/claude-profile.ts";
 import type { CommandResult } from "../runners/command.ts";
@@ -64,6 +64,9 @@ const SESSION_MOUNT = "/kit-session";
 const CA_MOUNT = "/kit-ca";
 const WORK_ROOT = "/work";
 const PREV_ROOT = "/prev";
+const EXPORT_MOUNT = "/kit-out";
+/** Writing a bundle of the work copy's whole history: ten minutes, as a clone. */
+const EXPORT_MS = 600_000;
 const CLAUDE = "/usr/local/bin/claude";
 const PROXY_ALIAS = "kit-proxy";
 const PROXY_PORT = 3128;
@@ -390,13 +393,31 @@ export function kitFirstRequest(share: KitShareRecord): string {
   ];
   if (share.earlier.length) {
     lines.push("", "앞 레포에서 수락된 결과가 읽기 전용으로 있습니다(그 커밋의 파일):");
+    const reports: string[] = [];
     for (const e of share.earlier) {
       const at = `${PREV_ROOT}/${folders.get(e.repo.id)}`;
-      const docs = [e.plan ? `계획 ${at}/${e.plan.path}` : null, e.review ? `최종 리뷰 ${at}/${e.review.path}` : null].filter(Boolean);
+      // F6: a share whose final review is the kit's report has no review file; its words come after the list.
+      const reported = e.review?.path === KIT_REPORT_DOC_PATH;
+      const docs = [
+        e.plan ? `계획 ${at}/${e.plan.path}` : null,
+        e.review ? (reported ? "최종 리뷰 파일 없음(kit의 보고는 아래)" : `최종 리뷰 ${at}/${e.review.path}`) : null,
+      ].filter(Boolean);
       lines.push(`- ${e.position}. ${e.repo.name} (${at}): 커밋 ${e.commit}${docs.length ? `, ${docs.join(", ")}` : ""} — ${e.text}`);
+      if (reported) reports.push(`${e.position}. ${e.repo.name}의 kit 보고(최종 리뷰):`, cut(e.review!.text, EARLIER_REPORT_BYTES), "");
     }
+    if (reports.length) lines.push("", ...reports.slice(0, -1));
   }
   return lines.join("\n");
+}
+/** At most this much of an earlier share's kit report goes into a first request (the request's limit is 128 KiB). */
+const EARLIER_REPORT_BYTES = 16 * 1024;
+function cut(text: string, max: number): string {
+  if (Buffer.byteLength(text) <= max) return text;
+  let end = max;
+  const bytes = Buffer.from(text);
+  // Not in the middle of a UTF-8 sequence.
+  while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--;
+  return `${bytes.subarray(0, end).toString("utf8")}\n(뒤는 줄임: 전체는 허브의 기획 화면에 있습니다)`;
 }
 function shareFolders(share: KitShareRecord): Map<string, string> {
   return new Map(
@@ -454,13 +475,23 @@ export function workHead(work: string): { branch: string | null; commit: string 
   return { branch, commit: SHA.test(sha) ? sha : null };
 }
 
+/** What a turn's end adds to the files for F6: the share's base commit, whether the work tree was clean when the turn
+ * ended (null when it could not be told), and the kit's last message of the turn. */
+export type KitTurnEnd = { base: string; clean: boolean | null; report: string };
+
 /**
  * D5: the stage, from the kit's files in the work copy. The plan is `docs/stories/<slug>.md` of the kit's
  * `story/<slug>` branch, else the one plan file that is new or changed since the share started; its review is
  * `<slug>.review.md`. A review `Status: Accepted` is `accepted`, any other review `review`; a plan `Status: Approved`
  * (also "Approved (small, not asked)") is `building`, any other plan `plan`; no plan yet is `talking`.
+ *
+ * F6: kit 0.5.x writes no review file for small work (its last step is a short report) nor in its direct lane (no
+ * plan file). Given the turn's end, a turn that leaves no review file, no plan awaiting approval (no plan, or a small
+ * plan approved), a clean work tree and commits beyond the share's base is the share's final review: `review`, with
+ * the kit's report of that turn as its text under KIT_REPORT_DOC_PATH. A medium or large plan approved and building
+ * stays `building`: its kit writes a review file when it gets there.
  */
-export function readKitStage(work: string, baseline: string[]): {
+export function readKitStage(work: string, baseline: string[], end?: KitTurnEnd): {
   stage: Exclude<KitReportStage, "failed">;
   plan: KitDoc | null;
   review: KitDoc | null;
@@ -477,7 +508,11 @@ export function readKitStage(work: string, baseline: string[]): {
     const changed = storyDocs(work).filter((n) => !NOT_PLAN.test(n) && !before.has(fingerprint(work, n)));
     if (changed.length === 1) slug = changed[0].slice(0, -".md".length);
   }
-  if (!slug) return { stage: "talking", plan: null, review: null, branch, commit };
+  if (!slug) {
+    if (end && reportedReview({ stage: "talking", plan: null, commit }, end))
+      return { stage: "review", plan: null, review: { path: KIT_REPORT_DOC_PATH, text: end.report }, branch, commit };
+    return { stage: "talking", plan: null, review: null, branch, commit };
+  }
   const planPath = `docs/stories/${slug}.md`;
   const reviewPath = `docs/stories/${slug}.review.md`;
   const planText = readPlain(work, planPath, KIT_PLAN_LIMITS.docBytes);
@@ -493,7 +528,22 @@ export function readKitStage(work: string, baseline: string[]): {
         ? "building"
         : "plan"
       : "talking";
+  if (!review && end && reportedReview({ stage, plan, commit }, end))
+    return { stage: "review", plan, review: { path: KIT_REPORT_DOC_PATH, text: end.report }, branch, commit };
   return { stage, plan, review, branch, commit };
+}
+/** F6's rule (see readKitStage). */
+function reportedReview(read: { stage: string; plan: KitDoc | null; commit: string | null }, end: KitTurnEnd): boolean {
+  const noPlanWaits = read.plan === null || /^Status:\s*Approved\s*\(small\b/.test(statusOf(read.plan.text) ?? "");
+  return (
+    noPlanWaits &&
+    (read.stage === "talking" || read.stage === "building") &&
+    end.clean === true &&
+    read.commit !== null &&
+    SHA.test(end.base) &&
+    read.commit !== end.base &&
+    end.report.trim() !== ""
+  );
 }
 
 // ---------- The runner
@@ -766,7 +816,10 @@ export function createKitSessions(c: KitSessionConfig) {
       if (!run.ended) {
         result = out(run.code ?? "KIT_TURN_FAILED", run.reason ?? "kit 세션이 차례를 끝내지 못했습니다.", { message: run.message, request });
       } else {
-        const read = readKitStage(work, state.baseline);
+        // F6 needs to know whether the kit left its work committed: git runs in the kit's own container, never in
+        // the Office's (D25).
+        const clean = await workTreeClean(c.docker, handle);
+        const read = readKitStage(work, state.baseline, { base: state.base, clean, report: run.message });
         result = { ended: true, message: run.message, request, ...read, code: null, reason: null };
         if (Buffer.byteLength(run.message) > KIT_PLAN_LIMITS.kitMessageBytes)
           result = out("KIT_MESSAGE_TOO_LARGE", "kit의 마지막 말이 허브가 받는 크기(128 KiB)를 넘습니다.", { request, ...read, stage: "failed" });
@@ -788,7 +841,90 @@ export function createKitSessions(c: KitSessionConfig) {
     return result!;
   }
 
-  return { prepare, runTurn, cleanup, state: readState };
+  /**
+   * The work copy's history up to its HEAD as a git bundle, for the Office to push the accepted share (D7) without
+   * running git in a folder the kit has written in (D25): git runs in a container of its own from the Office image,
+   * with no network, the work copy read-only and only an empty `out/` writable. Returns the bundle and the kit's
+   * branch as the work copy's files name it.
+   */
+  async function exportHead(shareId: string, signal?: AbortSignal): Promise<{ bundle: string; branch: string | null; commit: string | null; dir: string }> {
+    const state = readState(shareId);
+    if (!state) fail("KIT_NOT_PREPARED", "이 Mac에 이 레포 몫의 kit 작업 사본이 없습니다. 이 레포 몫을 실행한 Mac의 Office에서 다시 하세요.");
+    const dir = shareDir(shareId);
+    const work = join(dir, "work");
+    const head = workHead(work);
+    if (!head.commit) fail("KIT_HEAD_UNREADABLE", "kit 작업 사본의 현재 커밋을 읽지 못했습니다.");
+    if (!c.volumeRoot && !inOfficeContainer(env))
+      fail("KIT_NEEDS_CONTAINER", "kit 세션은 컨테이너로 도는 Office에서만 실행됩니다. Office를 컨테이너로 다시 설치하세요.");
+    const out = join(dir, "out");
+    rmSync(out, { recursive: true, force: true });
+    mkdirSync(out, { recursive: true, mode: 0o700 });
+    if ((await call(["info", "--format", "{{.Name}}"])) !== officeVmDaemon(env)) fail("WRONG_DAEMON", "Office VM의 docker가 아닙니다.");
+    const image = await call(["inspect", officeNames(env).container, "--format", "{{.Image}}"]);
+    if (!/^sha256:[a-f0-9]{64}$/.test(image)) fail("INVALID_IMAGE_ID", "Office 이미지를 찾지 못했습니다.");
+    const volume = officeNames(env).volume;
+    const workDir = `${WORK_ROOT}/${state.repo.folder}`;
+    const name = `${officeNames(env).container}-kit-export-${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+    const r = await c.docker.run(
+      [
+        "run", "--rm", "--name", name, "--label", `pazmo.kit.share=${shareId}`, "--pull", "never", "--network", "none",
+        "--read-only", "--user", "1000:1000", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
+        "--pids-limit", "64", "--memory", "1g", "--memory-swap", "1g", "--cpus", "1",
+        "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m,uid=1000,gid=1000,mode=700",
+        "--env", "HOME=/tmp", "--env", "GIT_CONFIG_NOSYSTEM=1", "--env", "LANG=C",
+        "--workdir", workDir,
+        "--mount", `type=volume,src=${volume},dst=${workDir},readonly,volume-subpath=${subpath(work)}`,
+        "--mount", `type=volume,src=${volume},dst=${EXPORT_MOUNT},volume-subpath=${subpath(out)}`,
+        "--entrypoint", "git", image,
+        "-c", "safe.directory=*", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+        "bundle", "create", "--quiet", `${EXPORT_MOUNT}/kit.bundle`, "HEAD",
+      ],
+      EXPORT_MS,
+      256 * 1024,
+      signal,
+    );
+    if (!good(r)) {
+      const why = r.timedOut ? "시간이 넘었습니다" : (r.error ?? r.stderr.trim().split("\n").at(-1) ?? "").slice(0, 300);
+      fail("KIT_EXPORT_FAILED", `kit 작업 사본의 커밋을 꺼내지 못했습니다(${why || `종료 코드 ${r.exitCode ?? r.signal}`}).`);
+    }
+    const bundle = join(out, "kit.bundle");
+    const s = lstatSync(bundle, { throwIfNoEntry: false });
+    if (!s?.isFile()) fail("KIT_EXPORT_FAILED", "kit 작업 사본의 커밋을 꺼내지 못했습니다(꾸러미 파일이 없습니다).");
+    return { bundle, branch: head.branch, commit: head.commit, dir };
+  }
+
+  /** A share that is over (merged, or its plan cancelled): its containers and its whole folder go. */
+  async function drop(shareId: string): Promise<void> {
+    const dir = shareDir(shareId);
+    const errors = await cleanup(shareId);
+    if (errors.length) log(`team: kit share ${shareId}: its containers could not all be removed (${errors.join("; ").slice(0, 300)})`);
+    if (!existsSync(dir)) return;
+    try {
+      makeWritable(dir);
+    } catch {
+      // what can be removed still is
+    }
+    rmSync(dir, { recursive: true, force: true, maxRetries: 2 });
+  }
+
+  return { prepare, runTurn, cleanup, exportHead, drop, state: readState };
+}
+
+export type KitSessions = ReturnType<typeof createKitSessions>;
+
+/** Whether the work tree of the kit container's work copy is clean (`git status --porcelain` says nothing), run in that
+ * container after the turn; null when git there could not say. */
+async function workTreeClean(docker: KitDocker, handle: string): Promise<boolean | null> {
+  try {
+    const r = await docker.run(
+      ["exec", handle, "git", "-c", "core.fsmonitor=false", "-c", "safe.directory=*", "status", "--porcelain=v1", "--untracked-files=normal"],
+      120_000,
+      1024 * 1024,
+    );
+    return good(r) ? r.stdout.trim() === "" : null;
+  } catch {
+    return null;
+  }
 }
 
 class KitStop extends Error {
@@ -978,30 +1114,47 @@ function superviseTurn(
 
 /** The default host git of a kit share (D2): the work copy fetched from the repo's address, the earlier repos' trees
  * fetched by their accepted commit, both with the person's git login, which never reaches the kit. `urlOf` gives the
- * https address of a repo id, or null when this Office does not know it. */
+ * https address of a repo id (with the Hub's address of it, when the share record carries one: F5), or null when
+ * this Office cannot tell it. A fetch that fails says which repo, in the PL's words. */
 export function kitGit(o: {
-  urlOf(repoId: string): string | null;
+  urlOf(repoId: string, remote: string | null): string | null;
   fetchInto(target: string, url: string, ref: string): Promise<string>;
   startLocalBranch(dir: string, branch: string, sha: string, url: string): Promise<void>;
   extractTree(checkout: string, sha: string, target: string): Promise<void>;
 }): KitGit {
-  const url = (repo: { id: string; name: string }) => {
-    const u = o.urlOf(repo.id);
+  const url = (repo: { id: string; name: string; remote?: string }) => {
+    const u = o.urlOf(repo.id, typeof repo.remote === "string" ? repo.remote : null);
     if (!u) fail("KIT_REPO_UNKNOWN", `이 Office는 레포 ${repo.name}의 주소를 모릅니다.`);
     return u;
   };
+  const why = (error: unknown) => (error instanceof Error ? error.message : String(error)).slice(0, 300);
   return {
     async workCopy(repo, target) {
       const address = url(repo);
-      const base = await o.fetchInto(target, address, `refs/heads/${repo.baseBranch}`);
+      let base: string;
+      try {
+        base = await o.fetchInto(target, address, `refs/heads/${repo.baseBranch}`);
+      } catch (error) {
+        throw new OfficeError(
+          "KIT_REPO_UNREADABLE",
+          `이 Mac의 git 로그인으로 레포 ${repo.name}의 ${repo.baseBranch} 브랜치를 받지 못했습니다: ${why(error)}`,
+        );
+      }
       await o.startLocalBranch(target, repo.baseBranch, base, address);
       return base;
     },
     async earlierTree(e, target) {
+      const address = url(e.repo);
       const temp = `${target}.fetch-${randomUUID()}`;
       try {
-        await o.fetchInto(temp, url(e.repo), e.commit);
+        await o.fetchInto(temp, address, e.commit);
         await o.extractTree(temp, e.commit, target);
+      } catch (error) {
+        // The usual cause: the earlier share's branch is not pushed yet, or this login cannot read that repo (F5).
+        throw new OfficeError(
+          "KIT_EARLIER_UNREADABLE",
+          `이 Mac의 git 로그인으로 앞 레포 ${e.repo.name}의 수락 커밋 ${e.commit.slice(0, 7)}을 받지 못했습니다: ${why(error)}. 앞 레포 몫의 머지 결과를 확인한 뒤 다시 하기를 누르세요.`,
+        );
       } finally {
         rmSync(temp, { recursive: true, force: true });
       }

@@ -99,10 +99,14 @@ export type KitShareReport = {
   reason?: string;
 };
 export type KitMergeResult = { kind: "merged"; prUrl: string; mergeCommit: string } | { kind: "failed"; reason: string };
-/** An earlier share of the same plan, accepted: what the first request of a later share names (E5). */
+/**
+ * An earlier share of the same plan, accepted: what the first request of a later share names (E5). `repo.remote` is
+ * the repo's address as the Hub keeps it (`host/path`, lower case): the executor's Office fetches the accepted commit
+ * from there with its own git login, also for a repo it has no link for (F5).
+ */
 export type KitEarlierShare = {
   position: number;
-  repo: { id: string; name: string; baseBranch: string };
+  repo: { id: string; name: string; baseBranch: string; remote: string };
   text: string;
   commit: string;
   plan: KitDoc | null;
@@ -143,6 +147,11 @@ export const KIT_HOLDER = /^[a-f0-9]{32}$/;
  * section 7). 계획 승인 is "승인"; the final review calls are "수락", "고쳐서 수락: <note>", "방향이 다름: <note>".
  */
 export const KIT_APPROVE_TEXT = "승인";
+/**
+ * The `path` of a final review the kit wrote no file for (F6: small work, or the direct lane with no plan file): the
+ * Office reports the kit's own report of that turn as the review text, under this name, which is not a file.
+ */
+export const KIT_REPORT_DOC_PATH = "kit의 보고(최종 리뷰 파일 없음)";
 export function kitVerdictText(verdict: KitVerdict, note: string): string {
   return verdict === "accept" ? "수락" : `${verdict === "fix" ? "고쳐서 수락" : "방향이 다름"}: ${note}`;
 }

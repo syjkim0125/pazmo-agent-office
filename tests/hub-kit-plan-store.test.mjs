@@ -236,7 +236,7 @@ test("the next share starts after the previous is accepted, with its commit, pla
   assert.equal(be.share.cause, "start");
   assert.deepEqual(be.share.kit, K1);
   assert.deepEqual(be.share.earlier, [{
-    position: 1, repo: { id: w.fe, name: "app-fe", baseBranch: "develop" }, text: "발급 버튼", commit: SHA1, plan: PLAN_DOC, review: REVIEW_DOC,
+    position: 1, repo: { id: w.fe, name: "app-fe", baseBranch: "develop", remote: "github.example.com/team/app-fe" }, text: "발급 버튼", commit: SHA1, plan: PLAN_DOC, review: REVIEW_DOC,
   }]);
   assert.deepEqual(w.view(id).shares.map((s) => [s.stage, s.waitingOn]), [["accepted", null], ["starting", "office"]]);
 
