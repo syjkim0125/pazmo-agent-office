@@ -90,6 +90,8 @@ q12() { expect_as Q12 member2 /mac 200 "curl -fsSL $BASE_URL/install.sh | sh"
 
 # Q13: member2 owns the repo named by QA_Q13_REPO (a Hub repo name) and has no Mac yet.
 q13() { local repo="${QA_Q13_REPO:?set QA_Q13_REPO}" n rid
+  # A Mac an earlier run left paired would make the first row pass before this pairing.
+  revoke_macs member2
   for n in "Mac 연결됨" "Office 켜짐" "실행기 준비됨" "담당 레포 연결됨"; do expect_as Q13 member2 /mac 200 "$n"; done
   reject_row Q13 member2 "Mac 연결됨"
   pair_mac member2 "qa-q13-mac" || return
@@ -102,7 +104,13 @@ q13() { local repo="${QA_Q13_REPO:?set QA_Q13_REPO}" n rid
   mac_api /api/mac/link "{\"repoId\":\"$rid\"}" "$MAC_TOKEN" >/dev/null
   expect_row Q13 member2 "담당 레포 연결됨" 통과
   sleep 185
-  reject_row Q13 member2 "Office 켜짐"; }
+  reject_row Q13 member2 "Office 켜짐"
+  revoke_macs member2; }
+# revoke_macs <role>: removes that member's Macs on /mac (해제), so the next run starts from "no Mac" again.
+revoke_macs() { local page csrf path
+  page=$(fetch_as "$1" /mac); csrf=$(csrf_of <<<"$page")
+  for path in $(grep -oE 'action="/macs/[^"]+/revoke"' <<<"$page" | sed -E 's/action="([^"]+)"/\1/'); do
+    curl -sS --max-time 15 -b "$TMPQ/$1.jar" -c "$TMPQ/$1.jar" -o /dev/null -H "Origin: $BASE_URL" --data-urlencode "csrf=$csrf" "$BASE_URL$path"; done; }
 
 
 # ---- Scenarios that read a test home --------------------------------------------------------------------------------
@@ -192,6 +200,15 @@ q7_broken() { local id="Q7$1" cmd
   if [ -n "$cmd" ]; then echo "PASS $id /mac 실행기 준비됨: command \"$cmd\""; else echo "FAIL $id /mac 실행기 준비됨: no command shown"; failed=1; fi
   hold_absent "$id" pl "/plans/${QA_PLAN_ID:?}" "$AIQ_MARK" "${QA_HOLD:-300}"; }
 q7_fixed() { wait_row "Q7$1" pl "실행기 준비됨" 통과 "$QA_WAIT"; ai_question "Q7$1" "${QA_PLAN_ID:?}" "$QA_WAIT"; }
+# plan_taken <id> <plan id> <seconds>: an Office took the plan and posted its step: the AI 질문 stage with the questions,
+# or, when the AI had no question to ask, the 초안 확인 stage with the draft (both show only after an Office ran it).
+plan_taken() { local end=$((SECONDS + $3)) out
+  while :; do out=$(fetch_as pl "/plans/$2" | plain)
+    if grep -qE "$AIQ_MARK|[0-9]+/[0-9]+단계 · 초안 확인 초안" <<<"$out"; then echo "PASS $1 /plans/$2: $(grep -oE "[0-9]+/[0-9]+단계 · (AI 질문 질문|초안 확인 초안)" <<<"$out" | head -1)"; return; fi
+    [ $SECONDS -ge $end ] && { echo "FAIL $1 /plans/$2: not taken after $3 s ($(grep -oE '[0-9]+/[0-9]+단계 · [^ ]+( [^ ]+)?' <<<"$out" | head -1))"; failed=1; return; }
+    sleep 15; done; }
+# Q7<case>:taken: Q7<case>:fixed for a plan the AI may draft without asking first.
+q7_taken() { wait_row "Q7$1" pl "실행기 준비됨" 통과 "$QA_WAIT"; plan_taken "Q7$1" "${QA_PLAN_ID:?}" "$QA_WAIT"; }
 
 # Q9: the "자세한 이유" of a stopped plan (QA_PLAN_ID) or Task page (QA_TASK_PATH, e.g. /tasks/<id>): its last line is
 # "Office <short commit>", the same commit as the Mac line on /mac.
@@ -296,11 +313,69 @@ q20b() { local card path
   path=${card##* | }
   expect_as Q20b pl "$path" 200 "$QA_Q20B_TEXT"; }
 
+# ---- Final-review corrections (H6, H8, H9, E10) ---------------------------------------------------------------------
+# E5h9: the token file was removed at QA_REMOVED_AT (epoch seconds), and the plan QA_PLAN_ID (and the Task page
+# QA_TASK_PATH, when set) started right after, before /mac said anything. QA_NEXT_CHECK (epoch seconds, optional): when
+# the next scheduled runner check was due. /mac moves to the token text on a heartbeat (within 150 s) and neither is
+# taken for QA_HOLD seconds (default 300).
+e5_h9() { local s took
+  wait_row_not E5h9 pl "실행기 준비됨" 150 "아직: claude 토큰이 없거나 만료됐습니다"
+  took=$(( $(date +%s) - ${QA_REMOVED_AT:?} ))
+  if [ -n "${QA_NEXT_CHECK:-}" ]; then
+    if [ "$(date +%s)" -lt "$QA_NEXT_CHECK" ]; then echo "PASS E5h9 /mac: token text ${took} s after the removal, before the next runner check ($(( QA_NEXT_CHECK - $(date +%s) )) s left)"
+    else echo "INFO E5h9 /mac: token text ${took} s after the removal, after the next runner check was due"; fi; fi
+  if [ -n "${QA_TASK_PATH:-}" ]; then
+    s=$(fetch_as pl "$QA_TASK_PATH" | grep -oE '<span class="pill[^"]*">[^<]*</span>' | head -1 | sed -E 's/<[^>]+>//g')
+    if [ "$s" = "할 일" ]; then echo "PASS E5h9 $QA_TASK_PATH: not taken (할 일)"
+    else echo "FAIL E5h9 $QA_TASK_PATH: \"$s\", expected 할 일 (not taken)"; failed=1; fi; fi
+  hold_absent E5h9 pl "/plans/${QA_PLAN_ID:?}" "$AIQ_MARK" "${QA_HOLD:-300}"; }
+
+# H6: while the PL's Mac rests because claude has no token, 내 일 (/me) says it in /mac's words and links 내 Mac 화면
+# (QA_H6_PATH: another page that shows it, such as the page of a Task the PL's Office holds).
+H6_HTML=('>Mac의 실행기가 준비되지 않아 쉬는 중입니다.<' '>claude 토큰이 없거나 만료됐습니다.<' '<a href="/mac">내 Mac 화면</a>에서 설치 명령을 복사해 Mac 터미널에서 다시 실행하세요.')
+h6() { local page path="${QA_H6_PATH:-/me}" part ok=1; page=$(fetch_as pl "$path")
+  for part in "${H6_HTML[@]}"; do grep -qF -- "$part" <<<"$page" || { ok=0; echo "FAIL H6 $path: missing \"$part\""; failed=1; }; done
+  [ $ok = 1 ] && echo "PASS H6 $path: $(printf '%s ' "${H6_HTML[@]}" | plain | sed 's/^ *>//; s/< *>/ /g; s/<//')"
+  if plain <<<"$page" | grep -qF "Mac 터미널에서 claude를 실행해"; then echo "FAIL H6 $path: still says to run claude in the Mac terminal"; failed=1
+  else echo "PASS H6 $path: no \"Mac 터미널에서 claude를 실행해\""; fi; }
+
+# E10: watches the Story board card QA_E10_NUMBER (title QA_E10_TITLE) until 완료 or QA_E10_WAIT seconds: after the
+# approval it reads 머지 중 (never 승인 대기 again) and ends 완료. Start it before the approval; it prints each change.
+e10() { local end=$((SECONDS + ${QA_E10_WAIT:-1800})) card last="" seen_merge=0 bad=0
+  while :; do card=$(story_card "${QA_E10_TITLE:?}" "${QA_E10_NUMBER:?}"); card=${card% | *}
+    if [ "$card" != "$last" ]; then echo "INFO E10 $(date +%T) card: $card"; last=$card; fi
+    case "$card" in *" | 머지 중") seen_merge=1 ;; *" | 승인 대기") [ $seen_merge = 1 ] && bad=1 ;; esac
+    if [[ "$card" == done* ]] || [[ "$card" == *" | 완료" ]]; then break; fi
+    [ $SECONDS -ge $end ] && break; sleep 3; done
+  if [ $seen_merge = 1 ] && [ $bad = 0 ]; then echo "PASS E10 Story board: #$QA_E10_NUMBER read 머지 중 after the approval"
+  else echo "FAIL E10 Story board: #$QA_E10_NUMBER 머지 중 seen=$seen_merge, back to 승인 대기=$bad"; failed=1; fi
+  if [[ "$card" == done* ]] || [[ "$card" == *" | 완료" ]]; then echo "PASS E10 Story board: #$QA_E10_NUMBER ended $card"
+  else echo "FAIL E10 Story board: #$QA_E10_NUMBER is \"$card\" after ${QA_E10_WAIT:-1800} s"; failed=1; fi; }
+
+# E9h8: the data volume after `~/.pazmo/bin/pazmo-office mac disconnect|uninstall` (QA_H8_LOG its output, QA_H8_EXIT its
+# exit code, QA_H8_IMAGE an Office image on the test VM): no claude token, no gh login, no commit author; gh's
+# credential helper stays. Never prints a value.
+volume_state() { dk run --rm --entrypoint sh -v "$QA_NAME-data:/home/node" "${QA_H8_IMAGE:?}" -c '
+  y() { if "$@" >/dev/null 2>&1; then printf yes; else printf no; fi; }
+  printf "token=%s gh=%s name=%s email=%s helper=%s\n" "$(y test -e /home/node/.pazmo-office/claude-oauth-token)" "$(y test -e /home/node/.config/gh/hosts.yml)" \
+    "$(y git config --file /home/node/.gitconfig --get user.name)" "$(y git config --file /home/node/.gitconfig --get user.email)" \
+    "$(y git config --file /home/node/.gitconfig --get-regexp "^credential\\.")"' 2>&1; }
+e9_h8() { local what=$1 st
+  if [ "${QA_H8_EXIT:?}" = 0 ]; then echo "PASS E9h8 $what: exit 0"; else echo "FAIL E9h8 $what: exit $QA_H8_EXIT ($(tail -2 "${QA_H8_LOG:?}" | tr '\n' ' '))"; failed=1; fi
+  if grep -qF "Office 데이터에서 claude와 GitHub 로그인, 커밋 작성자를 지웠습니다" "${QA_H8_LOG:?}"; then echo "PASS E9h8 $what: Office 데이터에서 claude와 GitHub 로그인, 커밋 작성자를 지웠습니다"
+  else echo "FAIL E9h8 $what: no \"Office 데이터에서 claude와 GitHub 로그인, 커밋 작성자를 지웠습니다\""; failed=1; fi
+  st=$(volume_state)
+  if [ "$st" = "token=no gh=no name=no email=no helper=yes" ]; then echo "PASS E9h8 $what volume: $st"
+  else echo "FAIL E9h8 $what volume: $st, expected token=no gh=no name=no email=no helper=yes"; failed=1; fi
+  if [ "$what" = disconnect ]; then reject_row E9h8 pl "Mac 연결됨"; else expect_row E9h8 pl "Mac 연결됨" 통과; fi; }
+
 [ $# -eq 0 ] && set -- Q12 Q13
 for s in "$@"; do case "$s" in
   Q1) q1 ;; Q2) q2 ;; Q3) q3 ;; Q4) q4 ;; Q5) q5 ;; Q6) q6 ;; Q10) q10 ;; Q11) q11 ;; Q12) q12 ;; Q13) q13 ;;
   Q9) q9 ;; Q16) q16 ;; Q17) q17 ;; Q20a) q20a ;; Q20b) q20b ;;
   Q7[abcd]:broken) q7_broken "${s:2:1}" ;; Q7[abcd]:fixed) q7_fixed "${s:2:1}" ;;
+  A11Y:*:*) r=${s#A11Y:}; a11y "Q17" "${r%%:*}" "${r#*:}" ;;
+  Q7[abcd]:taken) q7_taken "${s:2:1}" ;; E5h9) e5_h9 ;; H6) h6 ;; E10) e10 ;; E9h8:disconnect) e9_h8 disconnect ;; E9h8:uninstall) e9_h8 uninstall ;;
   *) echo "FAIL $s: unknown scenario"; failed=1 ;;
 esac; done
 exit $failed

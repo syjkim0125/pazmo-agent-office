@@ -10,8 +10,12 @@
 #   On exit it deletes the test home's VM and folder and points the Hub back at commit A.
 #   --serve: stops after the install line and the four setup checks, prints the Hub address and the test logins, and
 #   keeps the test Office until Ctrl-C.
-# Needs an agent: Q14 (sandbox Task record), Q15, Q18 (narrow), Q19 (states), Q20 (this Mac's claude in a working folder
-# of the test repo with an approved test Story; it asks the PL before approving). Needs a person: Q5, Q6, Q8, Q21.
+# Needs an agent: Q14 (sandbox Task record; the Task text per docs/qa.md H10 via qa-hub-data --spec-file), Q15, Q18
+# (narrow), Q19 (states), Q20 (this Mac's claude in a working folder of the test repo with an approved test Story; it asks
+# the PL before approving) with E10 (start `qa/office-in-container.sh E10` before the approval), E5h9 (remove the token
+# file right after a runner check, start a plan and a Task at once), H6 (/me while the token is missing), E9h8:disconnect
+# and E9h8:uninstall (after ~/.pazmo/bin/pazmo-office mac disconnect | uninstall in the test home, last).
+# Needs a person: Q5, Q6, Q8, Q21.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SERVE=0
@@ -26,14 +30,15 @@ export QA_HOME="${QA_HOME:-/tmp/pq}" QA_NAME=pazmo-qa QA_WAIT="${QA_WAIT:-900}"
 [ -e "$QA_HOME" ] && { echo "Not run: $QA_HOME exists (a test home of an earlier run); delete it with its VM first"; exit 2; }
 A=$(git -C "$ROOT" rev-parse HEAD); BC=$(git -C "$ROOT" rev-parse HEAD^); export QA_COMMIT_A=$A QA_COMMIT_B=$BC
 RUN=$(mktemp -d "${TMPDIR:-/tmp}/oic-run.XXXXXX"); echo "run folder: $RUN"
-failed=0; SAMPLER=""
+failed=0; SAMPLER=""; SERVING=0
 log() { echo "== $(date '+%T') $*"; }
 check() { (cd "$ROOT" && bash qa/office-in-container.sh "$@") | tee -a "$RUN/checks.out"; [ "${PIPESTATUS[0]}" = 0 ] || failed=1; }
 hub_commit() { oc set env deploy/pazmo-hub-qa "PAZMO_OFFICE_COMMIT=$1" >/dev/null && oc rollout status deploy/pazmo-hub-qa --timeout=300s >/dev/null
   until curl -s -o /dev/null -w '%{http_code}' "$B/" | grep -qE '200|302|401'; do sleep 2; done; log "Hub announces ${1:0:7}"; }
 dk() { DOCKER_CONFIG="$RUN/docker" docker --host "unix://$QA_HOME/.colima/$QA_NAME/docker.sock" "$@"; }
 cleanup() { [ -n "$SAMPLER" ] && kill "$SAMPLER" 2>/dev/null
-  if [ $SERVE = 0 ] || [ "${1:-}" = int ]; then
+  # --serve keeps the test Office only once it serves: a setup step that fails before that leaves nothing behind.
+  if [ $SERVE = 0 ] || [ $SERVING = 0 ] || [ "${1:-}" = int ]; then
     HOME="$QA_HOME" colima delete -f -p "$QA_NAME" >/dev/null 2>&1
     if HOME="$QA_HOME" colima list 2>/dev/null | grep -q "^$QA_NAME "; then echo "Left running: Colima VM $QA_NAME of $QA_HOME"; fi
     rm -rf -- "$QA_HOME"; fi
@@ -73,7 +78,7 @@ tail -1 "$RUN/images.log" | grep -q 'RESULT: OK' || { echo "Not run: test images
 log "Q1 install line"; install_line "$RUN/q1-install.log"
 kill $SAMPLER 2>/dev/null; SAMPLER=""
 QA_Q1_LOG="$RUN/q1-install.log" QA_Q1_EXIT=$(cat "$RUN/q1-install.log.exit") QA_BREW_BEFORE="$RUN" check Q1
-if [ $SERVE = 1 ]; then echo "Serving: $B (test Office of $QA_HOME). Logins: qa-pl@example.test, qa-admin@example.test (passwords in \$QA_SECRETS). Ctrl-C ends it."
+if [ $SERVE = 1 ]; then SERVING=1; echo "Serving: $B (test Office of $QA_HOME). Logins: qa-pl@example.test, qa-admin@example.test (passwords in \$QA_SECRETS). Ctrl-C ends it."
   while :; do sleep 3600; done; fi
 check Q17
 log "Q3"; hub_commit "$BC"; check Q3
@@ -93,7 +98,7 @@ log "Q7 a..d"
 q7() { local c=$1 plan
   until runner_reason "$2"; do sleep 10; done
   plan=$(start_plan "QA Q7$c (run.sh)" "README에 테스트 실행 방법 한 줄을 더하고 싶다. 어떤 문장이 좋을지는 아직 정하지 않았다.")
-  QA_PLAN_ID=$plan check "Q7$c:broken"; shift 2; "$@"; QA_PLAN_ID=$plan check "Q7$c:fixed"; }
+  QA_PLAN_ID=$plan check "Q7$c:broken"; shift 2; "$@"; QA_PLAN_ID=$plan check "Q7$c:taken"; }
 dk rmi -f "localhost:5000/pazmo-office:$A" >/dev/null
 q7 a "Office 이미지가 없습니다" install_line "$RUN/q7a-fix.log"
 dk exec $QA_NAME rm /home/node/.pazmo-office/claude-oauth-token
