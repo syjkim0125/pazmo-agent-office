@@ -19,7 +19,7 @@
       "rounds": 0
     },
     "E5": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E6": {
@@ -39,11 +39,11 @@
       "rounds": 0
     },
     "Unchanged": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 1
     },
     "E10": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     }
   },
@@ -208,7 +208,7 @@
         "Unchanged",
         "E5"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "2e35eee"
       ],
@@ -220,7 +220,7 @@
       "serves": [
         "Unchanged"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "2dde629"
       ],
@@ -233,7 +233,7 @@
         "E9",
         "Unchanged"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "9df15b2",
         "e7a754a"
@@ -246,7 +246,7 @@
       "serves": [
         "E5"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "d544e34"
       ],
@@ -258,7 +258,7 @@
       "serves": [
         "E10"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "a5eaac2"
       ],
