@@ -91,8 +91,10 @@
         "E6",
         "E9"
       ],
-      "status": "todo",
-      "commits": [],
+      "status": "built",
+      "commits": [
+        "26d4ccc"
+      ],
       "note": null
     },
     {
@@ -151,6 +153,16 @@
       "status": "todo",
       "commits": [],
       "note": "Also: AGENTS.md, README(_ko).md, skills/pazmo-hub-upload/SKILL.md and assets/roles/pm.md still name /story-qa (kit 0.5.x has no story-qa skill; the repo's own dev process is now /story). Point what describes how things are now at /story; team upload itself stays as is (O2)."
+    },
+    {
+      "id": "T9",
+      "title": "Kit plans on the board and on /me: a kit plan shows in the board's 기획 중 column and 확인할 것 where the PL must act (answer, 계획 승인, final review), and under /me 내가 쓰는 Story, the way plans of the old path did, using KitPlanBoard.projectPlans / myPlans (F4)",
+      "serves": [
+        "Unchanged"
+      ],
+      "status": "todo",
+      "commits": [],
+      "note": "Added by the coordinator: before this branch every new plan showed on the board; with T3 a new (kit) plan shows nowhere but its own address. Restores base behavior; not added scope."
     }
   ]
 }
