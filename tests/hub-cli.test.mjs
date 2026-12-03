@@ -9,6 +9,8 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { startTestHub } from "./hub-fixture.mjs";
 import { realpathSync } from "node:fs";
+// The hubs these tests start never look for the kit on the network (hub-story-runs-on-kit D10).
+process.env.PAZMO_HUB_KIT_SOURCE = "off";
 
 const bin = new URL("../bin/pazmo-office.mjs", import.meta.url).pathname;
 const run = (...args) => spawnSync(process.execPath, [bin, ...args], { encoding: "utf8" });

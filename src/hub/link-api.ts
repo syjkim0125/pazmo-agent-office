@@ -6,6 +6,7 @@ import { PlanStateError, type PlanBoard } from "./plan-store.ts";
 import { HubError, type HubStore, type Link } from "./store.ts";
 import { HUB_STORY_PROTOCOL } from "./story-protocol.ts";
 import { NOT_YOUR_MAC_MESSAGE, type StoryBoard } from "./story-store.ts";
+import type { HubKit } from "./kit.ts";
 
 const invalid = (message: string): never => {
   throw new HubError("INVALID", 400, message);
@@ -77,10 +78,15 @@ const ROUTES: Record<string, readonly Method[]> = {
   "/api/link/story/plan-next": ["POST"],
   "/api/link/story/plan-heartbeat": ["POST"],
   "/api/link/story/plan-result": ["POST"],
+  // hub-story-runs-on-kit: the kit new sessions start on and the latest refusal; an accepted kit's files by commit.
+  "/api/link/story/kit": ["GET"],
+  "/api/link/story/kit-files": ["GET"],
 };
 const STORY_PREFIX = "/api/link/story/";
 /** Routes a Hub without a plan board does not have: they answer 404 like a Hub from before them. */
 const PLAN_ROUTES = new Set(["/api/link/story/plan-next", "/api/link/story/plan-heartbeat", "/api/link/story/plan-result"]);
+/** Routes a Hub without a kit does not have. */
+const KIT_ROUTES = new Set(["/api/link/story/kit", "/api/link/story/kit-files"]);
 /** Routes that answer a link from a released or replaced Mac with NOT_YOUR_MAC instead of the plain 401. */
 const UPLOAD_ROUTES = new Set(["/api/link/story/upload", "/api/link/story/upload-bases", "/api/link/story/approve"]);
 const noRoute = (): never => {
@@ -109,9 +115,26 @@ function parse(raw: string): Record<string, unknown> {
  * wrong types are refused, while `graph`, `storyVerify` and the repo list go to the board for its own validation,
  * and a plan step's `result` to the plan board for its own.
  */
-async function storyRoute(store: HubStore, board: StoryBoard, plans: PlanBoard | undefined, link: Link, req: IncomingMessage, url: URL): Promise<unknown> {
+async function storyRoute(store: HubStore, board: StoryBoard, plans: PlanBoard | undefined, kit: HubKit | undefined, link: Link, req: IncomingMessage, url: URL): Promise<unknown> {
   const route = `${req.method} ${url.pathname}`;
   switch (route) {
+    case "GET /api/link/story/kit": {
+      // `current` is what a new kit session starts on; `refusal` the newest version the Hub refused, while it is the newest.
+      const current = (kit ?? noRoute()).current();
+      const refusal = kit!.latestRefusal();
+      return {
+        current: current ? { version: current.version, commit: current.commit } : null,
+        refusal: refusal ? { version: refusal.version, commit: refusal.commit, reason: refusal.reason } : null,
+      };
+    }
+    case "GET /api/link/story/kit-files": {
+      // Any kit the Hub accepted, not only the current one: a session keeps the kit it started on (E7).
+      const commit = query(url, "commit");
+      if (!/^[0-9a-f]{40}$/.test(commit)) invalid("commit은 40자리 16진수 커밋이어야 합니다.");
+      const files = (kit ?? noRoute()).files(commit);
+      if (!files) throw new HubError("NOT_FOUND", 404, "허브가 받아들인 kit 커밋이 아닙니다.");
+      return files;
+    }
     case "GET /api/link/story/projects": return { projects: board.projects(link) };
     case "GET /api/link/story/stories": return { stories: board.stories(link, query(url, "projectId")) };
     case "GET /api/link/story/story": return board.story(link, query(url, "id"));
@@ -187,8 +210,8 @@ async function storyRoute(store: HubStore, board: StoryBoard, plans: PlanBoard |
   return noRoute();
 }
 
-/** Bearer-only API for members' Offices; no cookies, no browser forms. Without `plans` the plan routes are 404. */
-export function linkApi(store: HubStore, board: StoryBoard, plans?: PlanBoard) {
+/** Bearer-only API for members' Offices; no cookies, no browser forms. Without `plans` the plan routes are 404, and without `kit` the kit routes. */
+export function linkApi(store: HubStore, board: StoryBoard, plans?: PlanBoard, kit?: HubKit) {
   return (): LinkHandler =>
     async (req: IncomingMessage, res: ServerResponse, url: URL) => {
       const protocol = req.headers["x-pazmo-hub-protocol"];
@@ -199,7 +222,7 @@ export function linkApi(store: HubStore, board: StoryBoard, plans?: PlanBoard) {
           message: `허브 프로토콜 ${HUB_PROTOCOL}이 필요합니다. Office와 허브를 같은 버전으로 맞춰주세요.`,
         });
       const path = url.pathname;
-      const methods = Object.hasOwn(ROUTES, path) && (plans || !PLAN_ROUTES.has(path)) ? ROUTES[path] : undefined;
+      const methods = Object.hasOwn(ROUTES, path) && (plans || !PLAN_ROUTES.has(path)) && (kit || !KIT_ROUTES.has(path)) ? ROUTES[path] : undefined;
       if (!methods) return json(res, 404, { error: "NOT_FOUND" });
       if (path.startsWith(STORY_PREFIX) && protocol !== HUB_STORY_PROTOCOL)
         return json(res, 426, {
@@ -229,7 +252,7 @@ export function linkApi(store: HubStore, board: StoryBoard, plans?: PlanBoard) {
       }
       if (path.startsWith(STORY_PREFIX)) {
         try {
-          return json(res, 200, await storyRoute(store, board, plans, link, req, url));
+          return json(res, 200, await storyRoute(store, board, plans, kit, link, req, url));
         } catch (error) {
           // A plan heartbeat's STATE names the plan's state: the Office cancels its draft Story only for `cancelled`.
           if (error instanceof PlanStateError) return json(res, error.status, { error: error.code, message: error.message, state: error.state });

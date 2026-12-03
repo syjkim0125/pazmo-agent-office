@@ -22,7 +22,7 @@ test("the bundle alone starts the hub behind a router and answers its health che
   assert.equal(JSON.parse(readFileSync(join(out, "package.json"), "utf8")).scripts.start, "node bin/pazmo-hub.mjs");
   assert.equal(existsSync(join(out, "vendor")), false, "no Office runtime or UI in the bundle");
   const child = spawn(process.execPath, ["bin/pazmo-hub.mjs"], {
-    cwd: out, env: { PATH: process.env.PATH, PAZMO_HUB_PUBLIC_URL: "https://pazmo-hub.apps.example.com", PAZMO_HUB_LISTEN: "127.0.0.1:0", PAZMO_HUB_DATA_DIR: data },
+    cwd: out, env: { PATH: process.env.PATH, PAZMO_HUB_PUBLIC_URL: "https://pazmo-hub.apps.example.com", PAZMO_HUB_LISTEN: "127.0.0.1:0", PAZMO_HUB_DATA_DIR: data, PAZMO_HUB_KIT_SOURCE: "off" },
   });
   t.after(() => child.kill("SIGTERM"));
   const line = await new Promise((resolve, reject) => {
@@ -264,7 +264,7 @@ test("the entrypoint refuses to start without a valid public URL and reports it 
 test("the entrypoint exits 0 on SIGTERM after stopping the hub", async () => {
   const data = mkdtempSync(join(tmpdir(), "hub-main-data-"));
   const child = spawn(process.execPath, [join(ROOT, "bin/pazmo-hub.mjs")], {
-    env: { PATH: process.env.PATH, PAZMO_HUB_PUBLIC_URL: "https://pazmo-hub.apps.example.com", PAZMO_HUB_LISTEN: "127.0.0.1:0", PAZMO_HUB_DATA_DIR: data },
+    env: { PATH: process.env.PATH, PAZMO_HUB_PUBLIC_URL: "https://pazmo-hub.apps.example.com", PAZMO_HUB_LISTEN: "127.0.0.1:0", PAZMO_HUB_DATA_DIR: data, PAZMO_HUB_KIT_SOURCE: "off" },
   });
   try {
     await new Promise((resolve, reject) => { child.stdout.once("data", resolve); child.once("exit", (c) => reject(new Error(`exited ${c}`))); });

@@ -85,4 +85,28 @@ D9. kit 세션의 claude는 그 컨테이너 안에서 권한 확인 없이(`byp
 - To reverse: cheap
 - Kept true by: kit 프로필 init 검사 시험
 
+D10. kit 출처와 고정은 허브 환경 변수로 정한다: `PAZMO_HUB_KIT_SOURCE`(기본 공개 kit 저장소; https·file 주소나 절대 경로; `off`면 찾지 않음)와 `PAZMO_HUB_KIT_PIN`(kit 저장소 커밋). 허브는 시작할 때와 10분마다 확인하고, 처음 확인 전에는 새 Story 화면에 "아직 kit를 받지 못했습니다. 허브가 kit 저장소를 확인하면 여기에 버전이 보입니다."를 보인다.   Status: proposed
+- Chosen: 위와 같다. 고정은 커밋으로 하고, 고정한 커밋도 호환 시험을 거친다. 형식이 틀린 값이면 허브가 뜨지 않는다.
+- Instead of: 관리자 화면의 설정(허브의 다른 배포 설정 `PAZMO_OFFICE_COMMIT` 등은 모두 환경에서 옴); 버전 문자열로 고정(태그가 없어 버전→커밋을 기록에서 다시 찾아야 함).
+- Because: Operability("허브 설정으로 kit 버전을 이전 태그에 고정"), D1(태그 없음, 커밋으로 고정), QA의 "시험용 kit 사본(로컬 git)을 허브의 kit 출처로".
+- You would notice it is wrong if: 고정을 넣고 허브를 다시 띄웠는데 새 Story 화면의 "kit <버전>으로 진행합니다" 줄이 그 버전으로 바뀌지 않는다.
+- To reverse: cheap
+- Kept true by: tests/hub-kit.test.mjs(kit settings, pin, startHub)
+
+D11. 호환 시험(E8)은 kit 파일을 읽는 정적 검사다: plugin.json의 name이 pazmo-story-to-dev이고 버전이 있다; `skills/story/SKILL.md` 머리말에 name: story; `skills/story/assets/STORY.md`에 Draft와 Approved를 적는 `Status:` 줄; `skills/story/assets/REVIEW.md`에 Accepted를 적는 `Status:` 줄; 링크 파일·하위 모듈이 없고 2000개·20MB 이하. 거절 이유는 그 문장 그대로 "kit <버전>은 이 허브와 맞지 않습니다: <이유>"에 붙고, 그 줄은 거절한 버전이 허브가 본 가장 새 버전인 동안만 보인다.   Status: proposed
+- Chosen: 위와 같다. 로컬 사본으로 확인한 결과 0.4.0·0.5.0·0.5.1·0.5.2는 통과, 0.2.2는 "story 스킬이 없습니다"로 거절.
+- Instead of: 허브에서 kit 세션을 한 번 실제로 돌려 보기(허브에는 claude가 없음); 검사 없이 받기.
+- Because: E8, 그리고 D5가 읽는 표식이 kit 틀에 있어야 계획 승인·수락 버튼이 뜬다.
+- You would notice it is wrong if: 쓸 수 있는 새 kit가 "맞지 않습니다"로 거절되거나, 통과한 버전에서 계획이 나왔는데 계획 승인 버튼이 안 보인다.
+- To reverse: cheap
+- Kept true by: tests/hub-kit.test.mjs(compatibility check, E7/E8)
+
+D12. 받아들인 kit의 파일은 허브 데이터(`team-hub/kit/<커밋>/`)에 지우지 않고 남기고, 판정(받아들임·거절과 이유)은 커밋마다 한 번 허브 DB(`hub_kit_versions`)에 남긴다. 연결된 Office는 받아들인 어느 커밋이든 `GET /api/link/story/kit-files?commit=<40자리>`로 받는다(지금 kit와 거절은 `GET /api/link/story/kit`).   Status: proposed
+- Chosen: 위와 같다. 거절한 커밋의 파일은 남기지 않는다.
+- Instead of: 지금 kit 하나만 남기기; Office가 kit 저장소에서 직접 받기.
+- Because: E7("진행 중인 세션은 시작한 버전으로 끝까지")이면 옛 버전을 다시 받을 수 있어야 하고, Office 쪽은 허브만 보면 된다(H2 허용 목록에 kit 저장소를 더하지 않음).
+- You would notice it is wrong if: 새 kit가 들어온 뒤 진행 중이던 레포 몫이 kit를 받지 못해 멈춘다.
+- To reverse: cheap
+- Kept true by: tests/hub-kit.test.mjs(E7/E8: both accepted kits stay servable; link API)
+
 ## Flags

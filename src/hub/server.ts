@@ -18,6 +18,7 @@ import type { StoryBoard } from "./story-store.ts";
 import type { PlanBoard } from "./plan-store.ts";
 import { PLAN_LIMITS } from "./plan-protocol.ts";
 import { deviceLabel, normalizeEmail } from "./account.ts";
+import type { KitLine } from "./kit.ts";
 
 export type HubListen =
   | { kind: "tls"; tls: HubTls; host: string; port: number; names: string[] }
@@ -35,6 +36,9 @@ export type HubServerConfig = {
   /** The Office commit the Macs follow (office-in-container E3): told in each heartbeat answer and compared on the Mac
    * rows of /mac and /team. Absent: the installer's; null: none. */
   officeCommit?: string | null;
+  /** The kit new Stories run on (hub-story-runs-on-kit E1, E8): the new Story page says its version and the latest
+   * refusal. Absent: the page says nothing about a kit, as before the kit. */
+  kit?: { line(): KitLine };
 };
 export type HubServer = { url: string; port: number; close(): Promise<void> };
 export const FORM_LIMIT = 64 * 1024;
@@ -399,7 +403,7 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
           if ((m = new RegExp(`^/projects/${ID}/new-story$`).exec(path))) {
             const project = projectOf(m[1]);
             if (!board.ownsProject(me.id, project.id)) throw new HubError("FORBIDDEN", 403, NEW_STORY_FORBIDDEN);
-            return html(res, 200, planPages.newStoryPage(me, s.csrf, project, chrome()));
+            return html(res, 200, planPages.newStoryPage(me, s.csrf, project, chrome(), { kit: c.kit?.line() }));
           }
           if ((m = new RegExp(`^/plans/${ID}$`).exec(path))) {
             const v = c.plans.plan(actor, m[1]);
@@ -653,7 +657,7 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
           } catch (error) {
             // A mistake in what was typed comes back as the form with the typed values, never lost.
             if (!(error instanceof HubError && error.code === "INVALID")) throw error;
-            return html(res, 400, planPages.newStoryPage(me, s.csrf, projectOf(m[1]), chrome(), { error: error.message, values }));
+            return html(res, 400, planPages.newStoryPage(me, s.csrf, projectOf(m[1]), chrome(), { error: error.message, values, kit: c.kit?.line() }));
           }
         }
         if ((m = new RegExp(`^/plans/${ID}/(answer|rewrite|approve|retry|cancel)$`).exec(path))) {

@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { createServer } from "node:net";
 import { HubStore } from "../src/hub/store.ts";
 import { startHub, parsePublicUrl, parseListen } from "../src/hub/run.ts";
+// The hubs these tests start never look for the kit on the network (hub-story-runs-on-kit D10).
+process.env.PAZMO_HUB_KIT_SOURCE = "off";
 
 const dir = (t) => { const d = mkdtempSync(join(tmpdir(), "hub-run-")); t.after(() => rmSync(d, { recursive: true, force: true })); return d; };
 
