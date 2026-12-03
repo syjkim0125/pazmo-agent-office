@@ -8,7 +8,6 @@ import { StoryBoard } from "../src/hub/story-store.ts";
 import { HELD_AFTER_MS } from "../src/hub/story-protocol.ts";
 import { startHubServer } from "../src/hub/server.ts";
 import { linkApi } from "../src/hub/link-api.ts";
-import { DEFAULT_OFFICE_REF, DEFAULT_OFFICE_REPO } from "../src/hub/installer.ts";
 import { inTime, plainFailure, storyStateLabel, taskStateLabel, waitText } from "../src/hub/story-pages.ts";
 import { startTestHub } from "./hub-fixture.mjs";
 /** U49: a page with its one-sentence-per-line marks taken off, for tests that compare words (the U49 tests pin the marks). */
@@ -79,7 +78,7 @@ async function proxied(t, { withBoard = true, installer = false } = {}) {
       store,
       ...(withBoard ? { board } : {}),
       listen: { kind: "proxy", publicUrl: PUBLIC, host: "127.0.0.1", port: 0 },
-      ...(installer ? { installer: { officeRepo: DEFAULT_OFFICE_REPO, officeRef: DEFAULT_OFFICE_REF } } : {}),
+      ...(installer ? { installer: { officeCommit: "0123456789abcdef0123456789abcdef01234567" } } : {}),
     },
     linkApi(store, board),
   );
@@ -372,7 +371,7 @@ test("a member with no open Task whose newest Mac rests with claude: not_ready s
   const s = h.story();
   const mac = pairMac(h.store, h.c.member, "C의 Mac");
   h.store.macHeartbeat(mac, "limited", "claude: not_ready", null);
-  const line = "Mac의 AI 실행기(claude)가 준비되지 않아 쉬는 중입니다. Mac 터미널에서 claude를 실행해 설치와 로그인을 확인하세요.";
+  const line = 'Mac의 실행기가 준비되지 않아 쉬는 중입니다. claude 실행기가 준비되지 않았습니다. <span class="ln"><a href="/mac">내 Mac 화면</a>에서 설치 명령을 복사해 Mac 터미널에서 다시 실행하세요.</span>';
   const count = (text) => text.split(line).length - 1;
   let home = (await h.get("/me", h.c)).text;
   assert.ok(home.includes("지금 맡은 일이 없습니다."));
@@ -394,6 +393,38 @@ test("a member with no open Task whose newest Mac rests with claude: not_ready s
   // The Mac is ready again: nothing to say.
   h.store.macHeartbeat(mac, "idle", null);
   assert.equal(count((await h.get("/me", h.c)).text), 0);
+});
+
+test("office-in-container H6: while the assignee's Mac rests with claude: login, image, ca or network, the Task page and /me say what is wrong in /mac's words and point the assignee to 내 Mac 화면, never the raw detail", async (t) => {
+  const h = await team(t);
+  const s = h.story();
+  h.board.claimNext(h.linkOf(h.c, h.be));
+  const mac = pairMac(h.store, h.c.member, "C의 Mac");
+  const rest = "Mac의 실행기가 준비되지 않아 쉬는 중입니다.";
+  const linked = '<span class="ln"><a href="/mac">내 Mac 화면</a>에서 설치 명령을 복사해 Mac 터미널에서 다시 실행하세요.</span>';
+  const others = "맡은 사람이 내 Mac 화면에서 설치 명령을 복사해 Mac 터미널에서 다시 실행하면 됩니다.";
+  for (const [kind, why] of [
+    ["login", "claude 토큰이 없거나 만료됐습니다."],
+    ["image", "Office 이미지가 없습니다."],
+    ["ca", "회사 인증서가 없어 Claude에 연결하지 못합니다."],
+  ]) {
+    h.store.macHeartbeat(mac, "limited", `claude: ${kind}`, null);
+    const own = (await h.get(`/tasks/${s.api}`, h.c)).text;
+    const pl = (await h.get(`/tasks/${s.api}`, h.pl)).text;
+    const me = (await h.get("/me", h.c)).text;
+    for (const [where, text, then] of [["own Task", own, linked], ["PL's view", pl, others], ["/me", me, linked]]) {
+      assert.ok(text.includes(`<p>${rest} ${why} ${then}</p>`), `${kind}: ${where}`);
+      assert.ok(!text.includes(`쉬는 중입니다(claude: ${kind})`), `${kind}: ${where} has no raw detail`);
+      assert.doesNotMatch(text, /claude를 실행해/, `${kind}: ${where} does not send them to the Mac's claude`);
+    }
+    assert.ok(!pl.includes('<a href="/mac">내 Mac 화면</a>'), `${kind}: the PL's own /mac is not the assignee's`);
+  }
+  h.store.macHeartbeat(mac, "limited", "claude: network", null);
+  const own = (await h.get(`/tasks/${s.api}`, h.c)).text;
+  assert.ok(own.includes(`<p>${rest} Claude에 연결하지 못합니다. Mac의 네트워크가 연결되면 잠시 뒤 다시 시도합니다.</p>`), "network");
+  assert.ok(!own.includes("설치 명령"), "network: the install line does not fix it");
+  h.store.macHeartbeat(mac, "limited", "claude: limit", null);
+  assert.ok((await h.get(`/tasks/${s.api}`, h.c)).text.includes("AI 사용 한도라 쉬는 중입니다. 잠시 뒤 다시 시도합니다."), "limit keeps its words");
 });
 
 test("a held Task says the Mac is silent and, when the assignee's Mac is off, when it was last seen; when it is on, that the PL can release it", async (t) => {
@@ -543,10 +574,26 @@ test("inTime says 곧, 약 25분 뒤, 약 2시간 뒤, 약 1시간 5분 뒤 and 
   const w = (kind, runners, until, detail) => waitText({ kind, runners, until, detail }, now);
   assert.equal(w("limit", ["claude"], now + 25 * 60_000, "claude: limit"), "AI 사용 한도라 쉬는 중입니다. 약 25분 뒤 다시 시도합니다.");
   assert.equal(w("billing", ["claude"], null, "claude: billing"), "AI 결제·크레딧 문제로 쉬는 중입니다. 결제를 확인하면 잠시 뒤 다시 시도합니다.");
-  assert.equal(w("login", ["claude"], null, "claude: login"), "Mac의 claude 로그인이 풀려 쉬는 중입니다. Mac 터미널에서 claude를 실행해 로그인하면 잠시 뒤 다시 시도합니다.");
-  assert.equal(w("not_ready", ["claude", "codex"], null, "claude, codex: not_ready"), "Mac의 AI 실행기(claude, codex)가 준비되지 않아 쉬는 중입니다. Mac 터미널에서 claude를 실행해 설치와 로그인을 확인하세요.");
-  assert.equal(w("not_ready", ["codex"], null, "codex: not_ready"), "Mac의 AI 실행기(codex)가 준비되지 않아 쉬는 중입니다. Mac 터미널에서 codex를 실행해 설치와 로그인을 확인하세요.");
-  assert.equal(w("not_ready", [], null, "not_ready"), "Mac의 AI 실행기가 준비되지 않아 쉬는 중입니다. Mac 터미널에서 claude를 실행해 설치와 로그인을 확인하세요.");
+  // office-in-container H6: a runner that is not ready says what /mac's 실행기 준비됨 row says, and where the fix is.
+  const rest = "Mac의 실행기가 준비되지 않아 쉬는 중입니다.";
+  const fix = "내 Mac 화면에서 설치 명령을 복사해 Mac 터미널에서 다시 실행하세요.";
+  const runnerCases = [
+    ["login", ["claude"], "claude: login", "claude 토큰이 없거나 만료됐습니다."],
+    ["image", ["claude"], "claude: image", "Office 이미지가 없습니다."],
+    ["ca", ["claude"], "claude: ca", "회사 인증서가 없어 Claude에 연결하지 못합니다."],
+    ["not_ready", ["claude"], "claude: not_ready", "claude 실행기가 준비되지 않았습니다."],
+    ["not_ready", ["claude", "codex"], "claude, codex: not_ready", "claude, codex 실행기가 준비되지 않았습니다."],
+    ["login", ["codex"], "codex: login", "codex 로그인이 필요합니다."],
+    ["not_ready", [], "not_ready", "claude 실행기가 준비되지 않았습니다."],
+  ];
+  for (const [kind, runners, detail, why] of runnerCases) {
+    assert.equal(w(kind, runners, null, detail), `${rest} ${why} ${fix}`, detail);
+    assert.equal(waitText({ kind, runners, until: null, detail }, now, false), `${rest} ${why} 맡은 사람이 내 Mac 화면에서 설치 명령을 복사해 Mac 터미널에서 다시 실행하면 됩니다.`, `${detail}, someone else's Mac`);
+  }
+  for (const mine of [true, false]) {
+    const text = waitText({ kind: "network", runners: ["claude"], until: now + 25 * 60_000, detail: "claude: network" }, now, mine);
+    assert.equal(text, `${rest} Claude에 연결하지 못합니다. Mac의 네트워크가 연결되면 약 25분 뒤 다시 시도합니다.`, "network: no install line");
+  }
   assert.equal(w("other", [], null, "disk full"), "쉬는 중입니다(disk full)");
   assert.equal(w("other", [], null, null), "쉬는 중입니다.");
 });

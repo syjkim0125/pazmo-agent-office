@@ -26,7 +26,16 @@ export type HubListen =
  * `board` serves the member's work page at `/` and the Story pages, and lets the Mac approve page name a Task the member's
  * earlier Mac holds; without it `/` is the request board, the Story pages are 404 and the approve page says nothing about Tasks.
  * `plans` is the PL's Story plans, on the same database as `board`. */
-export type HubServerConfig = { store: HubStore; listen: HubListen; installer?: InstallerConfig; board?: StoryBoard; plans?: PlanBoard };
+export type HubServerConfig = {
+  store: HubStore;
+  listen: HubListen;
+  installer?: InstallerConfig;
+  board?: StoryBoard;
+  plans?: PlanBoard;
+  /** The Office commit the Macs follow (office-in-container E3): told in each heartbeat answer and compared on the Mac
+   * rows of /mac and /team. Absent: the installer's; null: none. */
+  officeCommit?: string | null;
+};
 export type HubServer = { url: string; port: number; close(): Promise<void> };
 export const FORM_LIMIT = 64 * 1024;
 export const LINK_LIMIT = 1024 * 1024;
@@ -151,14 +160,16 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
     req.socket.remoteAddress ||
     "unknown";
   // One limiter per hub: two hubs in a process never share a client's count.
-  const mac = macApi(c.store, { base: () => base, clientKey, startLimit: createRateLimit(START_LIMIT, START_WINDOW_MS) });
+  const officeCommit = c.officeCommit !== undefined ? c.officeCommit : (c.installer?.officeCommit ?? null);
+  const mac = macApi(c.store, { base: () => base, clientKey, startLimit: createRateLimit(START_LIMIT, START_WINDOW_MS), officeCommit });
   const decideLimit = createRateLimit(DECIDE_LIMIT, DECIDE_WINDOW_MS);
   const loginMailLimit = createRateLimit(LOGIN_MAIL_LIMIT, LOGIN_WINDOW_MS);
   const loginClientLimit = createRateLimit(LOGIN_CLIENT_LIMIT, LOGIN_WINDOW_MS);
   // Only the self-CA mode has a certificate to show; behind the router the router's certificate is the public one.
   const tls = c.listen.kind === "tls" ? c.listen.tls : null;
-  // Built once the public origin is known (it carries the port in self-CA mode); null serves a 404.
-  let installer: string | null = null;
+  // Checked once the public origin is known (it carries the port in self-CA mode); null serves a 404. The script is made
+  // for each request: it names the Git hosts of the repos registered by then.
+  let installer: (() => string) | null = null;
   /** hub-setup-first: a hub that installs a Mac in one line holds a member at /mac until they pass the setup check. A hub
    * on its own certificate cannot pair a Mac, so it gates nobody. */
   const setupGated = (memberId: string) => installer !== null && !c.store.setupPassed(memberId);
@@ -186,7 +197,7 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
     if (!post && path === "/copy.js") return send(res, 200, "text/javascript; charset=utf-8", COPY_SCRIPT);
     // Open on purpose, like /copy.js: a Mac runs it before it has any session, and the script holds no secret.
     if (!post && path === "/install.sh")
-      return installer === null ? html(res, 404, page.error("페이지를 찾을 수 없습니다.")) : send(res, 200, "text/plain; charset=utf-8", installer);
+      return installer === null ? html(res, 404, page.error("페이지를 찾을 수 없습니다.")) : send(res, 200, "text/plain; charset=utf-8", installer());
     if (!post && path === "/trust" && tls) return html(res, 200, page.trust(tls.fingerprint));
     if (post && !origins.has(String(req.headers.origin ?? "")))
       throw new HubError("ORIGIN", 403, "다른 사이트에서 보낸 요청은 받지 않습니다.");
@@ -381,7 +392,7 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
                 task: t ? { taskId: t.taskId, label: `Story #${t.storyNumber} Task #${t.number} ${t.title}` } : null,
               };
             });
-          return html(res, 200, page.teamPage(me, rows, { trust }, live()));
+          return html(res, 200, page.teamPage(me, rows, { trust, officeCommit }, live()));
         }
         if (c.plans) {
           if (path === "/projects/new") return html(res, 200, planPages.newProjectPage(me, s.csrf, projectRepos(), chrome()));
@@ -433,8 +444,8 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
         return html(res, 200, page.members(me, s.csrf, c.store.members(), chrome(), c.store.repos(me.id).map((r) => ({ id: r.id, name: r.name }))));
       if (path === "/mac") {
         // The setup check is shown only where it gates: a hub that can install a Mac in one line.
-        const setup = install === null ? null : c.store.setupCheck(me.id);
-        return html(res, 200, page.mac(me, s.csrf, { macs: c.store.macs(me.id), install, approved: url.searchParams.get("approved") === "1", setup }, live()));
+        const setup = install === null ? null : c.store.setupCheck(me.id, install);
+        return html(res, 200, page.mac(me, s.csrf, { macs: c.store.macs(me.id), install, approved: url.searchParams.get("approved") === "1", setup, officeCommit }, live()));
       }
       if (path === "/mac/approve") {
         // Checked before the lookup, so a member who is over the limit cannot tell a live code from a dead one.
@@ -725,7 +736,11 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
         base = pub.origin;
       }
       try {
-        installer = c.installer ? installScript({ hub: base, ...c.installer }) : null;
+        if (c.installer) {
+          const { officeCommit } = c.installer;
+          const script = installScript({ hub: base, officeCommit });
+          installer = () => script;
+        } else installer = null;
       } catch (error) {
         // An origin the script cannot carry safely: refuse to start rather than fail on every request.
         server.close();

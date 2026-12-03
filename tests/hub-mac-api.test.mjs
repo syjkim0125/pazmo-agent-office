@@ -291,6 +291,40 @@ test("a Mac token lists owned repos with linked flags and mints a link the Story
   assert.deepEqual((await mac("GET", "/api/mac/repos", { token: link.json.token })).json, UNAUTHORIZED);
 });
 
+test("office-in-container E3: the heartbeat answer names the Hub's Office commit; the beat's version report is kept for the Mac rows; a wrong report is 400; a Hub that knows none answers as before", async (t) => {
+  const hub = "c".repeat(40);
+  const own = "a".repeat(40);
+  const told = await seeded(t, { officeCommit: hub });
+  const { macToken } = await told.pair();
+  const beat = (body) => told.mac("POST", "/api/mac/heartbeat", { token: macToken, body });
+  const waiting = { office: { commit: own, auto: true }, update: { state: "waiting", target: hub, reason: null } };
+  const r = await beat({ state: "working", detail: null, until: null, ...waiting });
+  assert.deepEqual([r.status, r.json], [200, { ok: true, office: hub }]);
+  assert.deepEqual(told.store.macs(told.b.id)[0].office, { commit: own, update: { state: "waiting", target: hub, reason: null } });
+  assert.deepEqual(told.store.macBadges().get(told.b.id).office, { commit: own, update: { state: "waiting", target: hub, reason: null } });
+  await beat({ state: "idle", office: { commit: hub, auto: true }, update: null });
+  assert.deepEqual(told.store.macs(told.b.id)[0].office, { commit: hub, update: null });
+  // An Office that says no version (an earlier one, a local image) leaves the row without one.
+  await beat({ state: "idle" });
+  assert.equal(told.store.macs(told.b.id)[0].office, null);
+  await beat({ state: "idle", office: { commit: null, auto: false }, update: null });
+  assert.equal(told.store.macs(told.b.id)[0].office, null);
+  for (const bad of [
+    { office: { commit: "abc" } },
+    { office: "a" },
+    { office: { commit: own }, update: { state: "done", target: hub } },
+    { office: { commit: own }, update: { state: "failed", target: hub, reason: "줄\n바꿈" } },
+    { office: { commit: own }, update: { state: "failed", target: hub, reason: "x".repeat(201) } },
+  ]) {
+    const refused = await beat({ state: "idle", ...bad });
+    assert.deepEqual([refused.status, refused.json.error], [400, "INVALID"], JSON.stringify(bad));
+  }
+
+  const plain = await seeded(t);
+  const other = await plain.pair();
+  assert.deepEqual((await plain.mac("POST", "/api/mac/heartbeat", { token: other.macToken, body: { state: "idle", ...waiting } })).json, { ok: true });
+});
+
 test("link is NOT_OWNER and NOT_FOUND as JSON; heartbeat with state sleeping is 400 INVALID", async (t) => {
   const { mac, pair, fe, b, store } = await seeded(t);
   const { macToken } = await pair();

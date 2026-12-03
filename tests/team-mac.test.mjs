@@ -551,9 +551,10 @@ test("macClient sends each request to the right route with the Mac token, and re
   });
   assert.deepEqual(await client.repos(), [REPO]);
   assert.deepEqual(await client.link("r1"), LINKED);
-  assert.equal(await client.heartbeat("working", "claude", null), undefined);
-  assert.equal(await client.heartbeat("limited", "claude: limit", 1_800_000), undefined);
-  assert.equal(await client.heartbeat("idle", null, null), undefined);
+  // The answer names the Office commit the Hub tells the Macs to run (office-in-container E3), or none.
+  assert.deepEqual(await client.heartbeat("working", "claude", null), { office: null });
+  assert.deepEqual(await client.heartbeat("limited", "claude: limit", 1_800_000), { office: null });
+  assert.deepEqual(await client.heartbeat("idle", null, null), { office: null });
   assert.equal(await client.revoke(), undefined);
   const target = { hub: HUB, token: TOKEN };
   assert.deepEqual(calls, [
@@ -587,6 +588,23 @@ test("macClient sends until only as a safe non-negative integer: undefined, NaN,
   await client.heartbeat("limited", "claude: limit", 0);
   await client.heartbeat("limited", "claude: limit", 1_800_000);
   assert.deepEqual(bodies.slice(-2).map((b) => b.until), [0, 1_800_000]);
+});
+
+test("office-in-container E3: a heartbeat carries this Office's version report as the Hub takes it, and hands back the Hub's commit only when it is a full one", async () => {
+  const bodies = [];
+  const replies = [{ ok: true, office: "b".repeat(40) }, { ok: true, office: "B".repeat(40) }, { ok: true, office: 7 }];
+  const client = macClient(link(), async (_t, _m, _p, body) => (bodies.push(body), replies.shift()));
+  const own = "a".repeat(40);
+  const report = { office: { commit: own, auto: true }, update: { state: "failed", target: "b".repeat(40), reason: `받지\n못함 ${"x".repeat(300)}` } };
+  assert.deepEqual(await client.heartbeat("idle", null, null, report), { office: "b".repeat(40) });
+  assert.deepEqual(await client.heartbeat("idle", null, null, { office: { commit: "nope", auto: true }, update: { state: "waiting", target: "short", reason: null } }), { office: null });
+  assert.deepEqual(await client.heartbeat("idle", null, null), { office: null });
+  assert.deepEqual(bodies[0].office, { commit: own, auto: true });
+  assert.equal(bodies[0].update.state, "failed");
+  assert.equal(bodies[0].update.reason.length, 200);
+  assert.ok(!bodies[0].update.reason.includes("\n"));
+  assert.deepEqual([bodies[1].office, bodies[1].update], [{ commit: null, auto: false }, null], "what the Hub would refuse goes out as none");
+  assert.equal("office" in bodies[2], false, "no report, no key: a Hub from before it sees the same beat");
 });
 
 test("macClient refuses a reply of the wrong shape with HUB_BAD_RESPONSE", async () => {
@@ -634,7 +652,7 @@ test("macClient works against a real Hub: repos, link, heartbeat and revoke", as
   assert.equal(store.link(linked.token)?.repoId, be, "the minted link works");
   assert.equal((await client.repos())[0].linked, true);
 
-  assert.equal(await client.heartbeat("working", "claude 작업 중"), undefined);
+  assert.deepEqual(await client.heartbeat("working", "claude 작업 중"), { office: null });
   assert.deepEqual([store.macs(b.id)[0].state, store.macs(b.id)[0].detail], ["working", "claude 작업 중"]);
   await client.heartbeat("limited", `줄\n바꿈 ${"x".repeat(300)}`, null);
   assert.equal(store.macs(b.id)[0].state, "limited");

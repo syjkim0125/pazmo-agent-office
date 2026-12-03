@@ -42,6 +42,7 @@ import { pinnedCodexProblem, usable } from "./runner-settings.ts";
 import type { RunnerChoice, RunnerSettings } from "./runner-settings.ts";
 import type { RunnerEvidence } from "../core/runner-evidence.ts";
 import { runCommand } from "../runners/command.ts";
+import { officeVmDaemon } from "./qa-settings.ts";
 import { readAllowedPlugins } from "../runners/claude-plugins.ts";
 import {
   ContainerPlanner,
@@ -54,6 +55,7 @@ import {
 } from "../runners/container-verifier.ts";
 
 export type LiveConfig = {
+  /** The pinned codex controller (a macOS binary); empty in the Office image, which runs no codex (O1). */
   controller: string;
   binary: string;
   authHome: string;
@@ -69,6 +71,9 @@ export type LiveConfig = {
   /** Whether `dataRoot` is not the default one (the startup saw it; the service's own HOME is isolated): then a
    * plugin refusal's allow command names it with `--data-dir`. */
   dataRootNamed?: boolean;
+  /** The team Office runs in its image (docs/stories/office-in-container.md): claude alone, no pinned codex
+   * controller, and it starts while claude is not ready yet (it then waits, limited, as for a lapsed login). */
+  container?: true;
 };
 /** The allowed claude plugins of `config`'s data root, read now; none without a data root. An unreadable list
  * allows nothing: such a plugin is refused with the command that allows it. */
@@ -151,6 +156,13 @@ type Runners = {
 };
 /** The verifier's own cap (characters) on a check's captured output. */
 const OUTPUT_LIMIT = 256 * 1024;
+/**
+ * The time limit of one team plan turn (PM or Lead), beside the 240 s of a role's other turns. A Lead's Task split
+ * reads the repo through the Office tools and writes the whole split in one turn: on a small repo it took 212 s in the
+ * Office image and 233 s with claude on the Mac (2026-12-02, the same account and model), so 240 s cut it on either.
+ * The Hub's lease follows the step's heartbeats, not this limit.
+ */
+export const PLAN_TURN_MS = 600_000;
 
 /** Process ownership only. The existing ledgers remain the work-state owners. */
 export class LiveRuntime {
@@ -559,6 +571,7 @@ export async function createLiveRuntime(
 ) {
   for (const key of ["controller", "binary", "authHome", "socket", "userHome", "dataRoot"] as const) {
     if ((key === "userHome" || key === "dataRoot") && config[key] === undefined) continue;
+    if (key === "controller" && config.container) continue;
     const path = config[key];
     if (typeof path !== "string" || !isAbsolute(path))
       fail("LIVE_CONFIG", "Runtime paths must be absolute.");
@@ -572,7 +585,7 @@ export async function createLiveRuntime(
       // Its own codex login folder alone decides, as at `./office` step 1 (D32).
       const problem = pinnedCodexProblem(config.authHome);
       if (problem) fail(problem.code, `${problem.message} 그런 뒤 다시 시작하세요.`);
-    } else if (!Object.values(installs).some(usable)) {
+    } else if (!config.container && !Object.values(installs).some(usable)) {
       // Blocked but logged in: the block is all that is in the way.
       const blocked = Object.values(installs).some((i) => i.blocked && i.loggedIn);
       fail(
@@ -581,7 +594,7 @@ export async function createLiveRuntime(
       );
     }
   }
-  verifyControllerBinary(config.controller);
+  if (!config.container) verifyControllerBinary(config.controller);
   if (
     digest(readStable(config.binary, 256 * 1024 * 1024)) !== EXEC_SERVER_SHA256
   )
@@ -605,7 +618,7 @@ export async function createLiveRuntime(
     if (
       vm.exitCode !== 0 ||
       vm.error ||
-      vm.stdout.trim() !== "colima-pazmo-office"
+      vm.stdout.trim() !== officeVmDaemon()
     )
       fail("VM_NOT_READY", "Start the dedicated pazmo-office VM.");
     const image = await client.run(
@@ -621,9 +634,9 @@ export async function createLiveRuntime(
         "VM_IMAGE_REQUIRED",
         "The qualified Node image is missing from the dedicated VM.",
       );
-    const job = (prompt: string) =>
+    const job = (prompt: string, timeoutMs = 240000) =>
       codexJob(
-        { ...config, timeoutMs: 240000, openExecutor: client.openExecutor },
+        { ...config, timeoutMs, openExecutor: client.openExecutor },
         prompt,
       );
     const qualifyRunner = qualifier(config, dataDir, client);
@@ -702,7 +715,7 @@ export async function createLiveRuntime(
         const prompt = planningPrompt(packet, candidate);
         const { closed, result } = await new ContainerPlanner(client.run).run(
           candidate,
-          roleJob ? roleJob(packet.role, packet.requestId, prompt) : job(prompt),
+          roleJob ? roleJob(packet.role, packet.requestId, prompt, PLAN_TURN_MS) : job(prompt, PLAN_TURN_MS),
           () => {},
           signal,
         );

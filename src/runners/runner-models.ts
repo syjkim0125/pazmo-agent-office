@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { digest } from "../core/candidates.ts";
 import { runCommand, signalGroup } from "./command.ts";
-import { runnerEnv } from "./runner-discovery.ts";
+import { claudeEnv, runnerEnv } from "./runner-discovery.ts";
 
 export type RunnerModel = {
   slug: string;
@@ -109,7 +109,7 @@ export async function claudeModels(
       "",
       "--no-session-persistence",
     ],
-    { cwd, env: runnerEnv(home), detached: true, stdio: ["pipe", "pipe", "ignore"] },
+    { cwd, env: claudeEnv(home), detached: true, stdio: ["pipe", "pipe", "ignore"] },
   );
   const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
   const exitWithin = (ms: number) => {

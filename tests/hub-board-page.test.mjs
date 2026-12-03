@@ -1813,3 +1813,75 @@ test("U51: the 다크 모드 switch posts /me/theme, keeps a cookie per browser 
   // Two themes are two pages: the live refresh tag differs.
   assert.notEqual((await as("dark")).headers.etag, (await as("light")).headers.etag);
 });
+
+/** Drives a one-Task Story to 승인 대기 with a checked commit for each of its repos and approves its result on the web (D49). */
+const approved = (h, s) => {
+  const tk = h.board.claimNext(h.plBe);
+  h.board.mergeLock(h.plBe, tk.taskId, tk.claimId);
+  h.board.reportMerged(h.plBe, tk.taskId, tk.claimId, merged());
+  const commits = Object.fromEntries(h.board.finishView(h.plBe, s.number).branches.map((b, i) => [b.repoId, String(i + 1).repeat(40)]));
+  const v = h.board.claimVerify(h.plBe, s.storyId);
+  h.board.reportVerify(h.plBe, v.taskId, v.claimId, { passed: true, summary: "ok", commits });
+  h.board.approveOnWeb({ member: h.pl.member }, s.storyId, { fingerprint: h.board.finishView(h.plBe, s.number).fingerprint, commits });
+};
+
+test("E10: an approved Story reads 머지 중 on the Story board while its PL's Office merges, and no longer waits for the PL", async (t) => {
+  const h = await team(t, { names: { pl: "리더" } });
+  const m = h.open(h.publish("머지 Story", ["a"]));
+  approved(h, m);
+  another(h, "회원 등급");
+  const card = (text, s) => new RegExp(`<li class="scard (\\w+)" data-story="${s.number}">[\\s\\S]*?</li>`).exec(text);
+  let pl = (await h.get("/", h.pl)).text;
+  const g = stageOf(pl, "awaiting_g4");
+  assert.equal(g.label, "승인 대기", "the stage keeps its name");
+  assert.equal(g.count, 1, "the card stays in its stage until the merge ends");
+  let mc = card(g.body, m);
+  assert.ok(mc, "the approved Story's card");
+  assert.equal(mc[1], "run", "a running card, not one that waits on a person");
+  assert.ok(mc[0].includes(`<a class="stitle" href="/stories/${m.storyId}">머지 Story</a><p><span class="pill run">머지 중</span></p>`), mc[0]);
+  assert.ok(!mc[0].includes("승인 대기"));
+  assert.equal(needsOf(pl), null, "nothing waits on the PL: no 승인 대기 row");
+  assert.ok(chipsOf(pl).includes(`<a href="/?project=${h.projectId}">쿠폰 개편 <span class="count">1</span></a>`), "no 승인 대기 dot on its project");
+  for (const who of [h.b, h.c]) assert.ok(card((await h.get("/", who)).text, m)[0].includes('<span class="pill run">머지 중</span>'), "everyone reads 머지 중");
+  assert.equal(needsOf((await h.get("/tasks", h.pl)).text), null, "nor on the Task board's box");
+
+  // A Story that truly waits keeps 승인 대기, its row and its dot, beside the one being merged.
+  const w = h.open(h.publish("대기 Story", ["a"]));
+  advance(h, w, "awaiting_g4");
+  pl = (await h.get("/", h.pl)).text;
+  const wc = card(stageOf(pl, "awaiting_g4").body, w);
+  assert.equal(wc[1], "need");
+  assert.ok(wc[0].includes('<p><span class="pill need">승인 대기</span></p>'));
+  assert.ok(card(stageOf(pl, "awaiting_g4").body, m)[0].includes('<span class="pill run">머지 중</span>'));
+  const box = needsOf(pl);
+  assert.ok(unline(box).includes(`<span class="pill need">승인 대기</span><span class="count">1</span><span class="gwhy">${AWAITING_G4_BOARD}</span>`), box);
+  assert.ok(box.includes(`/stories/${w.storyId}`) && !box.includes(`/stories/${m.storyId}`), "only the waiting Story is asked");
+  assert.ok(chipsOf(pl).includes('<span class="flag need" role="img" aria-label="승인 대기 있음" title="승인 대기 있음"></span>쿠폰 개편'));
+
+  // A merge that keeps failing is still a merge; once every repo is merged the Story is 완료 as before.
+  h.board.finishReport(h.plBe, m.storyId, { kind: "problem", reason: "머지를 하지 못하고 다시 시도합니다: GH_FAILED" });
+  assert.ok(card((await h.get("/", h.pl)).text, m)[0].includes('<span class="pill run">머지 중</span>'));
+  const pr = (repo, no) => `https://github.example.com/team/${repo}/pull/${no}`;
+  h.board.finishView(h.plBe, m.number).branches.forEach((b, i) =>
+    h.board.finishReport(h.plBe, m.storyId, { kind: "repo", repoId: b.repoId, state: "merged", prNumber: i + 1, prUrl: pr(b.repoName, i + 1), mergeCommit: String(i + 5).repeat(40), reason: null }),
+  );
+  h.board.finishReport(h.plBe, m.storyId, { kind: "done" });
+  pl = (await h.get("/", h.pl)).text;
+  const done = card(stageOf(pl, "done").body, m);
+  assert.equal(done[1], "done");
+  assert.ok(done[0].includes('<p><span class="pill done">완료</span></p>'));
+  assert.ok(!stageOf(pl, "awaiting_g4").body.includes(`data-story="${m.number}"`));
+});
+
+test("E10: an approval that ends (the re-check after the merge failed) puts the Story's card back to what it is", async (t) => {
+  const h = await team(t);
+  const m = h.open(h.publish("머지 Story", ["a"]));
+  approved(h, m);
+  assert.ok((await h.get("/", h.pl)).text.includes('<span class="pill run">머지 중</span>'));
+  // The Story check fails after the moved base branch was merged: the approval ends and the Story is open again.
+  h.board.finishReport(h.plBe, m.storyId, { kind: "failed", reason: "다시 검사 실패" });
+  const text = (await h.get("/", h.pl)).text;
+  assert.ok(!text.includes("머지 중"), "no 머지 중 without an approval");
+  assert.ok(stageOf(text, "open").body.includes(`data-story="${m.number}"`), "back in 진행 중 with its stopped check");
+  assert.ok(!needsOf(text).includes("승인 대기"), "what the PL is asked is the stopped check, as before");
+});

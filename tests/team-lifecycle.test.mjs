@@ -96,6 +96,9 @@ test("start --team runs every registered repo in one Office; status --team shows
     claim: null,
     blockedBy: null,
     busy: false,
+    // The code this Office runs: a checkout names no image commit and never changes itself (office-in-container T6).
+    office: { commit: null, auto: false },
+    idle: true,
   });
   assert.equal(repos.length, 2);
   assert.deepEqual(repos[0], { project: a, remote: "github.example.com/team/alpha", state: "no-link", gh: { ok: true } });
@@ -268,6 +271,10 @@ test("--team cannot be combined with --project or --lean and is for start, up, s
     ["doctor", "--team"],
     ["hub-link", "--team"],
     ["team", "list", "--team"],
+    // --hold is stop --team's only.
+    ["stop", "--hold"],
+    ["status", "--team", "--hold"],
+    ["up", "--team", "--hold"],
   ]) {
     const result = call(f, ...args);
     assert.equal(result.status, 1, args.join(" "));

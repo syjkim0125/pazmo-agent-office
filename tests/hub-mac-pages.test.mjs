@@ -6,7 +6,6 @@ import { HubStore, MAC_CODE_TTL } from "../src/hub/store.ts";
 import { StoryBoard } from "../src/hub/story-store.ts";
 import { startHubServer } from "../src/hub/server.ts";
 import { linkApi } from "../src/hub/link-api.ts";
-import { DEFAULT_OFFICE_REF, DEFAULT_OFFICE_REPO } from "../src/hub/installer.ts";
 import { createRateLimit } from "../src/hub/rate-limit.ts";
 import { FIXTURE_PASSWORD, linkForm, startTestHub } from "./hub-fixture.mjs";
 
@@ -14,7 +13,7 @@ const PUBLIC = "https://pazmo-hub.apps.example.com";
 const HOST = "pazmo-hub.apps.example.com";
 const FORM = { "content-type": "application/x-www-form-urlencoded" };
 const EVIL = "https://evil.example.com";
-const INSTALLER = { officeRepo: DEFAULT_OFFICE_REPO, officeRef: DEFAULT_OFFICE_REF };
+const INSTALLER = { officeCommit: "0123456789abcdef0123456789abcdef01234567" };
 // U40: the header's Mac chip carries a dot (its color class is checked in hub-board-page) before the same words.
 const PILL = (label) => `href="/mac"><span class="dot" aria-hidden="true"></span><span class="long">내 Mac: ${label}</span></a>`;
 
@@ -381,6 +380,13 @@ test("/mac in OpenShift mode shows curl -fsSL <origin>/install.sh | sh with a co
   assert.ok(res.text.includes('<script src="/live.js" defer></script>'));
   for (const part of [/Homebrew/, /브라우저/, /코드/, /clone/, /로그인할 때마다/, /이전.*해제/])
     assert.match(res.text, part, String(part));
+  // What the command does, in the order of its steps (office-in-container E1, E6): the Mac gets Colima and Docker only.
+  const does = /<h3>이 명령이 하는 일<\/h3><ol>(.*?)<\/ol>/.exec(res.text)?.[1] ?? "";
+  const items = [...does.matchAll(/<li>(.*?)<\/li>/g)].map((m) => m[1].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim());
+  assert.equal(items.length, 7, does);
+  for (const [i, part] of [/필요한 프로그램\(Colima, Docker\)/, /Office 전용 가상 머신.*같은 버전의 Office/, /Claude에 로그인/, /GitHub\(회사 GitHub 포함\)에 로그인/, /허용 주소/, /레포를 Office에 clone/, /로그인할 때마다 Office가 자동으로 켜집니다/].entries())
+    assert.match(items[i], part, `item ${i + 1}`);
+  assert.doesNotMatch(does, /Node|Claude Code|GitHub CLI|이 Mac에 clone/, "nothing the Mac no longer gets");
   assert.doesNotMatch(res.text, /이 허브는 사내 인증서/);
   assert.equal((await os.get("/mac")).status, 401, "needs a session");
   assert.equal((await os.get("/copy.js")).status, 200, "the page's script is served");
@@ -405,7 +411,10 @@ test("/mac lists my Macs with name, state, last check and a revoke button, and s
 
   const mac = h.pair(b.member, "회사 맥북");
   const waiting = (await h.get("/mac", b)).text;
-  assert.match(waiting, /<td>회사 맥북<\/td>/);
+  assert.match(waiting, /<td data-label="이름">회사 맥북<\/td>/);
+  assert.match(waiting, /<table class="stack"><thead><tr><th>이름<\/th><th>상태<\/th><th>마지막 확인<\/th><th><\/th><\/tr><\/thead>/, "H7: on a phone each row stacks like /team's");
+  assert.match(waiting, /<td data-label="상태"><span class="pill">꺼짐<\/span>/);
+  assert.match(waiting, /<td data-label="마지막 확인">아직 없음<\/td><td><form class="inline"/, "the revoke cell has no label, its button says what it does");
   assert.match(waiting, /꺼짐/);
   assert.match(waiting, /아직 없음/, "no heartbeat yet");
   assert.match(waiting, /Mac에서 설치 명령을 다시 실행하면 켜집니다/);
@@ -419,6 +428,25 @@ test("/mac lists my Macs with name, state, last check and a revoke button, and s
   assert.match(running, /허용했습니다\. 터미널로 돌아가세요/);
   assert.match(running, new RegExp(`action="/macs/${mac.macId}/revoke"><input type="hidden" name="csrf" value="${b.csrf}"><button class="secondary">해제</button>`));
   assert.doesNotMatch((await h.get("/mac?approved=2", b)).text, /허용했습니다/, "only approved=1 says it");
+});
+
+test("D27: a Mac resting because its runners are not ready (claude: login, not_ready, image, ca, network) says so, not 한도; a usage limit or billing still says 한도", async (t) => {
+  const h = await lan(t);
+  const { admin } = await twoMembers(h);
+  const mac = h.pair(admin.member, "회사 맥북");
+  const header = async () => /<header>.*<\/header>/.exec((await h.get("/", admin)).text)[0];
+  for (const kind of ["login", "not_ready", "image", "ca", "network"]) {
+    h.store.macHeartbeat(h.store.mac(mac.macToken), "limited", `claude: ${kind}`);
+    const page = (await h.get("/mac", admin)).text;
+    assert.ok(page.includes(`<span class="pill">쉬는 중(실행기 준비 안 됨) — claude: ${kind}</span>`), kind);
+    assert.ok((await header()).includes(PILL("쉬는 중(실행기 준비 안 됨)")), `${kind}: the header too`);
+    assert.ok((await h.get("/team", admin)).text.includes("쉬는 중(실행기 준비 안 됨)"), `${kind}: /team too`);
+  }
+  for (const detail of ["claude: limit", "codex, claude: billing", "claude 로그인이 필요합니다"]) {
+    h.store.macHeartbeat(h.store.mac(mac.macToken), "limited", detail);
+    assert.ok((await h.get("/mac", admin)).text.includes(`쉬는 중(한도) — ${detail}`), detail);
+    assert.ok((await header()).includes(PILL("쉬는 중(한도)")), detail);
+  }
 });
 
 test("/start nudges a member without a Mac to /mac in OpenShift mode only", async (t) => {
@@ -544,4 +572,30 @@ test("pages other than /mac still load no script, with or without a Mac", async 
   await check();
   os.pair(admin.member);
   await check();
+});
+
+test("office-in-container E3: a Mac row on /mac and /team says its Office version against the Hub's: the same, changing once its work ends, or a change that did not take", async () => {
+  const { mac: macPage, officeVersionText, teamPage } = await import("../src/hub/pages.ts");
+  const hub = "c".repeat(40);
+  const own = "a".repeat(40);
+  const same = { commit: hub, update: null };
+  const waiting = { commit: own, update: { state: "waiting", target: hub, reason: null } };
+  const failed = { commit: own, update: { state: "failed", target: hub, reason: "Office 이미지 ccccccc를 받지 못했습니다" } };
+  assert.equal(officeVersionText(same, hub), "Office ccccccc · 허브와 같음");
+  assert.equal(officeVersionText(waiting, hub), "Office aaaaaaa · 일이 끝나면 새 버전으로 바뀜");
+  assert.equal(officeVersionText(failed, hub), "Office aaaaaaa · 새 버전으로 바꾸지 못해 다시 시도함");
+  assert.equal(officeVersionText(failed, hub, { reason: true }), "Office aaaaaaa · 새 버전으로 바꾸지 못해 다시 시도함(Office 이미지 ccccccc를 받지 못했습니다)");
+  assert.equal(officeVersionText({ commit: own, update: null }, hub), "Office aaaaaaa · 허브와 다름");
+  assert.equal(officeVersionText({ commit: own, update: null }, null), "Office aaaaaaa", "a Hub that names no commit compares nothing");
+  assert.equal(officeVersionText(null, hub), null, "an off Mac, or an Office that names no commit, shows no version");
+
+  const me = { id: "m1", name: "비", admin: false };
+  const view = (office) => ({ id: "k1", name: "내 Mac", state: "working", detail: null, lastSeen: Date.now(), createdAt: Date.now(), office });
+  const mine = macPage(me, "csrf", { macs: [view(failed)], install: null, approved: false, officeCommit: hub });
+  assert.ok(mine.includes('<span class="ver">Office aaaaaaa · 새 버전으로 바꾸지 못해 다시 시도함(Office 이미지 ccccccc를 받지 못했습니다)</span>'), mine);
+  const row = (office) => ({ id: "m1", name: "비", admin: false, mac: { state: "working", lastSeen: Date.now(), office }, autoWork: true, task: null });
+  const team = teamPage(me, [row(same), { ...row(waiting), id: "m2", name: "씨" }, { ...row(null), id: "m3", name: "디" }], { trust: false, officeCommit: hub });
+  assert.ok(team.includes('일하는 중</span><span class="ver">Office ccccccc · 허브와 같음</span></td>'), team);
+  assert.ok(team.includes('<span class="ver">Office aaaaaaa · 일이 끝나면 새 버전으로 바뀜</span>'), team);
+  assert.equal((team.match(/class="ver"/g) ?? []).length, 2);
 });

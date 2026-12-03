@@ -8,7 +8,10 @@ import { printable } from "../runtime/hub-link.ts";
 import { STABLE_NODE, launchLogPath, stableNodePath } from "./launch-agent.ts";
 import { rerunCommand } from "./mac.ts";
 import type { MacClient, MacLinkFile } from "./mac.ts";
+import type { HeartbeatReport } from "./office-version.ts";
 import { teamDir } from "./registry.ts";
+import { CONTAINER_MARKER, inOfficeContainer } from "../runtime/container.ts";
+import { qaServiceEnv } from "../runtime/qa-settings.ts";
 
 /** How long claims stay held for a restart this Office asked for: past it, the restart did not happen (this Office
  * was never stopped), so claims resume; the same set is tried again only after RESTART_RETRY_MS. */
@@ -39,6 +42,10 @@ export type MacWatchDeps = {
   sync: (file: MacLinkFile, client: Pick<MacClient, "repos" | "link">) => Promise<Pending>;
   /** Starts the restart (`mac restart`) apart from this Office; it does not wait for it. */
   restart: () => void;
+  /** What each heartbeat adds: this Office's version and the change to the Hub's (office-in-container E3). */
+  report?: () => HeartbeatReport;
+  /** The Office commit the Hub's heartbeat answer named (null: none), after each beat the Hub answered. */
+  onHubCommit?: (commit: string | null) => void;
   log: (line: string) => void;
   now?: () => number;
   /** The data root: the pending set a restart was asked for is kept in `<root>/team/mac-restart.json`, so the
@@ -181,13 +188,15 @@ export function createMacWatch(d: MacWatchDeps): MacWatch {
       const file = d.linkOf();
       if (!file || file.macId === revoked) return;
       const { state, detail, until } = d.presence();
+      let reply: { office: string | null } | void;
       try {
-        await d.clientFor(file).heartbeat(state, detail, until);
+        reply = await d.clientFor(file).heartbeat(state, detail, until, d.report?.());
       } catch (error) {
         if (statusOf(error) === 401) return revoke(file);
         // Anything else (no network, a Hub restarting) is the timer's to log; the next beat tries again.
         throw printableError(error);
       }
+      d.onHubCommit?.(reply && typeof reply === "object" ? reply.office : null);
     },
 
     async check() {
@@ -307,6 +316,9 @@ export function spawnMacRestart(
         LANG: "en_US.UTF-8",
         ...(host.sshAuthSock ? { SSH_AUTH_SOCK: host.sshAuthSock } : {}),
         ...(extraCa ? { NODE_EXTRA_CA_CERTS: extraCa } : {}),
+        // In the Office image the restart is the image's too (src/runtime/container.ts), with the QA settings the
+        // container was given (D21).
+        ...(inOfficeContainer(o.env) ? { [CONTAINER_MARKER]: "1", ...qaServiceEnv(o.env) } : {}),
       },
     });
     // A child that never started emits `error`: said in the log, never thrown into the Office (the hold runs out).

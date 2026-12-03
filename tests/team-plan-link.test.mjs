@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { ensureHubTls } from "../src/hub/tls.ts";
 import { newPlanHolder, planFailure, planLink, planStateOf } from "../src/team/plan-link.ts";
+import { storyLink } from "../src/team/story-link.ts";
 
 /** A fake `hubCall` that records its arguments and answers `{ lease: null }` / `{ ok: true }`. */
 function fakeCall() {
@@ -92,4 +93,24 @@ test("over TLS, a 409 STATE answer carries the plan state: planFailure says stat
   answer = { status: 409, body: { error: "NOT_YOURS", message: "다른 Office", state: "cancelled" } };
   e = await refusal();
   assert.deepEqual([planFailure(e), planStateOf(e)], ["not-yours", null]);
+});
+
+test("office-in-container E7: with its Office's commit, a failed plan step's reason and a failed Task's reason end with `Office <short commit>`; other results are untouched", async () => {
+  const office = "abcdef0".padEnd(40, "9");
+  const plan = fakeCall();
+  const link = planLink(cfg, plan.call, HOLDER, office);
+  await link.result("p", "l", 3, { kind: "failed", reason: "AI의 답을 읽지 못했습니다.\nexitCode=null" });
+  await link.result("p", "l", 4, { kind: "questions", questions: [] });
+  const results = plan.calls.map(([, , , body]) => body.result);
+  assert.deepEqual(results, [
+    { kind: "failed", reason: "AI의 답을 읽지 못했습니다.\nexitCode=null\nOffice abcdef0" },
+    { kind: "questions", questions: [] },
+  ]);
+  const story = fakeCall();
+  await storyLink(cfg, story.call, office).failed("t", "c", "build failed");
+  assert.deepEqual(story.calls.at(-1)[3], { taskId: "t", claimId: "c", reason: "build failed\nOffice abcdef0" });
+  // Without a commit (a checkout, a local image) the reason goes as it was.
+  const plain = fakeCall();
+  await storyLink(cfg, plain.call).failed("t", "c", "build failed");
+  assert.equal(plain.calls.at(-1)[3].reason, "build failed");
 });

@@ -9,11 +9,11 @@ import { StoryBoard } from "./story-store.ts";
 import { PlanBoard } from "./plan-store.ts";
 import { startHubServer } from "./server.ts";
 import { linkApi } from "./link-api.ts";
-import { installerConfig } from "./installer.ts";
+import { checkOfficeCommitOverride, hubOfficeCommit } from "./office-commit.ts";
 
 export type RunHubInput =
   | { mode: "lan"; host: string; name?: string; port: number; dataDir?: string }
-  | { mode: "proxy"; publicUrl: string; listenHost: string; listenPort: number; dataDir?: string; officeRepo?: string; officeRef?: string };
+  | { mode: "proxy"; publicUrl: string; listenHost: string; listenPort: number; dataDir?: string };
 
 const BUSY_TIMEOUT_MS = 5000;
 
@@ -69,10 +69,18 @@ export function recoverAdmin(o: { dataDir?: string; url?: string }): { adminRese
 }
 
 /** Opens the store and starts listening; the caller decides when to stop. */
-export async function startHub(input: RunHubInput) {
+export async function startHub(input: RunHubInput, env: NodeJS.ProcessEnv = process.env) {
   const publicUrl = input.mode === "proxy" ? parsePublicUrl(input.publicUrl) : null;
   // Only the router's public certificate lets a Mac run `curl | sh`, so only this mode serves the installer. Checked before anything is created.
-  const installer = input.mode === "proxy" ? installerConfig(input) : undefined;
+  // Its install line installs the Office image of the commit this hub runs (office-in-container D2): the bundle's, or
+  // PAZMO_OFFICE_COMMIT; a malformed override is refused here.
+  try {
+    checkOfficeCommitOverride(env);
+  } catch (error) {
+    fail("ARGUMENT", error instanceof Error ? error.message : String(error));
+  }
+  const officeCommit = hubOfficeCommit(env);
+  const installer = input.mode === "proxy" ? { officeCommit } : undefined;
   const dir = join(dataRoot(input.dataDir), "team-hub");
   noSymlinks(dir);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -96,8 +104,8 @@ export async function startHub(input: RunHubInput) {
     const plans = new PlanBoard(db, board);
     hub = await startHubServer(
       input.mode === "lan"
-        ? { store, board, plans, listen: { kind: "tls", tls: tls!, host: input.host, port: input.port, names: [input.name, input.host].filter((n): n is string => !!n) } }
-        : { store, board, plans, listen: { kind: "proxy", publicUrl: publicUrl!.origin, host: input.listenHost, port: input.listenPort }, installer },
+        ? { store, board, plans, officeCommit, listen: { kind: "tls", tls: tls!, host: input.host, port: input.port, names: [input.name, input.host].filter((n): n is string => !!n) } }
+        : { store, board, plans, officeCommit, listen: { kind: "proxy", publicUrl: publicUrl!.origin, host: input.listenHost, port: input.listenPort }, installer },
       linkApi(store, board, plans),
     );
     admin = store.bootstrapAdmin();

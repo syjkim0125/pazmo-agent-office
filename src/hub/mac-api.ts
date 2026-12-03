@@ -42,7 +42,14 @@ const ROUTES: Record<string, readonly Method[]> = {
  */
 export function macApi(
   store: HubStore,
-  o: { base: () => string; clientKey: (req: IncomingMessage) => string; startLimit: RateLimit },
+  o: {
+    base: () => string;
+    clientKey: (req: IncomingMessage) => string;
+    startLimit: RateLimit;
+    /** The Office commit the Macs follow (office-in-container E3): in every heartbeat answer as `office`, so a Mac's
+     * Office needs no other call to know it. Null or absent: the answer names none. */
+    officeCommit?: string | null;
+  },
 ): LinkHandler {
   return async (req, res, url) => {
     if (req.headers["x-pazmo-hub-protocol"] !== HUB_MAC_PROTOCOL)
@@ -91,6 +98,8 @@ export function macApi(
     const body = parse(raw);
     if (path === "/api/mac/link") return json(res, 200, store.macLink(mac, str(body, "repoId")));
     const detail = body.detail === undefined || body.detail === null ? null : str(body, "detail");
-    return json(res, 200, store.macHeartbeat(mac, str(body, "state"), detail, num(body, "until")));
+    const report = body.office === undefined && body.update === undefined ? null : { office: body.office, update: body.update };
+    const beat = store.macHeartbeat(mac, str(body, "state"), detail, num(body, "until"), report);
+    return json(res, 200, o.officeCommit ? { ...beat, office: o.officeCommit } : beat);
   };
 }

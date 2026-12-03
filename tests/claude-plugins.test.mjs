@@ -292,14 +292,15 @@ test("the refusal names each plugin once, in its full allow command, for the Off
   assert.match(mine.detail, /allow-plugin a@m --data-dir ~\/'QA data'$/);
 });
 
-test("past what a screen keeps, the refusal ends with the review command instead of a command cut in half", (t) => {
+test("past what a screen keeps, the refusal ends with the allow command for the rest instead of a command cut in half", (t) => {
   const sources = Array.from({ length: 12 }, (_, i) => `p${i}${"x".repeat(60)}@${"m".repeat(39)}`);
   const h = home(t, Object.fromEntries(sources.map((s) => [s, {}])));
   const { detail } = pluginVerdict(init(...sources), { allowed: [], home: h, dataDir: "/tmp/qa-data" });
   assert.ok(detail.length <= 1400, `${detail.length}`);
   const shown = sources.filter((s) => detail.includes(`runner allow-plugin ${s} --data-dir /tmp/qa-data`));
   assert.ok(shown.length >= 1 && shown.length < sources.length, `${shown.length}`);
-  assert.ok(detail.endsWith(`그 밖의 ${sources.length - shown.length}개는 ${detail.split("→ ")[1].split(" runner ")[0]} runner plugins --review --data-dir /tmp/qa-data`), detail);
+  assert.ok(detail.endsWith(`그 밖의 ${sources.length - shown.length}개도 ${detail.split("→ ")[1].split(" runner ")[0]} runner allow-plugin <name@marketplace> --data-dir /tmp/qa-data`), detail);
+  assert.doesNotMatch(detail, /--review/, "the Mac's plugin review is gone (office-in-container)");
 });
 
 test("a live Office started on another data root names it; the default root is not named", async (t) => {

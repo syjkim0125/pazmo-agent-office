@@ -50,6 +50,32 @@ test("exit 1 is logged-out, and the hint tells how to log in to that host", asyn
   assert.match(result.hint, /gh auth login --hostname github\.example\.com/);
 });
 
+test("in the Office image the hints say to run the install line again from /mac, never gh auth login at a terminal", async () => {
+  const { root, home } = fixture();
+  const rerun = "허브의 내 Mac 화면(/mac)에서 설치 명령을 복사해 Mac 터미널에서 다시 실행하세요.";
+  const out = await ghStatus(HOST, { pathEnv: withSystem(fakeGh(root, "exit 1")), home, container: true });
+  assert.equal(out.reason, "logged-out");
+  assert.equal(out.hint, `gh가 ${HOST}에 로그인되어 있지 않습니다. ${rerun}`);
+  const empty = join(root, "empty");
+  mkdirSync(empty);
+  const missing = await ghStatus(HOST, { pathEnv: empty, home, container: true });
+  assert.equal(missing.reason, "missing");
+  const slow = await ghStatus(HOST, {
+    pathEnv: withSystem(fakeGh(root, "exit 1", "slow")),
+    home,
+    container: true,
+    run: async () => ({ exitCode: null, stdout: "", stderr: "", timedOut: true }),
+  });
+  assert.equal(slow.reason, "timeout");
+  for (const result of [out, missing, slow]) {
+    assert.doesNotMatch(result.hint, /gh auth login/);
+    assert.ok(result.hint.endsWith(rerun), result.hint);
+  }
+  // Outside the image (the marker unset) the earlier hint stands.
+  const mac = await ghStatus(HOST, { pathEnv: withSystem(fakeGh(root, "exit 1", "mac")), home, container: false });
+  assert.match(mac.hint, /터미널에서 실행하세요: gh auth login --hostname github\.example\.com/);
+});
+
 test("any other non-zero exit is also logged-out", async () => {
   const { root, home } = fixture();
   const bin = fakeGh(root, "exit 4");

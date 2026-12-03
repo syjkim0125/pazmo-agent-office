@@ -518,6 +518,28 @@ test("spawnMacRestart runs mac restart --data-dir <root> detached with the perso
   assert.match(readFileSync(log, "utf8"), /ENOENT/);
 });
 
+test("in the Office image a restart gets the image's marker and the QA settings the container was given (D21), never the token setting", (t) => {
+  const root = tempRoot(t);
+  mkdirSync(teamDir(root), { recursive: true });
+  const envs = [];
+  const fake = (command, args, options) => {
+    envs.push(options.env);
+    return { once() {}, on() {}, unref() {} };
+  };
+  const qa = {
+    PAZMO_QA_NAME: "pazmo-qa",
+    PAZMO_QA_IMAGE_REPOSITORY: "localhost:5000/pazmo-office",
+    PAZMO_QA_UPDATE_RETRY_SECONDS: "60",
+    PAZMO_QA_FAILING_CLAUDE: "1",
+  };
+  const host = { pathEnv: "/usr/local/bin:/usr/bin:/bin", home: "/home/node" };
+  spawnMacRestart(root, host, fake, { env: { PAZMO_OFFICE_CONTAINER: "1", ...qa, PAZMO_QA_TOKEN_STDIN: "1" } });
+  assert.deepEqual(envs[0], { PATH: host.pathEnv, HOME: host.home, LANG: "en_US.UTF-8", PAZMO_OFFICE_CONTAINER: "1", ...qa });
+  // Outside the image none of it, as before.
+  spawnMacRestart(root, host, fake, { env: { ...qa } });
+  assert.deepEqual(Object.keys(envs[1]).sort(), ["HOME", "LANG", "PATH"]);
+});
+
 test("a restart runs on Homebrew's node once an upgrade removed the running one", (t) => {
   const root = tempRoot(t);
   mkdirSync(teamDir(root), { recursive: true });
@@ -556,4 +578,37 @@ test("a restart carries NODE_EXTRA_CA_CERTS only when it is an absolute path, an
   for (const value of ["/Users/jane/corp-ca.pem", "corp-ca.pem", "/Users/jane/corp\nca.pem", "", undefined])
     spawnMacRestart(root, host, fake, { env: value === undefined ? {} : { NODE_EXTRA_CA_CERTS: value, OTHER: "x" } });
   assert.deepEqual(envs, [{ ...base, NODE_EXTRA_CA_CERTS: "/Users/jane/corp-ca.pem" }, base, base, base, base]);
+});
+
+test("office-in-container E3: a beat sends this Office's version report and hands the Hub's named commit on (none from a client that answers nothing)", async () => {
+  const sent = [];
+  const told = [];
+  const report = { office: { commit: "a".repeat(40), auto: true }, update: null };
+  const answers = [{ office: "b".repeat(40) }, undefined];
+  const watch = createMacWatch({
+    linkOf: () => FILE,
+    clientFor: () => ({
+      async heartbeat(state, detail, until, r) {
+        sent.push(r);
+        return answers.shift();
+      },
+      async repos() {
+        return [];
+      },
+      async link() {
+        throw new Error("no link");
+      },
+    }),
+    presence: () => ({ state: "idle", detail: null, until: null }),
+    idle: () => true,
+    sync: async () => ({ add: [], remove: [] }),
+    restart: () => {},
+    log: () => {},
+    report: () => report,
+    onHubCommit: (commit) => told.push(commit),
+  });
+  await watch.beat();
+  await watch.beat();
+  assert.deepEqual(sent, [report, report]);
+  assert.deepEqual(told, ["b".repeat(40), null]);
 });

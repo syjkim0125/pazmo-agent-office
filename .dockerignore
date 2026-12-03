@@ -1,0 +1,20 @@
+# The Office image (deploy/office/Dockerfile) is built from the repository root and sees only what Office reads at
+# run time. Everything else, certificates and local env files included, stays out of the build context.
+*
+!package.json
+!package-lock.json
+!LICENSE
+!LICENSING.md
+!THIRD_PARTY_NOTICES.md
+!bin/
+!assets/
+!skills/
+!src/
+!upstream/
+**/*.pem
+**/*.crt
+**/*.cer
+**/*.key
+**/.env
+**/.env.*
+**/.DS_Store

@@ -8,6 +8,7 @@ import type { RemoteJob } from "../runners/remote-job.ts";
 import type { ExecutingRole } from "../runners/role-profiles.ts";
 import type { RunnerRun } from "../core/runner-evidence.ts";
 import type { RunnerChoice } from "./runner-settings.ts";
+import { qaFailingClaude } from "./qa-settings.ts";
 
 export type RoleJobDependencies = {
   /** The runner for this role's job on this task (see LiveRunners.choose). */
@@ -34,6 +35,8 @@ export type RoleJobDependencies = {
   /** The Office's data root when it is not the default: a plugin refusal's allow command names it. */
   pluginDataDir?: string;
   jobs?: { codex: typeof codexJob; claude: typeof claudeJob };
+  /** QA only (D21): every claude run is a stand-in that fails at once; default PAZMO_QA_FAILING_CLAUDE. */
+  failingClaude?: () => boolean;
 };
 
 const refused = (error: string) => ({
@@ -46,14 +49,15 @@ const refused = (error: string) => ({
  * API key. A discovery before a refusal, and before every claude job, starts the CLIs briefly (D39, D40). */
 export function roleJobFactory(d: RoleJobDependencies) {
   const jobs = d.jobs ?? { codex: codexJob, claude: claudeJob };
-  return (role: ExecutingRole, taskId: string, prompt: string): RemoteJob => {
+  /** `timeoutMs`: this job's own limit instead of the factory's (a team plan turn's, PLAN_TURN_MS). */
+  return (role: ExecutingRole, taskId: string, prompt: string, timeoutMs: number = d.timeoutMs): RemoteJob => {
     const choice = d.choice(role, taskId);
-    const base = { binary: d.executor, timeoutMs: d.timeoutMs, openExecutor: d.openExecutor };
+    const base = { binary: d.executor, timeoutMs, openExecutor: d.openExecutor };
     if (choice.runner === "codex" && d.codexRuntime === "pinned")
       return jobs.codex({ ...base, controller: d.pinnedController, authHome: d.authHome }, prompt);
     return {
       binary: d.executor,
-      timeoutMs: d.timeoutMs,
+      timeoutMs,
       async supervise(handle, timeoutMs, signal) {
         const ready = (i: RunnerInstall) =>
           i.status === "ready" && i.loggedIn && !i.blocked && !!i.path && !!i.sha256 && !!i.version;
@@ -99,6 +103,10 @@ export function roleJobFactory(d: RoleJobDependencies) {
           return refused(
             "RUNNER_QUALIFICATION_FAILED: " + q.checks.filter((c) => !c.passed).map((c) => c.name).join(","),
           );
+        // QA only (D21): PAZMO_QA_FAILING_CLAUDE stands in for claude with a run that fails on purpose, so that a plan
+        // step or a Task stops (E7) without a call to the API. The checks above ran as for a real run.
+        if (choice.runner === "claude" && (d.failingClaude ?? qaFailingClaude)())
+          return { closed: true, result: { exitCode: 1, signal: null, stdout: "", stderr: "", timedOut: false, error: "QA_FAILING_CLAUDE" } };
         const selection = { binary: install.path!, sha256: install.sha256!, model: choice.model };
         // An unreadable list allows nothing: such a plugin is refused with the command that allows it.
         let allowedPlugins: string[] = [];

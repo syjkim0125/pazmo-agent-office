@@ -2,6 +2,7 @@
 // Bundles only what the team hub needs (S2I binary build input): the import graph of
 // bin/pazmo-hub.mjs plus a generated package.json. Nothing else from the repository is copied.
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -116,4 +117,23 @@ for (const file of files) {
   cpSync(join(ROOT, file), join(out, file));
 }
 writeFileSync(join(out, "package.json"), `${JSON.stringify(PACKAGE_JSON, null, 2)}\n`);
-console.log(JSON.stringify({ out, files: files.length + 1, bundled: [...files, "package.json"] }));
+// The commit whose Office image the hub's install line installs (office-in-container D2). Only a clean checkout names
+// one: with a bundled file changed and not committed, the commit would not be the code that runs, so the hub tells none.
+const commit = bundledCommit(files);
+writeFileSync(join(out, "version.json"), `${JSON.stringify({ commit })}\n`);
+console.log(JSON.stringify({ out, files: files.length + 2, commit, bundled: [...files, "package.json", "version.json"] }));
+
+function bundledCommit(paths) {
+  const git = (args) => execFileSync("git", ["-C", ROOT, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  try {
+    const head = git(["rev-parse", "--verify", "HEAD"]);
+    if (!/^[0-9a-f]{40}$/.test(head)) return null;
+    if (git(["status", "--porcelain", "--untracked-files=all", "--", ...paths])) {
+      console.error(JSON.stringify({ code: "HUB_BUNDLE_DIRTY", warning: "Bundled files differ from HEAD: version.json names no commit, so the install line installs no Office." }));
+      return null;
+    }
+    return head;
+  } catch {
+    return null;
+  }
+}

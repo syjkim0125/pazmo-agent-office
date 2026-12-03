@@ -7,7 +7,7 @@ import { runnerNotReady } from "../src/runners/runner-account.ts";
 import { digest } from "../src/core/candidates.ts";
 import { tempRoot } from "./runner-fixture.mjs";
 
-function harness({ choice, choose, loggedIn = true, passed = true, codexRuntime, qualify, rediscover, allowedPlugins, pluginDataDir } = {}) {
+function harness({ choice, choose, loggedIn = true, passed = true, codexRuntime, qualify, rediscover, allowedPlugins, pluginDataDir, failingClaude } = {}) {
   const root = tempRoot();
   const bins = {};
   for (const name of ["codex", "claude"]) {
@@ -43,6 +43,7 @@ function harness({ choice, choose, loggedIn = true, passed = true, codexRuntime,
     openExecutor: () => { throw Error("unused"); },
     timeoutMs: 240000,
     jobs: { codex: inner("codex"), claude: inner("claude") },
+    ...(failingClaude ? { failingClaude } : {}),
   });
   return { factory, calls, bins, setChoice: (c) => (current = c) };
 }
@@ -360,4 +361,31 @@ test("a blocked codex install is refused before qualification", async () => {
   assert.equal(out.closed, true);
   assert.match(out.result.error, /^RUNNER_NOT_READY codex: move ~\/\.codex\/AGENTS\.md/);
   void base;
+});
+
+test("D21: QA's stand-in claude (PAZMO_QA_FAILING_CLAUDE) fails a claude run on purpose after the usual checks, without starting claude; codex runs as usual", async () => {
+  const h = harness({ failingClaude: () => true });
+  const out = await supervise(h.factory("pm", "plan-1", "Plan this"));
+  assert.deepEqual(out, { closed: true, result: { exitCode: 1, signal: null, stdout: "", stderr: "", timedOut: false, error: "QA_FAILING_CLAUDE" } });
+  assert.equal(runnerNotReady(out.result.error), null, "the work's failure, not a runner to wait for");
+  assert.equal(h.calls.claude.length, 0, "no claude process, so no call to the API");
+  assert.equal(h.calls.qualify.length, 1, "qualified as for a real run");
+  h.setChoice({ runner: "codex", model: "gpt-5.5", reasoning: null });
+  assert.equal((await supervise(h.factory("engineer", "t1", "Build this"))).result.stdout, "codex");
+  const off = harness({ failingClaude: () => false });
+  assert.equal((await supervise(off.factory("pm", "plan-1", "Plan this"))).result.stdout, "claude");
+});
+
+test("a job may have its own time limit (a team plan turn's, PLAN_TURN_MS); the factory's is the default", async () => {
+  const { PLAN_TURN_MS } = await import("../src/runtime/live.ts");
+  assert.equal(PLAN_TURN_MS, 600000, "a Lead's split took 212 to 233 s on a small repo: 240 s cut it");
+  const h = harness({});
+  const plain = h.factory("engineer", "t1", "Build this");
+  const plan = h.factory("lead", "p1", "Split this", PLAN_TURN_MS);
+  assert.equal(plain.timeoutMs, 240000);
+  assert.equal(plan.timeoutMs, PLAN_TURN_MS);
+  await supervise(plan);
+  assert.equal(h.calls.claude[0].options.timeoutMs, PLAN_TURN_MS, "the runner's own job gets it too");
+  const pinned = harness({ codexRuntime: "pinned", choice: { runner: "codex", model: "gpt-5.5", reasoning: null } });
+  assert.equal(pinned.factory("lead", "p1", "Split this", PLAN_TURN_MS).timeoutMs, PLAN_TURN_MS);
 });

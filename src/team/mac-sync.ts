@@ -9,9 +9,10 @@ import { normalizeRemote } from "../hub/remote.ts";
 import { printable, readLinkConfig, removeLinkConfig, writeLinkConfig } from "../runtime/hub-link.ts";
 import type { HubLinkConfig } from "../runtime/hub-link.ts";
 import { runCommand } from "../runners/command.ts";
+import { inOfficeContainer, toolContainerEnv } from "../runtime/container.ts";
 import { CREDENTIALS_REFUSED, cloneRepo, originUrl } from "./branch.ts";
 import type { GitEnv } from "./branch.ts";
-import { findOnPath, ghStatus, remoteHost } from "./gh.ts";
+import { findOnPath, GH_RERUN_INSTALL, ghStatus, remoteHost } from "./gh.ts";
 import type { GhResult } from "./gh.ts";
 import { macClient, readMacLink } from "./mac.ts";
 import type { MacClient } from "./mac.ts";
@@ -56,6 +57,9 @@ export type MacSyncDeps = {
   /** Makes gh git's credential helper for the host; default `gh auth setup-git --hostname <host>`, true on exit 0. */
   setupGit?: (host: string) => Promise<boolean>;
   say: (line: string) => void;
+  /** Whether this runs in the Office image (its problem lines say to run the install line again); default
+   * `inOfficeContainer()`. */
+  container?: boolean;
 };
 /** One repo after a sync. `linked`: a hub-link.json is in place for it (minted now, this Mac's live one, or the
  * person's own). `problem`: the line said about it (`<name>: <what>`), with the command that fixes it. */
@@ -221,12 +225,20 @@ async function setupGitDefault(host: string, env: GitEnv): Promise<boolean> {
   const result = await runCommand(gh, ["auth", "setup-git", "--hostname", host], {
     timeoutMs: SETUP_TIMEOUT_MS,
     maxBytes: SETUP_MAX_BYTES,
-    env: { HOME: env.home, PATH: env.pathEnv, LANG: "C" },
+    env: { HOME: env.home, PATH: env.pathEnv, LANG: "C", ...toolContainerEnv() },
   });
   return !result.timedOut && result.exitCode === 0;
 }
 
-function ghProblem(host: string, status: Extract<GhResult, { ok: false }>): string {
+/** A Git host gh cannot use, said as what fixes it. In the Office image that is the install line run again (D25), never
+ * a gh command at a terminal: the Mac has none into the container. */
+function ghProblem(host: string, status: Extract<GhResult, { ok: false }>, container: boolean): string {
+  if (container) {
+    if (status.reason === "missing") return `Office 이미지에 gh(GitHub CLI)가 없습니다 — ${GH_RERUN_INSTALL}`;
+    if (status.reason === "timeout")
+      return `${host}의 gh 로그인을 제한 시간 안에 확인하지 못했습니다 — 네트워크를 확인하고, 계속되면 ${GH_RERUN_INSTALL}`;
+    return `gh 로그인이 필요합니다(${host}) — ${GH_RERUN_INSTALL}`;
+  }
   if (status.reason === "missing") return `gh(GitHub CLI)가 설치되어 있지 않습니다 — 설치한 뒤 실행하세요: ${login(host)}`;
   if (status.reason === "timeout")
     return `${host}의 gh 로그인을 제한 시간 안에 확인하지 못했습니다 — 네트워크를 확인하거나 실행하세요: ${login(host)}`;
@@ -364,7 +376,7 @@ async function syncUnlocked(d: MacSyncDeps, mode: "full" | "links-only"): Promis
       }
       status = await ask();
     }
-    const outcome = status.ok ? null : ghProblem(host, status);
+    const outcome = status.ok ? null : ghProblem(host, status, d.container ?? inOfficeContainer());
     ghChecked.set(host, outcome);
     return outcome;
   }

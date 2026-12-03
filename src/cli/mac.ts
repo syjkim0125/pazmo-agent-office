@@ -12,6 +12,7 @@ import { printable, readLinkConfig, removeLinkConfig } from "../runtime/hub-link
 import type { HubLinkConfig } from "../runtime/hub-link.ts";
 import { runCommand } from "../runners/command.ts";
 import type { GitEnv } from "../team/branch.ts";
+import { ghStatus, remoteHost } from "../team/gh.ts";
 import type { GhResult } from "../team/gh.ts";
 import {
   bootoutCommand,
@@ -38,6 +39,7 @@ import { LINKED_ELSEWHERE_PROBLEM, reposDir, SYNC_BUSY, syncMacRepos } from "../
 import type { MacRepoResult } from "../team/mac-sync.ts";
 import { macRestartPath } from "../team/mac-watch.ts";
 import { readTeam, teamRunning as registryTeamRunning } from "../team/registry.ts";
+import { forgetContainerLogins, inOfficeContainer, LOGINS_REMOVED } from "../runtime/container.ts";
 import type { TeamRepo } from "../team/registry.ts";
 
 export const MAC_ACTIONS: readonly string[] = ["connect", "status", "disconnect", "restart"];
@@ -62,6 +64,11 @@ export type MacCliDeps = {
   statusTeam?: (root: string) => Promise<{ status: string }>;
   /** `mac restart`'s check that `up` could start the Office; default `machinePreflight()`. */
   preflight?: () => Promise<unknown>;
+  /** Whether this runs in the Office image; default `inOfficeContainer()`. */
+  container?: boolean;
+  /** `mac disconnect` in the Office image: removes the member's claude and GitHub logins from the data volume;
+   * default `forgetContainerLogins()` (the claude token, gh's login and the commit author). */
+  forgetLogins?: () => unknown;
 };
 
 type HubState = "ok" | "revoked" | "unreachable";
@@ -319,11 +326,17 @@ function installGuide(home: string, name: "pazmo-hub-upload" | "pazmo-hub-finish
  * Pairs this Mac with `hub` (or keeps a link the Hub still answers), brings the clones and the registry in line
  * while the team Office is stopped, and loads the LaunchAgent that starts the team Office at login (and once now).
  * It does not wait for the Office: the result says where its log is and where to look on the Hub.
+ *
+ * In the Office image (the install line runs it in the Office container, T4) the container's main process keeps the
+ * team Office on, so there is no LaunchAgent; nor a browser to open, nor the Mac's claude to give the Hub guides to
+ * (the install line puts them on the Mac from the image, T9).
  */
 async function connect(e: Env, options: { hub?: string; name?: string }, d: MacCliDeps) {
   const hub =
     hubOrigin(options.hub) ??
     fail("HUB_URL_INVALID", "허브 주소는 https://호스트 형식이어야 합니다. 경로, 쿼리, 사용자 정보는 넣지 마세요.");
+  const container = d.container ?? inOfficeContainer();
+  const open = d.open ?? (container ? () => Promise.reject(new Error("no browser in the Office container")) : openInBrowser);
   e.say("[1/3] 허브와 이 Mac 짝짓기");
   let file = await reusable(e, hub);
   if (file) e.say(`이미 이 허브에 연결된 Mac입니다(${file.name}, ${file.memberName}) — 다시 짝짓지 않습니다`);
@@ -332,7 +345,7 @@ async function connect(e: Env, options: { hub?: string; name?: string }, d: MacC
     const name = options.name?.trim() || defaultMacName();
     let paired;
     try {
-      paired = await pairMac({ hub, name, open: d.open ?? openInBrowser, say: e.say, call: e.call, sleep: d.sleep, now: d.now });
+      paired = await pairMac({ hub, name, open, say: e.say, call: e.call, sleep: d.sleep, now: d.now });
     } catch (error) {
       throw hubFailure(error, hub);
     }
@@ -358,9 +371,14 @@ async function connect(e: Env, options: { hub?: string; name?: string }, d: MacC
   if ((d.teamRunning ?? registryTeamRunning)(e.root)) {
     // The registry is the running Office's: it brings its repos in line within 5 minutes.
     e.say("팀 Office가 켜져 있어 담당 repo는 켜진 Office가 5분 안에 맞춥니다");
-    note = `팀 Office가 이미 켜져 있어 담당 repo는 켜진 Office가 5분 안에 맞춥니다. 허브의 '내 Mac'에서 확인하세요. 기록: ${log}`;
+    note = `팀 Office가 이미 켜져 있어 담당 repo는 켜진 Office가 5분 안에 맞춥니다. 허브의 '내 Mac'에서 확인하세요.${container ? "" : ` 기록: ${log}`}`;
+    // Its own sync never logs gh in: in the image, the install line run again (after `mac disconnect` removed gh's
+    // login, D18) logs in here to the member's Git hosts gh lacks, as the full sync would (D25).
+    if (container) problems.push(...(await logInOwnHosts(e, file, hub, d)));
   } else {
-    note = `Office를 켭니다. 처음에는 VM과 이미지를 준비하느라 몇 분 걸립니다. 몇 분 뒤 허브의 '내 Mac'에서 확인하세요. 기록: ${log}`;
+    note = container
+      ? "Office 컨테이너가 팀 Office를 켭니다. 몇 분 뒤 허브의 '내 Mac'에서 확인하세요."
+      : `Office를 켭니다. 처음에는 VM과 이미지를 준비하느라 몇 분 걸립니다. 몇 분 뒤 허브의 '내 Mac'에서 확인하세요. 기록: ${log}`;
     try {
       const synced = await syncMacRepos(
         {
@@ -374,6 +392,7 @@ async function connect(e: Env, options: { hub?: string; name?: string }, d: MacC
           ghLogin: d.ghLogin === undefined ? ttyGhLogin() : d.ghLogin,
           setupGit: d.setupGit,
           say: e.say,
+          container,
         },
         "full",
       );
@@ -392,6 +411,11 @@ async function connect(e: Env, options: { hub?: string; name?: string }, d: MacC
       if (repo.problem) problems.push(repo.problem.endsWith(LINKED_ELSEWHERE_PROBLEM) ? repo.problem : withRerun(repo.problem, hub));
   }
 
+  if (container) {
+    e.say("[3/3] Office 컨테이너가 팀 Office를 켜 둡니다");
+    e.say(note);
+    return { connected: true, member: file.memberName, mac: file.name, repos, problems, office: "container", note };
+  }
   e.say("[3/3] 로그인할 때 Office 자동 실행 등록");
   const extraCa = extraCaOf();
   try {
@@ -442,6 +466,62 @@ async function connect(e: Env, options: { hub?: string; name?: string }, d: MacC
   }
   e.say(note);
   return { connected: true, member: file.memberName, mac: file.name, repos, problems, launchAgent: "loaded", log, note };
+}
+
+/**
+ * `mac connect` in the Office image while the team Office already runs: gh logged in to each Git host of the repos
+ * this Mac's member owns on the hub that gh is not logged in to, through `ghLogin` (the browser code, or QA's token,
+ * as `GitHub 로그인` does it, D25). The running Office checks gh before it claims, so this is what lets it take that
+ * host's work again. Changes no registry, folder or link; starts no Office. A host still not logged in, or a hub that
+ * cannot say the repos, is a problem line with the command to run again.
+ */
+async function logInOwnHosts(e: Env, file: MacLinkFile, hub: string, d: MacCliDeps): Promise<string[]> {
+  const problem = (line: string): string[] => {
+    const said = withRerun(line, hub);
+    e.say(said);
+    return [said];
+  };
+  let owned: MacRepo[];
+  try {
+    owned = await macClient(file, e.call).repos();
+  } catch (error) {
+    return problem(`담당 repo의 GitHub 로그인을 확인하지 못했습니다 — ${hubFailure(error, hub).message}`);
+  }
+  const hosts: string[] = [];
+  for (const { remote } of owned) {
+    try {
+      const host = remoteHost(remote);
+      if (!hosts.includes(host)) hosts.push(host);
+    } catch {
+      // A remote naming no host gh can take: the running Office says so for its repo.
+    }
+  }
+  const git = d.git ?? hostGit();
+  const gh = d.gh ?? ((host: string) => ghStatus(host, { pathEnv: git.pathEnv, home: git.home, container: true }));
+  const ask = async (host: string): Promise<GhResult> => {
+    try {
+      return await gh(host);
+    } catch {
+      return { ok: false, reason: "logged-out", hint: "" };
+    }
+  };
+  const login = d.ghLogin === undefined ? ttyGhLogin() : d.ghLogin;
+  const problems: string[] = [];
+  for (const host of hosts) {
+    let status = await ask(host);
+    if (status.ok) continue;
+    if (status.reason !== "missing" && login) {
+      try {
+        await login(host);
+      } catch {
+        // A login that could not finish is one that did not help; gh is asked again either way.
+      }
+      status = await ask(host);
+    }
+    if (!status.ok)
+      problems.push(...problem(`GitHub(${host}) 로그인이 되어 있지 않아 팀 Office가 이 호스트의 담당 repo 일을 가져가지 않습니다`));
+  }
+  return problems;
 }
 
 /** What this Mac is connected to and what it runs. A link file that cannot be used is reported, not thrown. */
@@ -520,8 +600,20 @@ async function macStatus(e: Env, d: MacCliDeps) {
  * Stops the team Office (a running Task refuses it and nothing changes), takes the LaunchAgent down, revokes this
  * Mac on the Hub, and deletes the link files this Mac wrote and mac-link.json. The registry and the clones stay.
  * A Hub that cannot be reached is no reason to keep the Mac connected here: the person revokes it on /mac.
+ *
+ * In the Office image (docs/stories/office-in-container.md, T8) there is no LaunchAgent: the Mac's own
+ * `~/.pazmo/bin/pazmo-office mac disconnect` runs this in a container of its own on the data volume, then removes the
+ * Office container and the Mac's login-time start. Here the member's claude and GitHub logins and the commit author
+ * (D29, H8) also leave the volume (Personal data), connected or not.
  */
 async function disconnect(e: Env, d: MacCliDeps) {
+  const container = d.container ?? inOfficeContainer();
+  const forget = () => {
+    if (!container) return {};
+    (d.forgetLogins ?? (() => forgetContainerLogins()))();
+    e.say(LOGINS_REMOVED);
+    return { loginsRemoved: true as const };
+  };
   let file: MacLinkFile | null = null;
   let unreadable = false;
   try {
@@ -535,6 +627,7 @@ async function disconnect(e: Env, d: MacCliDeps) {
   /** Takes the agent down; when launchd keeps it (a bootout it did not take), says so with what to do, and returns
    * that line: until logout the job would run `up --team` every half hour. */
   const dropAgent = async (): Promise<string | null> => {
+    if (container) return null;
     if ((await removeLaunchAgent({ home: e.home, uid: e.uid, run: e.launch, sleep: d.sleep })) === "removed") return null;
     const line = `로그인할 때 Office 자동 실행 파일은 지웠지만 launchd가 아직 붙들고 있어, 로그아웃할 때까지 30분마다 Office를 켤 수 있습니다 — 로그아웃했다가 다시 로그인하거나 터미널에서 실행하세요: ${bootoutCommand(e.uid)}`;
     e.say(line);
@@ -544,12 +637,21 @@ async function disconnect(e: Env, d: MacCliDeps) {
     // Not connected: only an agent and a guard an earlier run may have left go.
     const agentLeft = await dropAgent();
     dropGuard();
-    return { disconnected: true, hubRevoked: false, ...(agentLeft ? { launchAgent: "still-loaded", note: agentLeft } : {}) };
+    return {
+      disconnected: true,
+      hubRevoked: false,
+      ...forget(),
+      ...(agentLeft ? { launchAgent: "still-loaded", note: agentLeft } : {}),
+    };
   }
 
   e.say("팀 Office를 멈춥니다");
   await (d.stopTeam ?? lifecycleStopTeam)(e.root);
-  e.say("로그인할 때 Office 자동 실행을 지웁니다");
+  // In the image the logins and the commit author go before anything of the connection: a git that cannot remove the
+  // author (GIT_FAILED) then stops with the Mac still connected, and the rerun the Mac's command asks for takes this
+  // same path, revoke included, instead of finding no link and reporting a Hub it never asked (D32).
+  const forgotten = forget();
+  if (!container) e.say("로그인할 때 Office 자동 실행을 지웁니다");
   const agentLeft = await dropAgent();
   let hubRevoked = false;
   if (file)
@@ -582,15 +684,27 @@ async function disconnect(e: Env, d: MacCliDeps) {
   removeMacLink(e.root);
   dropGuard();
 
-  const result: { disconnected: true; hubRevoked: boolean; clonesKept: string; launchAgent?: "still-loaded"; note?: string } = {
+  const result: {
+    disconnected: true;
+    hubRevoked: boolean;
+    clonesKept: string;
+    loginsRemoved?: true;
+    launchAgent?: "still-loaded";
+    note?: string;
+  } = {
     disconnected: true,
     hubRevoked,
     clonesKept: reposDir(e.root),
+    ...forgotten,
   };
   const notes: string[] = [];
   if (!hubRevoked) {
     const page = file ? `${file.hub}/mac` : "허브의 /mac";
-    const removed = agentLeft ? "이 Mac의 연결 파일은 지웠습니다." : "이 Mac의 연결 파일과 자동 실행은 지웠습니다.";
+    const removed = container
+      ? "Office의 연결 파일과 로그인, 커밋 작성자는 지웠습니다."
+      : agentLeft
+        ? "이 Mac의 연결 파일은 지웠습니다."
+        : "이 Mac의 연결 파일과 자동 실행은 지웠습니다.";
     const line = file
       ? `허브에 닿지 않아 허브에서는 이 Mac을 해제하지 못했습니다. ${removed} ${page} 화면에서 이 Mac을 해제하세요.`
       : `Mac 연결 파일을 읽을 수 없어 허브에서는 이 Mac을 해제하지 못했습니다. ${removed} ${page} 화면에서 이 Mac을 해제하세요.`;

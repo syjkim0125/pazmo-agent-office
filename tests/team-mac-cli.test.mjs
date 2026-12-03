@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { OfficeError, locate, packageRoot } from "../src/cli/project.ts";
 import { MAC_ACTIONS, macCommand, ttyGhLogin } from "../src/cli/mac.ts";
+import { importMacLink } from "../src/cli/container-setup.ts";
 import { hubCall, readLinkConfig, writeLinkConfig } from "../src/runtime/hub-link.ts";
 import { launchAgentPath } from "../src/team/launch-agent.ts";
 import { macLinkPath, readMacLink } from "../src/team/mac.ts";
@@ -124,6 +125,40 @@ const netError = (code) => Object.assign(new Error(`connect ${code} 127.0.0.1:44
 
 test("MAC_ACTIONS are connect, status, disconnect and restart", () => {
   assert.deepEqual(MAC_ACTIONS, ["connect", "status", "disconnect", "restart"]);
+});
+
+test("mac connect in the Office container (the install line runs it there) pairs and clones, and loads no LaunchAgent and no claude guides: the container keeps the Office on", async (t) => {
+  const m = await world(t, ["app-be"]);
+  const result = await m.connect({ container: true });
+  assert.equal(m.opened.length, 1);
+  assert.equal(result.connected, true);
+  assert.equal(result.office, "container");
+  assert.equal(result.launchAgent, undefined);
+  assert.deepEqual(result.repos.map((r) => [r.name, r.cloned, r.registered, r.linked]), [["app-be", true, true, true]]);
+  assert.deepEqual(m.launches, [], "no launchctl");
+  assert.equal(existsSync(m.plist()), false);
+  assert.equal(existsSync(join(m.home, ".claude")), false, "the Hub guides are for the Mac's claude, not the container's");
+  assert.ok(m.lines.includes("[3/3] Office 컨테이너가 팀 Office를 켜 둡니다"), m.lines.join("\n"));
+  assert.equal(result.note, "Office 컨테이너가 팀 Office를 켭니다. 몇 분 뒤 허브의 '내 Mac'에서 확인하세요.");
+  assert.doesNotMatch(result.note, /launchd\.log/);
+  m.noSecret(JSON.stringify(result) + m.lines.join("\n"), "the output");
+
+  // No browser in the container: pairing says to open the address by hand (here the test approves it meanwhile).
+  const n = await world(t, ["app-be"]);
+  let approve;
+  const said = [];
+  const run = macCommand("connect", { hub: n.hub, name: "컨테이너", dataDir: n.root }, n.deps({
+    container: true,
+    open: undefined,
+    say: (line) => {
+      said.push(line);
+      const url = /https:\/\/\S+\/mac\/approve\?code=\S+/.exec(line)?.[0];
+      if (url && !approve) approve = n.ctx.store.approveMac(n.member, new URL(url).searchParams.get("code"));
+    },
+  }));
+  const done = await run;
+  assert.equal(done.office, "container");
+  assert.ok(said.includes("브라우저를 열지 못했습니다. 위 주소를 직접 열어 주세요."), said.join("\n"));
 });
 
 test("mac connect pairs, writes mac-link.json 0600, clones and registers owned repos, installs and loads the LaunchAgent, and no output or plist holds the token", async (t) => {
@@ -256,6 +291,75 @@ test("mac connect while the team Office runs changes no registry and says the Of
   assert.deepEqual(launchArgs(m), loaded(m));
 });
 
+test("mac connect in the Office image while the team Office runs (the install line again after mac disconnect) logs gh in to the member's Git hosts it lacks, once each, and changes no registry", async (t) => {
+  const m = await world(t, ["app-be", "app-fe"]);
+  const loggedIn = new Set();
+  const asked = [];
+  const logins = [];
+  const gh = async (host) => (asked.push(host), loggedIn.has(host) ? { ok: true } : { ok: false, reason: "logged-out", hint: "" });
+  const ghLogin = async (host) => {
+    logins.push(host);
+    loggedIn.add(host);
+  };
+  let started = 0;
+  const result = await m.connect({ container: true, teamRunning: () => true, gh, ghLogin, upTeam: async () => started++ });
+  assert.equal(m.opened.length, 1, "the Mac is paired again");
+  assert.deepEqual(logins, ["github.example.com"], "one login for the host of both repos");
+  assert.deepEqual(result.problems, [], m.lines.join("\n"));
+  assert.equal(result.office, "container");
+  assert.match(result.note, /켜진 Office가 5분 안에/);
+  assert.deepEqual(readTeam(m.root).repos, [], "the registry is the running Office's");
+  assert.equal(existsSync(reposDir(m.root)), false, "nothing was cloned");
+  assert.equal(started, 0, "no second Office");
+  assert.deepEqual(m.launches, []);
+  m.noSecret(JSON.stringify(result) + m.lines.join("\n"), "the output");
+
+  // Run again with gh logged in: it is asked, never logged in again.
+  logins.length = 0;
+  asked.length = 0;
+  const again = await m.connect({ container: true, teamRunning: () => true, gh, ghLogin });
+  assert.deepEqual([asked, logins, again.problems], [["github.example.com"], [], []]);
+});
+
+test("mac connect in the Office image while the team Office runs says a Git host it could not log in to with the rerun command, and a hub that cannot list the repos the same way", async (t) => {
+  const m = await world(t, ["app-be"]);
+  const loggedOut = async () => ({ ok: false, reason: "logged-out", hint: "" });
+  const result = await m.connect({
+    container: true,
+    teamRunning: () => true,
+    gh: loggedOut,
+    ghLogin: async () => {
+      throw new OfficeError("GH_LOGIN_FAILED", "no");
+    },
+  });
+  assert.equal(result.problems.length, 1, result.problems.join("\n"));
+  assert.ok(result.problems[0].startsWith("GitHub(github.example.com) 로그인이 되어 있지 않아"), result.problems[0]);
+  assert.ok(result.problems[0].endsWith(rerun(m.hub)), result.problems[0]);
+  assert.ok(m.lines.includes(result.problems[0]));
+  assert.doesNotMatch(result.problems[0], /gh auth login/);
+
+  // Paired already (reusable asks for the repos once): the repo list fails after it.
+  const n = await world(t, ["app-be"]);
+  await n.connect({ container: true });
+  let lists = 0;
+  const failing = async (target, method, path, body) => {
+    if (path === "/api/mac/repos" && ++lists > 1) throw netError("ECONNREFUSED");
+    return n.call(target, method, path, body);
+  };
+  const down = await n.connect({ container: true, teamRunning: () => true, call: failing, gh: loggedOut, ghLogin: async () => assert.fail("no hosts known") });
+  assert.equal(down.problems.length, 1, down.problems.join("\n"));
+  assert.ok(down.problems[0].startsWith("담당 repo의 GitHub 로그인을 확인하지 못했습니다"), down.problems[0]);
+  assert.equal(down.problems[0].split(rerun(n.hub)).length, 2, "the rerun command once");
+});
+
+test("mac connect in the Office image says a gh login problem as the install line to run again, not gh auth login", async (t) => {
+  const m = await world(t, ["app-be"]);
+  const result = await m.connect({ container: true, gh: async () => ({ ok: false, reason: "logged-out", hint: "" }) });
+  assert.equal(result.problems.length, 1, result.problems.join("\n"));
+  assert.ok(result.problems[0].startsWith("app-be: gh 로그인이 필요합니다(github.example.com) — 허브의 내 Mac 화면(/mac)에서 설치 명령을"), result.problems[0]);
+  assert.doesNotMatch(result.problems[0], /gh auth login/);
+});
+
 test("mac connect while another full sync runs (the agent's own up) says it skipped as a problem, clones nothing and still loads the agent", async (t) => {
   const m = await world(t, ["app-be"]);
   const lock = join(teamDir(m.root), "sync.lock");
@@ -385,6 +489,37 @@ test("after a web revoke, mac connect pairs again and re-mints every Mac link; t
     assert.equal((await m.ctx.api("GET", "/api/link/work", { token: oldTokens[i] })).status, 401, "the old link stays dead");
   }
   await assert.rejects(m.real({ hub: m.hub, token: old.macToken }, "GET", "/api/mac/repos"), (e) => e.status === 401);
+});
+
+test("E4: the earlier Office's Mac connection, moved into the container, keeps the same Mac: no pairing, the repos cloned anew and linked there, the earlier clones' links dead", async (t) => {
+  const m = await world(t, ["app-be"]);
+  await m.connect();
+  const earlier = readMacLink(m.root);
+  const earlierToken = m.cfg(m.cloneOf("app-be")).token;
+  const macs = m.ctx.store.macs(m.member.id).map((k) => k.id);
+
+  // What the install line does in the container: the Mac's mac-link.json on standard input, then mac connect.
+  const volume = join(m.w.root, "volume");
+  assert.deepEqual(importMacLink(readFileSync(macLinkPath(m.root), "utf8"), m.hub, { root: volume, say: () => {} }), { macLink: "moved" });
+  m.lines.length = 0;
+  m.launches.length = 0;
+  const result = await macCommand("connect", { hub: m.hub, name: "Team-MacBook-Pro", dataDir: volume }, m.deps({
+    container: true,
+    open: async () => assert.fail("no new pairing"),
+  }));
+  assert.ok(m.lines.includes(`이미 이 허브에 연결된 Mac입니다(${earlier.name}, ${earlier.memberName}) — 다시 짝짓지 않습니다`), m.lines.join("\n"));
+  assert.deepEqual(m.ctx.store.macs(m.member.id).map((k) => k.id), macs, "the same Mac on the Hub");
+  assert.equal(result.mac, earlier.name);
+  const clone = join(reposDir(volume), "app-be");
+  assert.deepEqual(result.repos.map((r) => [r.name, r.project, r.cloned, r.registered, r.linked, r.problem]), [
+    ["app-be", clone, true, true, true, null],
+  ]);
+  assert.deepEqual(m.launches, [], "no LaunchAgent in the container");
+  const linked = readLinkConfig(locate(clone, volume).dataDir);
+  assert.equal(linked.macId, earlier.macId);
+  assert.equal((await m.ctx.api("GET", "/api/link/work", { token: linked.token })).status, 200);
+  assert.equal((await m.ctx.api("GET", "/api/link/work", { token: earlierToken })).status, 401, "the earlier Office's link is replaced");
+  m.noSecret(JSON.stringify(result) + m.lines.join("\n"), "the output");
 });
 
 test("a mac-link.json that others can read, or that is not a link, is paired again and rewritten", async (t) => {
@@ -628,6 +763,98 @@ test("mac disconnect stops the team Office, removes the agent, revokes on the Hu
   assert.equal(stops, 1, "no Mac link: the team Office is not stopped");
   assert.ok(!m.order.includes("revoke"));
   assert.equal(existsSync(macRestartPath(m.root)), false);
+});
+
+test("mac disconnect in the Office image (T8) revokes and removes the link files as on a Mac, touches no launchd, and removes the member's claude and GitHub logins first, once the Office stopped; a Task under way keeps them", async (t) => {
+  const m = await world(t, ["app-be"]);
+  await m.connect({ container: true });
+  const be = m.cloneOf("app-be");
+  const link = readMacLink(m.root);
+  m.lines.length = 0;
+  m.order.length = 0;
+  const forgetLogins = () => {
+    assert.equal(existsSync(macLinkPath(m.root)), true, "the logins go before the Mac connection");
+    m.order.push("forget");
+  };
+  const stopTeam = async () => (m.order.push("stopTeam"), { status: "stopped" });
+  const result = await macCommand("disconnect", { dataDir: m.root }, m.deps({ container: true, forgetLogins, stopTeam }));
+  assert.deepEqual(result, { disconnected: true, hubRevoked: true, clonesKept: reposDir(m.root), loginsRemoved: true });
+  assert.deepEqual(m.order, ["stopTeam", "forget", "revoke"]);
+  assert.deepEqual(m.launches, [], "no launchctl in the image: the Mac's own command removes the container Office's start");
+  assert.equal(m.ctx.store.mac(link.macToken), null);
+  assert.equal(existsSync(m.linkFile(be)), false);
+  assert.ok(existsSync(join(be, "README.md")), "the clone stays");
+  assert.ok(m.lines.includes("Office 데이터에서 claude와 GitHub 로그인, 커밋 작성자를 지웠습니다"), m.lines.join("\n"));
+  assert.doesNotMatch(m.lines.join("\n"), /자동 실행/);
+  m.noSecret(JSON.stringify(result) + m.lines.join("\n"), "disconnect");
+
+  // Not connected any more: the logins still go.
+  let forgot = 0;
+  const again = await macCommand("disconnect", { dataDir: m.root }, m.deps({ container: true, forgetLogins: () => forgot++, stopTeam }));
+  assert.deepEqual(again, { disconnected: true, hubRevoked: false, loginsRemoved: true });
+  assert.equal(forgot, 1);
+
+  // The Hub down: said with what was removed here.
+  const n = await world(t, ["app-be"]);
+  await n.connect({ container: true });
+  const down = await macCommand("disconnect", { dataDir: n.root }, n.deps({
+    container: true,
+    forgetLogins: () => {},
+    stopTeam,
+    call: async () => {
+      throw netError("ECONNREFUSED");
+    },
+  }));
+  assert.equal(down.hubRevoked, false);
+  assert.equal(down.loginsRemoved, true);
+  assert.match(down.note, /Office의 연결 파일과 로그인, 커밋 작성자는 지웠습니다\. .*\/mac 화면에서 이 Mac을 해제하세요/);
+
+  // A Task under way: nothing changes, the logins stay.
+  const busy = await world(t, ["app-be"]);
+  await busy.connect({ container: true });
+  let kept = true;
+  await assert.rejects(
+    macCommand("disconnect", { dataDir: busy.root }, busy.deps({
+      container: true,
+      forgetLogins: () => (kept = false),
+      stopTeam: async () => {
+        throw new OfficeError("TASK_ACTIVE", "Cancel active tasks and wait for cleanup before stopping Office.");
+      },
+    })),
+    { code: "TASK_ACTIVE" },
+  );
+  assert.equal(kept, true);
+  assert.ok(existsSync(macLinkPath(busy.root)));
+});
+
+test("mac disconnect in the Office image whose git cannot remove the commit author (D32) stops with the Mac still connected on the Hub, and the rerun revokes it", async (t) => {
+  const m = await world(t, ["app-be"]);
+  await m.connect({ container: true });
+  const be = m.cloneOf("app-be");
+  const link = readMacLink(m.root);
+  m.order.length = 0;
+  const stopTeam = async () => ({ status: "stopped" });
+  await assert.rejects(
+    macCommand("disconnect", { dataDir: m.root }, m.deps({
+      container: true,
+      stopTeam,
+      forgetLogins: () => {
+        throw new OfficeError("GIT_FAILED", "Office 데이터의 git 설정에서 커밋 작성자(user.name)를 지우지 못했습니다. 다시 실행하세요.");
+      },
+    })),
+    { code: "GIT_FAILED" },
+  );
+  assert.ok(!m.order.includes("revoke"), "the Hub is not asked before the logins are gone");
+  assert.notEqual(m.ctx.store.mac(link.macToken), null, "the Hub keeps the Mac");
+  assert.ok(existsSync(macLinkPath(m.root)), "the Mac link stays for the rerun");
+  assert.ok(existsSync(m.linkFile(be)), "the repo link stays for the rerun");
+
+  // The rerun the Mac's command asks for: git removes the author now, and the Hub revokes the Mac.
+  const again = await macCommand("disconnect", { dataDir: m.root }, m.deps({ container: true, stopTeam, forgetLogins: () => {} }));
+  assert.equal(again.hubRevoked, true);
+  assert.equal(again.loginsRemoved, true);
+  assert.equal(m.ctx.store.mac(link.macToken), null);
+  assert.equal(existsSync(m.linkFile(be)), false);
 });
 
 test("mac disconnect whose bootout launchd does not take says so with what to do, and does not call the agent gone", async (t) => {

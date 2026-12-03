@@ -30,6 +30,7 @@ import {
   inMerge,
   listTree,
   mergeStoryBase,
+  NO_AUTHOR_REASON,
   pushDevBranch,
   pushStoryBase,
   pushTaskBranch,
@@ -619,6 +620,24 @@ test("commitAll commits only when something changed and returns the new head", a
   assert.equal(w.git(checkout, "log", "-1", "--format=%s").trim(), "Story 1 Task 1: change a and add b");
   assert.equal(w.git(checkout, "log", "-1", "--format=%an <%ae>").trim(), "Test Person <person@example.com>");
   assert.equal(w.git(checkout, "status", "--porcelain"), "");
+});
+
+test("D29: commitAll without a commit author gives the reason in Korean with what to do, not git's own words", async (t) => {
+  const w = gitWorld(t);
+  w.push(BASE, { "a.txt": "base\n" });
+  const checkout = checkoutOf(w);
+  const e = env(w);
+  await ensureCheckout(w.repo, checkout, e);
+  await startTaskBranch(checkout, { branch: TASK, storyBase: BASE }, e);
+  // The Office container's git before the install line gave it an author. useConfigOnly keeps
+  // git from making one up from this machine's host name.
+  writeFileSync(join(w.home, ".gitconfig"), "[user]\n\tuseConfigOnly = true\n");
+  writeFileSync(join(checkout, "a.txt"), "changed\n");
+  await assert.rejects(commitAll(checkout, "Story 1 Task 1", e), (error) => {
+    assert.equal(error.code, "GIT_FAILED");
+    assert.equal(error.message, NO_AUTHOR_REASON);
+    return true;
+  });
 });
 
 test("commitAll finishes a merge whose conflicts the candidate resolved, and refuses one that still has conflict markers", async (t) => {

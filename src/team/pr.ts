@@ -1,5 +1,6 @@
 import { fail } from "../cli/project.ts";
 import { runCommand } from "../runners/command.ts";
+import { toolContainerEnv } from "../runtime/container.ts";
 import { findOnPath, remoteHost } from "./gh.ts";
 
 /** Host-side gh for a Story Task's PR, run with the person's own HOME and PATH so their `gh` login does the
@@ -39,7 +40,7 @@ async function gh(env: GhEnv, argv: string[]): Promise<string> {
   const result = await (env.run ?? runCommand)(exe, argv, {
     timeoutMs: TIMEOUT_MS,
     maxBytes: MAX_BYTES,
-    env: { HOME: env.home, PATH: env.pathEnv, LANG: "C", GH_PROMPT_DISABLED: "1" },
+    env: { HOME: env.home, PATH: env.pathEnv, LANG: "C", GH_PROMPT_DISABLED: "1", ...toolContainerEnv() },
   });
   const what = `gh ${argv[0]} ${argv[1]}`;
   if (result.timedOut) return fail("GH_FAILED", `${what} timed out.`);

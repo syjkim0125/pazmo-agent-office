@@ -60,8 +60,15 @@ export type BoardStory = {
   doneMore: number;
   /** When the Story last changed; for a done Story, when it finished (the Story board sorts 완료 by it). */
   updatedAt: number;
+  /**
+   * E10: the PL approved its result and the PL's Office merges each repo (승인 대기 with an approval, the same rows
+   * `team finish` and the PL Office's inbox read), so it no longer waits for the PL.
+   */
+  merging: boolean;
 };
 export type BoardProject = { project: ProjectView; stories: BoardStory[] };
+/** A Story row as the boards read it; `approved` is 1 while its result approval stands (hub_story_finish). */
+type BoardStoryRow = { id: string; number: number; title: string; state: StoryState; risk: "normal" | "high"; pl_member_id: string; pl_name: string; updated_at: number; approved: number };
 /** The board shows this many of a Story's newest merged cards. */
 export const BOARD_DONE_MAX = 5;
 export type StorySummary = {
@@ -763,9 +770,10 @@ export class StoryBoard {
   }
 
   #boardStories(where: string, ...args: string[]) {
-    return this.#all<{ id: string; project_id: string; number: number; title: string; state: StoryState; risk: "normal" | "high"; pl_member_id: string; pl_name: string; updated_at: number }>(
-      `SELECT s.id,s.project_id,s.number,s.title,s.state,s.risk,s.pl_member_id,m.name pl_name,s.updated_at
-       FROM hub_stories s JOIN hub_members m ON m.id=s.pl_member_id ${where} ORDER BY s.number`,
+    return this.#all<BoardStoryRow & { project_id: string }>(
+      `SELECT s.id,s.project_id,s.number,s.title,s.state,s.risk,s.pl_member_id,m.name pl_name,s.updated_at,
+       (f.approval IS NOT NULL) approved
+       FROM hub_stories s JOIN hub_members m ON m.id=s.pl_member_id LEFT JOIN hub_story_finish f ON f.story_id=s.id ${where} ORDER BY s.number`,
       ...args,
     );
   }
@@ -786,7 +794,7 @@ export class StoryBoard {
     };
   }
   /** A Story with its cards; of its merged cards it keeps the newest `doneMax`, most recent merge first. */
-  #boardStory(s: { id: string; number: number; title: string; state: StoryState; risk: "normal" | "high"; pl_member_id: string; pl_name: string; updated_at: number }, cards: BoardCard[], doneMax: number): BoardStory {
+  #boardStory(s: BoardStoryRow, cards: BoardCard[], doneMax: number): BoardStory {
     const done = cards.filter((c) => c.column === "done").sort((x, y) => y.columnAt - x.columnAt || y.number - x.number);
     const shown = done.slice(0, doneMax);
     return {
@@ -795,6 +803,7 @@ export class StoryBoard {
       cards: [...cards.filter((c) => c.column !== "done"), ...shown],
       doneMore: done.length - shown.length,
       updatedAt: s.updated_at,
+      merging: s.state === "awaiting_g4" && Boolean(s.approved),
     };
   }
 

@@ -130,18 +130,14 @@ security add-trusted-cert -r trustRoot -p ssl -k ~/Library/Keychains/login.keych
 curl -fsSL https://<허브 주소>/install.sh | sh
 ```
 
-설치기는 단계마다 이름을 보이고, 이미 된 것은 건너뛴다. 멈출 때 나오는 말은 이렇다. Apple Silicon Mac이 아니면 그 사실만 말하고 멈춘다(단계 이름도 다시 실행할 명령도 없다). Homebrew가 없으면 Homebrew 설치 명령과 다시 실행할 명령을 보이고 멈춘다(단계 이름은 없다). 그 밖의 단계(프로그램 설치, Claude Code 설치, Office 받기와 준비, Claude 로그인, 내 Mac 연결)에서 멈추면 그 단계 이름과 다시 실행할 같은 명령이 나온다. 하는 일은 이 순서다.
+설치기는 단계마다 이름을 보이고, 이미 된 것은 건너뛴다. 멈출 때 나오는 말은 이렇다. Apple Silicon Mac이 아니면 그 사실만 말하고 멈춘다(단계 이름도 다시 실행할 명령도 없다). 허브가 Office 버전(커밋)을 알리지 않으면 그 사실을 말하고 멈춘다. Homebrew가 없으면 Homebrew 설치 명령과 다시 실행할 명령을 보이고 멈춘다(단계 이름은 없다). 그 밖의 단계에서 멈추면 그 단계 이름과 다시 실행할 같은 명령이 나온다. Office와 claude·git·gh는 Mac이 아니라 Office 전용 VM의 Office 컨테이너 안에서 돈다([Story](stories/office-in-container.md)). 하는 일은 이 순서다.
 
 1. Apple Silicon Mac인지, Homebrew가 있는지 본다. Rosetta로 연 터미널도 Apple Silicon Mac이면 받는다(Homebrew는 `arch -arm64`로 부른다). Intel Mac은 거절한다.
-2. `node@24`, `git`, `gh`, `colima`, `docker` 중 없는 것을 `brew install`로 설치하고, `claude`가 없으면 Claude Code를 설치한다.
-3. Office를 `~/.pazmo/office`에 받고(이미 있으면 새 버전으로) 의존성을 설치한다.
-4. Claude 로그인이 없으면 로그인한다. GitHub에는 여기서 로그인하지 않는다. 6번의 `mac connect`가 담당 레포가 있는 Git 호스트마다(회사 GitHub Enterprise 포함) gh 로그인을 확인하고, 없으면 그 호스트로 로그인을 띄운다. 그래서 레포가 회사 GitHub에만 있는 사람은 github.com 로그인을 보지 않는다.
-5. **회사 플러그인 확인**(`runner plugins --review`):
-   - 이 Mac의 claude를 Office와 같은 방식으로 init까지만 띄워(모델은 부르지 않는다), 조직 관리 설정 등으로 실리는 내장 밖 플러그인을 찾는다.
-   - skill만 있는 플러그인은 하나씩 "Office에서 이 플러그인을 허용할까요? [Y/n]"로 묻는다. Enter나 `y`면 허용 목록에 넣고, `n`이나 다른 말, 닫힌 터미널(Ctrl-D)이면 넣지 않는다. Claude Code가 캐시 관리용으로 플러그인 폴더에 두는 `.in_use` 폴더와 `.links_materialized`·`.gcs-sha`·`.orphaned_at` 파일은 skill로 본다.
-   - hook·MCP 서버·agent·command가 있는 플러그인은 묻지 않고 이유를 보인다. 그런 플러그인이 실리는 동안 그 Mac에서는 Office의 claude 역할이 멈춘다. 그래도 설치는 이어 간다.
-   - claude를 찾지 못하거나 init을 받지 못하면 그렇다고만 말하고 넘어간다. 같은 확인은 나중에 언제든 다시 돌릴 수 있다.
-6. `mac connect --hub <허브 주소>`를 실행한다.
+2. **필요한 프로그램 설치**: `colima`와 `docker` 중 없는 것만 `brew install`로 설치한다. node·git·gh·Claude Code는 Mac에 깔지 않는다.
+3. **Office 준비**: Office 전용 Colima 프로필 `pazmo-office`를 켜고(호스트 폴더 공유 없음), 이 Mac의 시스템 키체인(`/Library/Keychains/System.keychain`)에 있는 인증서를 회사 인증서로 읽어 VM의 docker(`/etc/docker/certs.d/<registry>/ca.crt`)와 Office 데이터 볼륨에 넘긴다(없으면 지운다). 허브가 알린 커밋의 이미지(`ghcr.io/syjkim0125/pazmo-office:<커밋>`)가 VM에 없으면 받고, 그 이미지가 그 커밋으로 만든 것인지 라벨로 확인한다. 그 이미지로 Office 컨테이너 `pazmo-office`를 켠다(데이터 볼륨 `pazmo-office-data`를 `/home/node`에, VM의 docker 소켓을 `/run/docker.sock`에). 같은 이미지로 이미 켜져 있으면 그대로 두고, 다른 버전이 켜져 있으면 일하는 중이 아닐 때만 바꾼다. docker는 Mac의 `~/.docker` 대신 `~/.pazmo/docker` 설정을 쓴다.
+4. **Claude 로그인**: 컨테이너 안에서 한다. 토큰이 있으면 가장 작은 모델로 짧게 한 번 물어 확인하고, 없거나 만료·해지됐으면 `claude setup-token`을 띄운다. 터미널에 나온 주소를 브라우저에서 열어 승인하고, 브라우저에 나온 코드를 붙여넣는다. 토큰은 화면에 나오지 않고 데이터 볼륨(`~/.pazmo-office/claude-oauth-token`, 600)에만 남는다.
+5. **GitHub 로그인**: 허브에 등록된 레포의 Git 호스트마다 컨테이너 안의 gh로 로그인한다(브라우저 코드, https). 이미 로그인돼 있으면 건너뛴다. 허브에 레포가 아직 없으면 이 단계는 이름만 보이고 넘어간다.
+6. **내 Mac 연결**: 컨테이너 안에서 `mac connect --hub <허브 주소> --name <이 Mac의 이름>`을 실행한다.
 
 **허용 화면에서 확인할 것**
 
@@ -155,7 +151,7 @@ curl -fsSL https://<허브 주소>/install.sh | sh
 
 **연결 뒤**
 
-`mac connect`는 세 단계를 보이고 끝난다: 허브와 짝짓기, 담당 repo 맞추기, 로그인할 때 Office 자동 실행 등록. Office가 켜지기를 기다리지 않는다. 처음 켜기는 VM과 이미지를 준비하느라 몇 분 걸리므로, 몇 분 뒤 허브의 **내 Mac**에서 상태를 본다. 같은 명령을 다시 실행해도 된다. 허브가 이 Mac의 연결을 해제했다고 답할 때만 다시 짝짓고, 그 밖에는 담당 repo와 자동 실행만 다시 맞춘다. 허브에 닿지 않으면 아무것도 바꾸지 않고 다시 할 명령을 말한다.
+`mac connect`는 세 단계를 보이고 끝난다: 허브와 짝짓기, 담당 repo 맞추기, 그리고 Office 컨테이너가 팀 Office를 켜 둔다는 안내(컨테이너에는 브라우저가 없어 허용 주소는 직접 연다). Office가 켜지기를 기다리지 않는다. 몇 분 뒤 허브의 **내 Mac**에서 상태를 본다. 같은 명령을 다시 실행해도 된다. 허브가 이 Mac의 연결을 해제했다고 답할 때만 다시 짝짓고, 그 밖에는 담당 repo와 자동 실행만 다시 맞춘다. 허브에 닿지 않으면 아무것도 바꾸지 않고 다시 할 명령을 말한다.
 
 **한 사람에 Mac 하나**
 
@@ -225,9 +221,32 @@ pazmo-office mac restart       # 팀 Office를 멈추고 up --team으로 다시 
 - `mac restart`는 `TASK_ACTIVE`이면 멈추지 않고 다시 켜지도 않는다. 담당 repo가 바뀌어 스스로 다시 켤 때도 같은 명령을 쓴다.
 - 비밀: Mac 토큰은 `<데이터 루트>/team/mac-link.json`(0600)에만 있다. 허브에는 해시만 있고, 토큰은 로그·명령줄·출력에 나오지 않는다. 허용 주소에는 코드만 들어 있다.
 
+**컨테이너 Office의 연결 끊기와 되돌리기**
+
+설치 명령으로 둔 Office는 컨테이너 안에서 돌고 Mac에는 Office와 node가 없다. 그래서 Mac에서 부르는 명령은 설치 명령이 `Office 준비` 맨 앞에 두는 sh 스크립트 `~/.pazmo/bin/pazmo-office` 하나다([Story](stories/office-in-container.md) T8).
+
+```sh
+~/.pazmo/bin/pazmo-office mac disconnect   # 이 Mac 연결 끊기
+~/.pazmo/bin/pazmo-office uninstall        # 되돌리기: 컨테이너 Office를 멈추고 지움, 허브 연결은 남김
+```
+
+PL의 허브 올리기와 결과 승인도 같은 명령으로 한다(T9, H5). 명령은 켜진 Office 컨테이너 안에서 `team upload`·`team finish`를 부르고(`docker exec -i … container upload|finish`), Mac에 있는 것은 표준 입력으로 넘긴다: Story와 Task 파일, 그리고 PL의 claude가 Mac의 `~/.pazmo/approvals/story-<N>-g4.json`에 쓰는 승인 기록. 허브가 승인을 받으면 Mac의 기록도 `….approved.json`으로 옮겨진다. Office가 꺼져 있으면 아무것도 보내지 않고 `OFFICE_OFF`로 멈춘다. claude용 안내(`~/.claude/skills/pazmo-hub-upload`·`pazmo-hub-finish`)는 설치 명령이 `내 Mac 연결` 끝에 이미지의 `team upload|finish --guide`로 둔다(고친 안내와 링크는 그대로 둠).
+
+```sh
+~/.pazmo/bin/pazmo-office team upload --story <Story.md> --tasks <tasks.json> [--project <이름 또는 id>]
+~/.pazmo/bin/pazmo-office team finish --story <N>
+```
+
+- 둘 다 설치 명령처럼 Office 안의 `stop --team`으로 먼저 멈춘다. Task가 실행 중이면 거절하고 아무것도 바꾸지 않는다(종료 코드 1). Office가 새 버전으로 바뀌는 중(`pazmo-office-update`)이어도 바꾸지 않는다.
+- 그다음 로그인 때 자동 실행(`com.pazmo.office.container`와 `~/.pazmo/office-start.sh`)을 지우고, 멈춘 Office의 이미지로 데이터 볼륨만 붙인 일회용 컨테이너를 띄워 `container disconnect`(= 컨테이너 안 `mac disconnect`: 허브에서 이 Mac 해제, 연결 파일 삭제) 또는 `container uninstall`을 실행한다. 둘 다 볼륨의 claude 토큰(`~/.pazmo-office/claude-oauth-token`)과 gh 로그인(`~/.config/gh/hosts.yml`)을 지운다. 마지막으로 Office 컨테이너를 지운다.
+- Office VM(`pazmo-office`), 데이터 볼륨(`pazmo-office-data`, clone 포함), Office 이미지와 Mac의 옛 Office 데이터는 남는다. 옛 Office도 같은 VM에서 샌드박스를 띄우기 때문이다.
+- Office VM이 꺼져 있으면 켜서 한다(컨테이너는 켜지 않는다). Office VM이 없으면 자동 실행만 지운다.
+- 되돌리기(Operability): 허브를 이전 버전으로 다시 배포한 뒤, 팀원은 `uninstall`을 실행하고 그 허브 `/mac`의 설치 명령을 실행한다. 컨테이너 Office를 먼저 지우지 않으면 이전 설치 명령이 켠 Office와 함께 돌아 같은 일을 두 번 가져갈 수 있다. 옮겨 온 Mac(E4)은 Mac에 남은 옛 `mac-link.json`으로 같은 Mac 연결을 쓴다.
+- 일회용 컨테이너의 `container disconnect|uninstall`은 그 컨테이너의 첫 프로세스일 때만 돈다. 켜진 Office 컨테이너 안에서(`docker exec`) 부르면 `CONTAINER_ONE_OFF`로 거절한다.
+
 **허브 운영자**
 
-- 설치기는 OpenShift 모드의 허브만 준다. 설치기가 받는 Office 저장소와 브랜치는 허브 컨테이너의 환경 변수 `PAZMO_OFFICE_REPO`(기본: 이 Office의 공개 저장소, `https://…` 주소)와 `PAZMO_OFFICE_REF`(기본 `main`, 브랜치나 태그 이름)다. 형식이 틀리면 허브가 시작할 때 멈춘다(`hub --public-url`로 직접 띄운 허브는 기본값만 쓴다). 지금의 OpenShift Template(`deploy/openshift/pazmo-hub.json`)에는 이 두 값의 매개변수가 없다. 바꾸려면 Deployment의 환경 변수에 직접 더한다.
+- 설치기는 OpenShift 모드의 허브만 준다. 설치기가 받는 Office 이미지는 허브가 돌리는 커밋의 것이다: `npm run hub:bundle`이 묶음의 `version.json`에 적은 커밋(묶은 파일이 커밋과 다르면 없음), 또는 허브 컨테이너의 환경 변수 `PAZMO_OFFICE_COMMIT`(40자 커밋, 형식이 틀리면 허브가 시작할 때 멈춘다). 둘 다 없으면(체크아웃에서 직접 띄운 허브) 설치기는 Office를 설치하지 않고 멈춘다. 예전의 `PAZMO_OFFICE_REPO`·`PAZMO_OFFICE_REF`는 쓰지 않는다. 설치기에는 허브에 등록된 레포의 Git 호스트 이름(GitHub 로그인용)이 들어가고, 설치기는 로그인 없이 받을 수 있다.
 - 기기 코드를 받는 `POST /api/mac/start`는 로그인 없이 부를 수 있어서, 클라이언트마다 10분에 10번으로 제한한다. 클라이언트는 OpenShift 라우터가 덧붙인 `x-forwarded-for`의 **마지막** 값으로 구분한다. 라우터 앞에 회사 로드밸런서가 더 있으면 모두가 같은 값으로 보여 팀 전체가 10분에 10번을 나눠 쓴다. 배포 전에 확인한다.
 - 개발·시험용으로 LAN(자체 인증서) 허브에 `mac connect --hub`를 직접 부르는 방법은 [검증 기록](verification/2026-11-04-mac-connect.md)의 "실제 확인 계획"에 있다(아직 해 보지 않았다). 자체 CA는 `NODE_EXTRA_CA_CERTS`(절대 경로)로 주고, 이 값은 자동 실행과 팀 Office, 스스로 다시 켜기의 환경에도 넘어간다. 팀원이 쓰는 흐름이 아니다.
 
