@@ -4,6 +4,8 @@
 #   BASE_URL=http://127.0.0.1:<port> QA_SESSIONS=<folder with session.pl and link.pl> PROJECT=<project id>
 #   KIT_OLD=<commit> KIT_OLD_VERSION=<x.y.z> KIT_NEW=<commit> bash qa/hub-story-runs-on-kit.sh <phase>…
 # Phases:
+#   E1          the new Story page shows the kit line (KIT_OLD_VERSION; the plan's 0.5.1 is an example, F2) and the
+#               직접 수행 switch, off
 #   kit:before  the new Story page says the kit version the Hub started on (KIT_OLD)
 #   E7:after    a compatible 0.6.0 (KIT_NEW) was found: the line says 0.6.0, new sessions get it, the old kit stays servable
 #   E8:after    an incompatible 0.6.0 (KIT_NEW) was found: refused with its reason, the Hub stays on KIT_OLD
@@ -36,6 +38,8 @@ line_not() { if kitlines | grep -qF -- "$2"; then fail "$1" "new Story page show
   else pass "$1" "no kit line has \"$2\""; fi; }
 # using <version>: the plan's "kit <version>(으)로 진행합니다" line (으로 after 0, 3, 6 read aloud; 로 otherwise).
 using() { case "${1: -1}" in 0|3|6) echo "kit $1으로 진행합니다" ;; *) echo "kit $1로 진행합니다" ;; esac; }
+# switch_of <label text>: the <label> whose text is that label, as "<input tag>" when it holds a checkbox switch.
+switch_of() { perl -e 'my $l=shift; local $/; open my $f, "<", shift or exit; $_=<$f>; while (/<label>(<input[^>]*>)\s*(.*?)<\/label>/sg) { my ($i,$t)=($1,$2); $t =~ s/<[^>]+>//g; $t =~ s/^\s+|\s+$//g; if ($t eq $l && $i =~ /type="checkbox"/ && $i =~ /role="switch"/) { print "$i\n"; last } }' "$1" "$B/body"; }
 new_story() { page "/projects/$PROJECT/new-story"; [ "$CODE" = 200 ] || { fail "$1" "/projects/<id>/new-story: status $CODE"; return 1; }; }
 # current_is <id> <commit> <version>: GET /api/link/story/kit names the kit new sessions start on.
 current_is() { api /api/link/story/kit; local got; got=$(json 'a.current&&a.current.version+" "+a.current.commit')
@@ -51,6 +55,12 @@ files_of() { api "/api/link/story/kit-files?commit=$2"; local got
 
 for phase in "$@"; do
   case "$phase" in
+    E1)
+      new_story E1 && { line_is E1 "$(using "$KIT_OLD_VERSION")"
+        sw=$(switch_of "직접 수행")
+        if [ -z "$sw" ]; then fail E1 "new Story page has no checkbox switch labelled \"직접 수행\""
+        elif grep -q 'checked' <<<"$sw"; then fail E1 "the \"직접 수행\" switch is on by default: $sw"
+        else pass E1 "new Story page switch \"직접 수행\", off: $sw"; fi; } ;;
     kit:before)
       new_story kit:before && line_is kit:before "$(using "$KIT_OLD_VERSION")"
       current_is kit:before "$KIT_OLD" "$KIT_OLD_VERSION" ;;

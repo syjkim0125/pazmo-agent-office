@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
-# Whole QA run for docs/stories/hub-story-runs-on-kit.md (T1: the Hub's kit version watcher, E7 and E8), no model needed.
-# Run: QA_KIT_SOURCE=<a local git copy of the public kit> [QA_ONLY=E7|E8] bash qa/hub-story-runs-on-kit.run.sh [--serve]
+# Whole QA run for docs/stories/hub-story-runs-on-kit.md (E1 the new Story page; T1 the Hub's kit version watcher, E7 and E8), no model needed.
+# Run: QA_KIT_SOURCE=<a local git copy of the public kit> [QA_ONLY=E1|E7|E8] bash qa/hub-story-runs-on-kit.run.sh [--serve]
 #   The kit is never fetched from the network: QA_KIT_SOURCE is cloned into a temp folder for each Hub, and new kit
 #   versions are commits made there. Each Hub is a router-mode Hub (docs/qa.md) on a fresh empty data folder whose
 #   PAZMO_HUB_KIT_SOURCE is that clone; its test data (the first admin as the PL, a paired test Mac, one repo, one project)
 #   is made through the Hub's own routes. Test passwords are random, kept in the temp folder and never printed.
-#   E7: Hub A starts on the clone's version; a compatible 0.6.0 is committed; the Hub's own 10-minute watcher picks it up
-#       with no restart (the run waits up to 11 minutes).
+#   E1: Hub A as started: the new Story page's kit line and 직접 수행 switch (off). E7: then a compatible 0.6.0 is
+#       committed; the Hub's own 10-minute watcher picks it up with no restart (the run waits up to 11 minutes).
 #   E8: Hub B starts on the clone's version; an incompatible 0.6.0 (its final review template lost the Status: line) is
 #       committed; the Hub is restarted, which runs the same watcher pass at start.
-#   --serve: Hub A after its first kit pass, with a forwarding proxy that signs the browser in as the PL; prints the new
-#       Story page's address and keeps both until Ctrl-C.
+#   --serve: Hub A after its first kit pass, behind a proxy that signs the browser in as the PL, until Ctrl-C.
 # Needs an agent: none
 set -u
 cd "$(git rev-parse --show-toplevel)" || exit 1
@@ -136,7 +135,9 @@ process.on("SIGTERM",()=>process.exit(0));' "$PORT" "$T/e7/state/session.pl" >"$
   echo "Keep the Mac on: the proxy is the PL's browser only; the PL's test Mac stops counting as on 180 s after setup."
   wait "$APP_PID"; exit 0
 fi
-if [ "${QA_ONLY:-}" != E8 ]; then
+# --- E1: the new Story page of Hub A as it started (the kit line and the 직접 수행 switch, off).
+[ "${QA_ONLY:-}" != E8 ] && check e7 E1
+if [ "${QA_ONLY:-}" != E8 ] && [ "${QA_ONLY:-}" != E1 ]; then
 check e7 kit:before
 set_version "$T/e7/kit" 0.6.0
 kgit "$T/e7/kit" commit -q -am "release: 0.6.0 (QA test version)"
@@ -147,7 +148,7 @@ else echo "E7: the Hub did not show 0.6.0 within 660 s of the commit"; fi
 check e7 E7:after
 fi
 stop_hub
-[ "${QA_ONLY:-}" = E7 ] && { cleanup; APP_PID=""; PROXY_PID=""; trap - EXIT; pid=$(lsof -ti "tcp:$PORT" 2>/dev/null | head -1); echo "Left running: ${pid:+$pid $PORT}${pid:-none}"; exit $status; }
+case "${QA_ONLY:-}" in E1|E7) false ;; *) true ;; esac || { cleanup; APP_PID=""; PROXY_PID=""; trap - EXIT; pid=$(lsof -ti "tcp:$PORT" 2>/dev/null | head -1); echo "Left running: ${pid:+$pid $PORT}${pid:-none}"; exit $status; }
 
 # --- E8: an incompatible new version; the Hub restarts and runs the same watcher pass at start.
 hub_scenario e8
