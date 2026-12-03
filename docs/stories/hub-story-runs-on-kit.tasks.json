@@ -160,8 +160,10 @@
       "serves": [
         "Unchanged"
       ],
-      "status": "todo",
-      "commits": [],
+      "status": "built",
+      "commits": [
+        "f0f500c"
+      ],
       "note": "Also: AGENTS.md, README(_ko).md, skills/pazmo-hub-upload/SKILL.md and assets/roles/pm.md still name /story-qa (kit 0.5.x has no story-qa skill; the repo's own dev process is now /story). Point what describes how things are now at /story; team upload itself stays as is (O2)."
     },
     {
@@ -175,6 +177,17 @@
         "df9a82f"
       ],
       "note": "Added by the coordinator: before this branch every new plan showed on the board; with T3 a new (kit) plan shows nowhere but its own address. Restores base behavior; not added scope. Open: a failed merge of an accepted share is not in 확인할 것 (F7) — fix in step 4: keep done plans with a failed merge listed and show 머지 실패."
+    },
+    {
+      "id": "T10",
+      "title": "Known fixes before the full QA: (1) F7 — keep a kit plan with a failed merge of an accepted share in KitPlanBoard.projectPlans/myPlans and show 머지 실패 on its board card and in 확인할 것; (2) a shallow git copy as PAZMO_HUB_KIT_SOURCE never yields a kit and the page says nothing (QA after T1, src/hub/kit.ts fetch of shallow refs): make the check work on a shallow source or say on the new Story page why no kit was taken",
+      "serves": [
+        "Unchanged",
+        "E7"
+      ],
+      "status": "todo",
+      "commits": [],
+      "note": "Both confirmed gaps the branch introduced; fixes change no example."
     }
   ]
 }
