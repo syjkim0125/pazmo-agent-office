@@ -270,7 +270,7 @@ export class HandoffLedger {
       lease = this.#execution.get(id);
     if (
       row.state !== "running" ||
-      lease.state !== "running" ||
+      (lease.state !== "running" && !(late && lease.state === "unknown")) ||
       lease.handle !== handle
     )
       fail(
@@ -280,7 +280,8 @@ export class HandoffLedger {
     let candidate: Candidate | undefined;
     try {
       return transaction(this.#db, () => {
-        this.#execution.finish(id, handle, { closed: receipt.closed });
+        if (lease.state === "unknown") this.#execution.releaseClosedPastDeadline(id, handle);
+        else this.#execution.finish(id, handle, { closed: receipt.closed });
         this.#db
           .prepare("UPDATE pazmo_handoffs SET receipt_json=? WHERE lease_id=?")
           .run(JSON.stringify(receipt), id);

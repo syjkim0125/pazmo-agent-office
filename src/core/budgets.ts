@@ -668,6 +668,18 @@ export class ExecutionLedger {
       return this.get(id);
     });
   }
+  /** An Engineer its deadline already made unknown (a read of the leases expired it between the deadline that cut its
+   * process and its supervisor's report), now reported closed by that supervisor: released, as `finish` releases one
+   * still running past its deadline (container-office-followups E5). Anything else stays as it is. */
+  releaseClosedPastDeadline(id: string, handle: string): Lease {
+    return transaction(this.#db, () => {
+      const lease = this.get(id);
+      if (lease.role !== "engineer" || lease.state !== "unknown" || lease.reason !== "DEADLINE_EXCEEDED" || lease.handle !== handle)
+        fail("STALE_EXECUTION", "Only the supervisor of an Engineer its deadline cut can release it.");
+      this.#db.prepare("UPDATE pazmo_execution_leases SET state='released',reason=NULL WHERE id=?").run(id);
+      return this.get(id);
+    });
+  }
   markUnknown(id: string): void {
     transaction(this.#db, () => {
       const lease = this.get(id);
@@ -709,7 +721,10 @@ export class ExecutionLedger {
    * keeping it as unknown (container-office-followups E5). Its late work is still not admitted (HandoffLedger). */
   closedPastDeadline(id: string, completion: { closed: boolean }): boolean {
     const lease = this.get(id);
-    return completion.closed === true && lease.role === "engineer" && lease.state === "running" && lease.deadline <= this.#now();
+    if (completion.closed !== true || lease.role !== "engineer") return false;
+    // Running past its deadline, or already made unknown by it: any read of the leases (`list`, a status poll) between
+    // the deadline that cut the process and the supervisor's report expires it first.
+    return lease.state === "running" ? lease.deadline <= this.#now() : lease.state === "unknown" && lease.reason === "DEADLINE_EXCEEDED";
   }
   /** Leases past their deadline become unknown and keep their slots; `closing` (a closed Engineer, above) is left to
    * its own finish. */
