@@ -39,7 +39,7 @@
       "rounds": 0
     },
     "E10": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E11": {
@@ -103,7 +103,7 @@
       "serves": [
         "E10"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "ad34e69"
       ],

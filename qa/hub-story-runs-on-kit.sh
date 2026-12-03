@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+set -u
 # QA checks for docs/stories/hub-story-runs-on-kit.md (T1: the Hub's kit version watcher, E7 and E8). Started by
 # qa/hub-story-runs-on-kit.run.sh, which runs a router-mode Hub on a local git copy of the kit and runs one phase at a time:
 #   BASE_URL=http://127.0.0.1:<port> QA_SESSIONS=<folder with session.pl and link.pl> PROJECT=<project id>
@@ -9,7 +10,10 @@
 #   kit:before  the new Story page says the kit version the Hub started on (KIT_OLD)
 #   E7:after    a compatible 0.6.0 (KIT_NEW) was found: the line says 0.6.0, new sessions get it, the old kit stays servable
 #   E8:after    an incompatible 0.6.0 (KIT_NEW) was found: refused with its reason, the Hub stays on KIT_OLD
-set -u
+#   E10:after   this branch's Hub started on the data of the Hub from before the upgrade (PLANS: ids of old-engine plans
+#               in progress then; HUB_DATA: the data folder, with $QA_SESSIONS/before.json, what the old Hub stored):
+#               each plan's page stops with the E10 line and a cancel, no retry; its stored data is all still there; the
+#               PL's Office gets no step of the old engine
 BASE_URL="${BASE_URL:?set BASE_URL}"
 QA_SESSIONS="${QA_SESSIONS:?set QA_SESSIONS}"
 failed=0
@@ -53,6 +57,36 @@ files_of() { api "/api/link/story/kit-files?commit=$2"; local got
   if [ "${got%|*}" = "$4|$2|true" ]; then pass "$1" "kit-files ${2:0:7}: 200, version $4, ${got##*|} files"
   else fail "$1" "kit-files ${2:0:7}: \"$got\", expected version $4 with .claude-plugin/plugin.json"; fi; }
 
+E10_LINE="옛 방식으로 만든 기획입니다. 취소하고 다시 시작하세요"
+# stopped_plan <plan id>: the plan's page as its PL sees it, stopped with the E10 line, a cancel and no retry.
+stopped_plan() { page "/plans/$1"; local title
+  if [ "$CODE" != 200 ]; then fail E10 "/plans/$1: status $CODE"; return; fi
+  title=$(perl -0ne 'print $1 if /<h1>(.*?)<\/h1>/s' "$B/body")
+  if grep -qF -- "<b>$E10_LINE</b>" "$B/body"; then pass E10 "/plans/$1 \"$title\": \"$E10_LINE\""
+  else fail E10 "/plans/$1 \"$title\": no \"$E10_LINE\"; shows: $(perl -0ne 'while (/<b>(.*?)<\/b>/sg) { print "$1|" }' "$B/body")"; fi
+  if grep -qF -- "action=\"/plans/$1/cancel\"" "$B/body"; then pass E10 "/plans/$1: cancel form (취소) shown"
+  else fail E10 "/plans/$1: no cancel form"; fi
+  if grep -qF -- "/plans/$1/retry" "$B/body"; then fail E10 "/plans/$1: shows a retry form"
+  else pass E10 "/plans/$1: no retry"; fi; }
+# kept_data: every plan's stored data (title, request, the Office's questions, repos, PL, project, time) is as the old
+# Hub stored it; the plan is failed with the E10 line and an old_way record of the state it stopped in.
+kept_data() { node -e '
+const {DatabaseSync}=require("node:sqlite");const fs=require("fs");const [file,beforeFile,line]=process.argv.slice(1);
+const db=new DatabaseSync(file,{readOnly:true});const before=JSON.parse(fs.readFileSync(beforeFile,"utf8"));let bad=0;
+for (const b of before) {
+  const a=db.prepare("SELECT * FROM hub_plans WHERE id=?").get(b.id);
+  if (!a) { console.log(`FAIL E10: plan ${b.id} "${b.title}" is gone from hub_plans`); bad=1; continue; }
+  const changed=["title","intent","risk","rounds","repos","project_id","pl_member_id","created_at"].filter((k)=>a[k]!==b[k]);
+  const failure=a.failure?JSON.parse(a.failure):null;
+  const ev=db.prepare("SELECT kind,detail FROM hub_plan_events WHERE plan_id=? AND kind=?").get(b.id,"old_way");
+  const qs=JSON.parse(a.rounds).flatMap((r)=>r.questions.map((q)=>q.text));
+  if (changed.length) { console.log(`FAIL E10: plan "${b.title}": stored ${changed.join(", ")} changed by the upgrade`); bad=1; }
+  else if (a.state!=="failed"||!failure||failure.reason!==line) { console.log(`FAIL E10: plan "${b.title}": state ${a.state}, failure ${a.failure}`); bad=1; }
+  else if (!ev||ev.detail!==b.state) { console.log(`FAIL E10: plan "${b.title}": old_way record ${JSON.stringify(ev)}, expected the state ${b.state}`); bad=1; }
+  else console.log(`PASS E10: plan "${b.title}" (was ${b.state}): failed "${failure.reason}", title, request, ${qs.length} question(s)${qs.length?` ("${qs[0]}")`:""}, repos and PL kept; old_way record from ${ev.detail}`);
+}
+process.exit(bad);' "$1" "$QA_SESSIONS/before.json" "$E10_LINE" || failed=1; }
+
 for phase in "$@"; do
   case "$phase" in
     E1)
@@ -80,6 +114,16 @@ for phase in "$@"; do
       else fail E8 "GET /api/link/story/kit refusal: \"$local_got\""; fi
       files_of E8 "$KIT_NEW" 404
       files_of E8 "$KIT_OLD" 200 "$KIT_OLD_VERSION" ;;
+    E10:after)
+      [ -n "${PLANS:-}" ] || { fail E10 "no old-engine plans were made (PLANS is empty)"; continue; }
+      for id in $PLANS; do stopped_plan "$id"; done
+      kept_data "$(find "${HUB_DATA:?set HUB_DATA}" -name hub.sqlite | head -1)"
+      # The old engine takes no step again: the PL's Office is given no old plan to work on (no new question).
+      CODE=$(curl -sS --max-time 15 -o "$B/body" -w '%{http_code}' -X POST -H "Host: hub.example.test" -H "Origin: https://hub.example.test" \
+        -H "X-Pazmo-Hub-Protocol: 3" -H "Content-Type: application/json" -H "Authorization: Bearer $(cat "$QA_SESSIONS/link.pl")" \
+        --data "{\"holder\":\"$(openssl rand -hex 16)\"}" "$BASE_URL/api/link/story/plan-next") || CODE=ERR
+      if [ "$CODE" = 200 ] && [ "$(json 'a.lease')" = null ]; then pass E10 "POST /api/link/story/plan-next as the PL's Office: 200 {\"lease\":null}"
+      else fail E10 "POST /api/link/story/plan-next: status $CODE, $(head -c 300 "$B/body")"; fi ;;
     *) fail setup "unknown phase $phase" ;;
   esac
 done

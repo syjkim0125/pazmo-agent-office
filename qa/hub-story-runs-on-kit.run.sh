@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Whole QA run for docs/stories/hub-story-runs-on-kit.md (E1 the new Story page; T1 the Hub's kit version watcher, E7 and E8), no model needed.
-# Run: QA_KIT_SOURCE=<a local git copy of the public kit> [QA_ONLY=E1|E7|E8] bash qa/hub-story-runs-on-kit.run.sh [--serve]
+set -u
+# Whole QA run for docs/stories/hub-story-runs-on-kit.md (E1 the new Story page; T1 the Hub's kit version watcher, E7 and
+# E8; T4 the old engine's stop, E10), no model needed.
+# Run: QA_KIT_SOURCE=<a local git copy of the public kit> [QA_ONLY=E1|E7|E8|E10] bash qa/hub-story-runs-on-kit.run.sh [--serve]
 #   The kit is never fetched from the network: QA_KIT_SOURCE is cloned into a temp folder for each Hub, and new kit
 #   versions are commits made there. Each Hub is a router-mode Hub (docs/qa.md) on a fresh empty data folder whose
 #   PAZMO_HUB_KIT_SOURCE is that clone; its test data (the first admin as the PL, a paired test Mac, one repo, one project)
@@ -9,9 +11,12 @@
 #       committed; the Hub's own 10-minute watcher picks it up with no restart (the run waits up to 11 minutes).
 #   E8: Hub B starts on the clone's version; an incompatible 0.6.0 (its final review template lost the Status: line) is
 #       committed; the Hub is restarted, which runs the same watcher pass at start.
+#   E10: plans of the old engine, made on the Hub from before the upgrade (QA_OLD_HUB_COMMIT, default dd74974, the
+#       Story's base: a `git worktree` of it in the temp folder, using this checkout's node_modules) on a fresh data
+#       folder: one with the Office's questions, one an Office holds (leased), one queued. Then this branch's Hub starts
+#       on that same data folder (the upgrade). The worktree is removed when the run ends.
 #   --serve: Hub A after its first kit pass, behind a proxy that signs the browser in as the PL, until Ctrl-C.
 # Needs an agent: none
-set -u
 cd "$(git rev-parse --show-toplevel)" || exit 1
 ROOT=$(pwd)
 T=$(mktemp -d) || exit 1
@@ -19,6 +24,7 @@ APP_PID=""; PROXY_PID=""
 cleanup() {
   if [ -n "$PROXY_PID" ]; then kill "$PROXY_PID" 2>/dev/null; fi
   if [ -n "$APP_PID" ]; then pkill -P "$APP_PID" 2>/dev/null; kill "$APP_PID" 2>/dev/null; fi
+  if [ -d "${T:?}/base" ]; then git worktree remove --force "${T:?}/base" 2>/dev/null; git worktree prune 2>/dev/null; fi
   rm -rf "${T:?}"
 }
 trap cleanup EXIT
@@ -38,10 +44,11 @@ set_by() { local v c by=""; v=$(version_of "$1")
   for c in $(git -C "$1" log --first-parent --format=%H -- .claude-plugin/plugin.json); do
     [ "$(git -C "$1" show "$c:.claude-plugin/plugin.json" | node -e 'let d="";process.stdin.on("data",x=>d+=x).on("end",()=>{try{console.log(JSON.parse(d).version)}catch{}})')" = "$v" ] || break; by=$c; done
   echo "$by"; }
-# start_hub <data folder> <kit clone>: a router-mode Hub on $PORT whose kit source is the clone.
+# start_hub <data folder> <kit clone> [code folder]: a router-mode Hub on $PORT whose kit source is the clone, run from
+# this checkout (or from the code folder: the Hub from before the upgrade, which has no kit source).
 start_hub() {
-  PAZMO_HUB_PUBLIC_URL=https://hub.example.test PAZMO_HUB_LISTEN=127.0.0.1:$PORT PAZMO_HUB_DATA_DIR="$1" PAZMO_HUB_KIT_SOURCE="$2" \
-    node bin/pazmo-hub.mjs >>"$1.log" 2>&1 &
+  (cd "${3:-$ROOT}" && PAZMO_HUB_PUBLIC_URL=https://hub.example.test PAZMO_HUB_LISTEN=127.0.0.1:$PORT PAZMO_HUB_DATA_DIR="$1" PAZMO_HUB_KIT_SOURCE="$2" \
+    exec node bin/pazmo-hub.mjs) >>"$1.log" 2>&1 &
   APP_PID=$!
   for _ in $(seq 1 600); do ready && return 0; sleep 1; done
   echo "FAIL setup: app not ready"; tail -20 "$1.log"; exit 2
@@ -82,12 +89,33 @@ await c.runFixture(async () => {
     const repoId = (await c.macCall(t, S.mac, "GET", "/api/mac/repos")).repos.find((r) => r.name === "app-be")?.repoId ?? c.refuse("app-be was not registered");
     S.link = (await c.macCall(t, S.mac, "POST", "/api/mac/link", { repoId })).token;
     S.project = (await c.storyCall(t, S.link, "POST", "/api/link/story/projects", { name: "QA 시험 프로젝트", repos: [{ repoId, baseBranch: "main" }] })).projectId;
+  } else if (command === "oldplans") {
+    // E10's starting state, on the Hub from before the upgrade: plans of the old engine the PL started on the web, one
+    // the PL's Office asked questions for, one the Office holds now (a live lease), one still queued.
+    await heartbeat(S.mac);
+    const csrf = csrfOf(await page(S.pl, `/projects/${S.project}/new-story`));
+    const plan = async (title, intent) => {
+      const a = await form(S.pl, `/projects/${S.project}/plans`, { csrf, title, intent, risk: "normal" });
+      return /^\/plans\/([^/?#]+)$/.exec(a.headers.location ?? "")?.[1] ?? c.refuse(`POST /projects/<id>/plans answered ${a.status}`);
+    };
+    const holder = randomBytes(16).toString("hex");
+    const lease = async (id) => {
+      const l = (await c.storyCall(t, S.link, "POST", "/api/link/story/plan-next", { holder })).lease;
+      return l && l.plan.id === id ? l : c.refuse(`plan-next did not lease the plan just made (${l ? l.plan.id : "none"})`);
+    };
+    S.planQ = await plan("QA 옛 기획: 질문 받음", "옛 엔진이 질문까지 한 기획입니다. 쿠폰 만료 알림을 보내고 싶어요.");
+    const q = await lease(S.planQ);
+    await c.storyCall(t, S.link, "POST", "/api/link/story/plan-result", { holder, planId: S.planQ, leaseId: q.leaseId, revision: q.revision,
+      result: { kind: "questions", questions: [{ id: "Q1", text: "QA 옛 질문: 알림은 며칠 전에 보낼까요?", reason: "보낼 때를 정하려고", blocking: true }] } });
+    S.planLeased = await plan("QA 옛 기획: Office가 쓰는 중", "옛 엔진의 Office가 지금 들고 있는 기획입니다.");
+    await lease(S.planLeased);
+    S.planQueued = await plan("QA 옛 기획: 대기", "옛 엔진에서 아직 대기 중인 기획입니다.");
   } else if (command === "beat") await heartbeat(S.mac);
   else c.refuse(`unknown command ${command}`);
   writeFileSync(file, JSON.stringify(S), { mode: 0o600 });
   writeFileSync(join(stateDir, "session.pl"), S.pl, { mode: 0o600 });
   writeFileSync(join(stateDir, "link.pl"), S.link, { mode: 0o600 });
-  writeFileSync(join(stateDir, "ids"), `PROJECT=${S.project}\n`);
+  writeFileSync(join(stateDir, "ids"), `PROJECT=${S.project}\n` + (S.planQ ? `PLANS=${S.planQ} ${S.planLeased} ${S.planQueued}\n` : ""));
 });
 JS
 # fixture <state folder> <command>
@@ -115,8 +143,31 @@ hub_scenario() { local S="$T/$1"; mkdir -p "$S/state"; chmod 700 "$S/state"
   wait_line "$S/state" "진행합니다" 120 || { echo "FAIL setup: $1: the Hub never showed its first kit version: $(kit_line "$S/state")"; tail -5 "$S/hub.log"; exit 2; }; }
 check() { local S="$T/$1"; shift
   BASE_URL="$BASE_URL" QA_SESSIONS="$S/state" PROJECT="$(sed -n 's/^PROJECT=//p' "$S/state/ids")" \
-    KIT_OLD="$KIT_OLD" KIT_OLD_VERSION="$KIT_OLD_VERSION" KIT_NEW="${KIT_NEW:-}" bash qa/hub-story-runs-on-kit.sh "$@" || status=1; }
+    PLANS="$(sed -n 's/^PLANS=//p' "$S/state/ids")" HUB_DATA="$S/hub" \
+    KIT_OLD="${KIT_OLD:-}" KIT_OLD_VERSION="${KIT_OLD_VERSION:-}" KIT_NEW="${KIT_NEW:-}" bash qa/hub-story-runs-on-kit.sh "$@" || status=1; }
 status=0
+finish() { cleanup; APP_PID=""; PROXY_PID=""; trap - EXIT; pid=$(lsof -ti "tcp:$PORT" 2>/dev/null | head -1)
+  echo "Left running: ${pid:+$pid $PORT}${pid:-none}"; exit $status; }
+
+# --- E10: plans of the old engine, made before the upgrade; this branch's Hub then starts on the same data.
+e10_scenario() { local S="$T/e10" old="${QA_OLD_HUB_COMMIT:-dd74974}"; mkdir -p "$S/state"; chmod 700 "$S/state"
+  git worktree add -q --detach "$T/base" "$old" || { echo "FAIL setup: worktree of $old"; exit 2; }
+  ln -s "$ROOT/node_modules" "$T/base/node_modules"
+  kit_copy "$S/kit"
+  start_hub "$S/hub" "$S/kit" "$T/base"; cp "$S/hub.log" "$S/state/hub.log"; fixture "$S/state" setup
+  fixture "$S/state" oldplans
+  stop_hub
+  # What the old Hub stored for these plans, to compare with after the upgrade (nothing deleted).
+  node -e 'const {DatabaseSync}=require("node:sqlite");const db=new DatabaseSync(process.argv[1],{readOnly:true});
+    const ids=process.argv[2].split(" ");console.log(JSON.stringify(ids.map((id)=>db.prepare("SELECT id,state,title,intent,risk,rounds,repos,project_id,pl_member_id,created_at FROM hub_plans WHERE id=?").get(id))))' \
+    "$(find "$S/hub" -name hub.sqlite | head -1)" "$(sed -n 's/^PLANS=//p' "$S/state/ids")" >"$S/state/before.json" 2>/dev/null \
+    || { echo "FAIL setup: reading the old Hub's plans"; exit 2; }
+  echo "E10: before the upgrade, plan states: $(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).map((p)=>p.state).join(" "))' "$S/state/before.json")"
+  start_hub "$S/hub" "$S/kit"; fixture "$S/state" beat
+  check e10 E10:after
+  stop_hub
+  git worktree remove --force "$T/base" && git worktree prune; }
+if [ "${QA_ONLY:-}" = E10 ]; then e10_scenario; finish; fi
 
 # --- E7: a compatible new version, found by the Hub's own watcher while it runs.
 hub_scenario e7
@@ -148,7 +199,7 @@ else echo "E7: the Hub did not show 0.6.0 within 660 s of the commit"; fi
 check e7 E7:after
 fi
 stop_hub
-case "${QA_ONLY:-}" in E1|E7) false ;; *) true ;; esac || { cleanup; APP_PID=""; PROXY_PID=""; trap - EXIT; pid=$(lsof -ti "tcp:$PORT" 2>/dev/null | head -1); echo "Left running: ${pid:+$pid $PORT}${pid:-none}"; exit $status; }
+case "${QA_ONLY:-}" in E1|E7) false ;; *) true ;; esac || finish
 
 # --- E8: an incompatible new version; the Hub restarts and runs the same watcher pass at start.
 hub_scenario e8
@@ -162,6 +213,7 @@ stop_hub; start_hub "$T/e8/hub" "$T/e8/kit"
 wait_line "$T/e8/state" "kit 0.6.0" 120 || echo "E8: the Hub showed no line about 0.6.0 within 120 s of its restart"
 check e8 E8:after
 stop_hub
+[ "${QA_ONLY:-}" = E8 ] || e10_scenario
 
 cleanup; APP_PID=""; PROXY_PID=""; trap - EXIT
 pid=$(lsof -ti "tcp:$PORT" 2>/dev/null | head -1)
