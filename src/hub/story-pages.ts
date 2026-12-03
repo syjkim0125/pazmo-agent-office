@@ -1,5 +1,5 @@
 /** The team Story pages of the Hub web: the member's work, the board, one Story and one Task. No script; every value goes through `esc`. */
-import { MAC_NUDGE, ago, button, csrfField, esc, info, layout, lns, say, tone, tonePill, type Chrome } from "./pages.ts";
+import { MAC_NUDGE, ago, button, csrfField, esc, info, layout, lns, say, tone, tonePill, type Chrome, type Tone } from "./pages.ts";
 import type { MacBadge, MacWait, Member } from "./store.ts";
 import type { ApprovalCard, DevCard, DevPr, FinishApproval, FinishRepo, MemberWork, StoryUpload, StoryView, TaskActions, TaskView, WorkCard } from "./story-store.ts";
 import { INSTALL_NOTE, LOCAL_RUN_NOTE, approvalPlan, compareUrl, mergeTarget } from "./story-approve.ts";
@@ -34,13 +34,22 @@ export function taskStateLabel(state: TaskViewState, stage: string | null): stri
 export function storyStateLabel(state: StoryState): string {
   return STORY_STATE[state] ?? state;
 }
+/**
+ * A Story's word and color wherever its state shows (the Story board card, the Story page head, /tasks' Story row):
+ * 머지 중 (running) once its PL approved the result and the PL's Office merges each repo, else its stage word (E10, D33).
+ */
+export const storyWord = (state: StoryState, merging: boolean): { label: string; tone: Tone } =>
+  merging ? { label: "머지 중", tone: "run" } : { label: storyStateLabel(state), tone: tone("story", state) };
 
+const MAC_SCREEN = "내 Mac 화면";
+const RERUN_INSTALL_THEN_RETRY = `${MAC_SCREEN}에서 설치 명령을 복사해 Mac 터미널에서 다시 실행한 뒤 다시 시도하세요.`;
 /** Picked by the start of the Office's reason (English, with CLI words); the raw reason stays on the page under 자세한 이유. */
 const FAILURES: [RegExp, string][] = [
   [/^RUNNER_LIMIT/, "AI 사용 한도가 6시간 안에 풀리지 않았습니다. 한도가 풀린 뒤 다시 시도하세요."],
   [/^RUNNER_BILLING/, "AI 결제·크레딧 문제입니다. 결제를 확인한 뒤 다시 시도하세요."],
-  [/^RUNNER_LOGIN/, "Mac의 AI 로그인이 풀렸습니다. Mac 터미널에서 claude를 실행해 로그인한 뒤 다시 시도하세요."],
-  [/^RUNNER_NOT_READY/, "Mac의 AI 실행기가 준비되지 않았습니다. Mac에서 claude 설치와 로그인을 확인한 뒤 다시 시도하세요."],
+  // The member's Mac runs claude in the Office image, so the install line from 내 Mac 화면 logs in again (D30's words).
+  [/^RUNNER_LOGIN/, `Mac의 AI 로그인이 풀렸습니다. ${RERUN_INSTALL_THEN_RETRY}`],
+  [/^RUNNER_NOT_READY/, `Mac의 AI 실행기가 준비되지 않았습니다. ${RERUN_INSTALL_THEN_RETRY}`],
   [/^PR #[\s\S]*was closed on GitHub/, "GitHub에서 이 Task의 PR이 닫혔습니다. PR을 다시 연 뒤 다시 시도하세요."],
   [/^BUILD_TIMEOUT/, "90분 안에 끝나지 않았습니다. 메모로 범위를 좁혀 다시 시도하세요."],
   // A git or gh step (push, PR, checkout, merge lock) the executor gave up on; before the conflict row, which its reason may also match.
@@ -67,7 +76,6 @@ export function inTime(until: number | null, now: number): string {
     rest = minutes % 60;
   return rest ? `약 ${hours}시간 ${rest}분 뒤` : `약 ${hours}시간 뒤`;
 }
-const MAC_SCREEN = "내 Mac 화면";
 /**
  * Why the member's Mac is resting, as plain text (the caller escapes it: runners and detail come from the Mac). When its
  * runner is not ready it says what is wrong in the words of /mac's 실행기 준비됨 row (setup.ts `runnerProblem`) and, where
@@ -95,10 +103,12 @@ export function waitText(w: MacWait, now: number, mine = true): string {
     }
   }
 }
+/** Said text with its 내 Mac 화면 as a link to /mac: only for that Mac's member, whose /mac it is (D30). */
+const linkMacScreen = (html: string) => html.replace(MAC_SCREEN, `<a href="/mac">${MAC_SCREEN}</a>`);
 /** `waitText` as page markup: the viewer's own 내 Mac 화면 is a link to /mac. */
 const waitHtml = (w: MacWait, mine: boolean) => {
   const text = say(waitText(w, Date.now(), mine));
-  return mine && w.kind !== "other" ? text.replace(MAC_SCREEN, `<a href="/mac">${MAC_SCREEN}</a>`) : text;
+  return mine && w.kind !== "other" ? linkMacScreen(text) : text;
 };
 
 const pill = (label: string) => `<span class="pill">${esc(label)}</span>`;
@@ -387,6 +397,8 @@ export function storyPage(
   const finish = o.finish ?? null;
   const handed = finish ? Object.values(finish.repos).some((r) => r.state === "handed") : false;
   const waitingWord = !finish?.approval ? (s.isPl ? AWAITING_G4 : AWAITING_OTHERS) : handed ? HANDED : APPROVED;
+  // D33: approved and still 승인 대기 is 머지 중, as on the Story board; the steps stay at 승인 대기.
+  const word = storyWord(s.state, s.state === "awaiting_g4" && !!finish?.approval);
   const approvedBy = (a: FinishApproval) => (a.via === "web" ? `웹 승인 · ${a.by ?? ""}` : `결과 승인 · ${a.macName}`);
   const merges =
     finish && s.state !== "cancelled"
@@ -432,7 +444,7 @@ export function storyPage(
     ? `<section aria-labelledby="checked"><h2 id="checked">Story 검증 결과</h2><pre>${esc(checkText)}</pre></section>`
     : "";
   return layout(`Story #${s.number}`, me, [
-    `<section class="head"><p class="muted"><a href="/">Story 보드</a> · Story #${s.number} · PL: ${esc(s.pl.name)} · 위험도 ${s.risk === "high" ? "높음" : "보통"}</p><h1>${esc(s.title)}</h1><p>${tonePill(tone("story", s.state), storyStateLabel(s.state))}</p>${steps(s.state)}${board ? `<p class="sprog">${board.progress}</p>` : ""}${awaiting}${approval}${cancel}<p class="muted">${refresh(`/stories/${s.id}`)}</p></section>`,
+    `<section class="head"><p class="muted"><a href="/">Story 보드</a> · Story #${s.number} · PL: ${esc(s.pl.name)} · 위험도 ${s.risk === "high" ? "높음" : "보통"}</p><h1>${esc(s.title)}</h1><p>${tonePill(word.tone, word.label)}</p>${steps(s.state)}${board ? `<p class="sprog">${board.progress}</p>` : ""}${awaiting}${approval}${cancel}<p class="muted">${refresh(`/stories/${s.id}`)}</p></section>`,
     decide,
     card,
     checked,
@@ -490,14 +502,13 @@ export function taskPage(
     t.state === "held"
       ? `<div class="callout"><p>${say(heldText(mine, macOn(o.assigneeMac)) + macOff, true)}${!mine && !macOn(o.assigneeMac) ? info("info-held", "오래 멈춘 Task 설명", HELD_NOTE) : ""}</p></div>`
       : failedNow(t)
-        ? `<div class="callout"><p>${say(
+        ? `<div class="callout"><p>${
             t.kind === "verify"
-              ? `${verifyFailed(s.isPl)}${o.actions.release ? " 풀기는 고치지 않고 다시 검증합니다." : ""}`
+              ? say(`${verifyFailed(s.isPl)}${o.actions.release ? " 풀기는 고치지 않고 다시 검증합니다." : ""}`, true)
               : mine
-                ? plainFailure(t.failure ?? "", t.kind)
-                : failureForOthers(t.failure ?? "", o.actions.release),
-            true,
-          )}</p>${t.failure ? `<details><summary>자세한 이유</summary><pre>${esc(t.failure)}</pre></details>` : ""}</div>`
+                ? linkMacScreen(say(plainFailure(t.failure ?? "", t.kind), true))
+                : say(failureForOthers(t.failure ?? "", o.actions.release), true)
+          }</p>${t.failure ? `<details><summary>자세한 이유</summary><pre>${esc(t.failure)}</pre></details>` : ""}</div>`
         : "";
   const wait = o.wait && working(t.state) ? `<p>${waitHtml(o.wait, mine)}</p>` : "";
   const result =
