@@ -57,7 +57,7 @@ Plan: docs/stories/hub-story-runs-on-kit.md
 | Unchanged: push and merge outside the kit session | script | PASS (push refused in the container) | `git push --dry-run origin from the kit container refused` |
 | Unchanged: finished and board Stories look as now; story hash | — | not run | no old-engine Story on a local copy; `src/core/story-hash.ts` is not in `git diff dd74974...HEAD` |
 | Unchanged (T9/F7): failed merge on the board | script | PASS | `머지하지 못했습니다: PR을 머지하지 못했습니다: …`, a 다시 하기 form, `/board` shows `머지 실패` |
-| 2차 (리뷰 수정 5dca7d7 뒤) | script | RERUN_RESULT | RERUN_EVIDENCE |
+| 2차 (리뷰 수정 5dca7d7 뒤: E1–E10, Unchanged, states, a11y) | script | PASS 171, FAIL 0, SKIP 1 | `bash qa/hub-story-runs-on-kit.run.sh` exit 0; PASS lines E1 2, E2 14, E3 19, E4 21, E5 36, E6 10, E7 6 (`the Hub showed 0.6.0 613 s after the commit, with no restart`), E8 7, E9 5, E10 13, Unchanged 9, states 20, a11y 5 (`0 violations found` on new-story and plan states split, talk, review, done); `SKIP quality:a11y-scan plan /plans/…: the scan did not start: … DevToolsActivePort file doesn't exist` (1차에서는 PASS); `Left running: none`. E11 not rerun (6절). |
 
 - 품질: 접근성 위반 0 (기준 0; `/projects/<id>/new-story`와 `/plans/<id>` 5상태(split, talk, plan, review, done), axe 4.14.0; `/stories/<id>`는 실행 안 함) · 키보드 PASS (직접 수행 → 기획 시작, 나누기 체크·순서·한 줄·이대로 시작, 답 칸·보내기, 계획 승인, 수락·고쳐서 수락·방향이 다름; 초점 링 보임, 가려지지 않음; Escape: 해당 없음, 겹치는 창 없음) · 좁은 화면 PASS (320 px와 page zoom 2, 가로 스크롤·잘린 글 없음; 레포 칸 2개로 확인, 3개는 실행 안 함) · 상태 PASS (나누기 대기·나누는 중·멈춤과 다시 시도; kit가 쓰고 있습니다·멈춤과 다시 하기·쓴 답 남음; 옛 차례의 보내기는 409와 "그사이 기획이 바뀌어…", 쓴 답 남음) · 성능 해당 없음 · 코드 건강 `npm run typecheck` 경고 0 (HEAD ec81bba와 5dca7d7 모두) · 하드코딩 문구: 해당 없음(계획에 언어 목록 없음, 번역 파일 없음)
 - 테스트: 전체 2391/2396 (2차, 5dca7d7; 건너뜀 1 = 실제 docker 시험, `PAZMO_KIT_DOCKER_TEST=1`일 때만), 새로 깨짐 0 (기준 0), 기준 커밋에서도 실패 4 (6절). 1차(a0ce1c8): 2384/2390, 실패 5 = 기준 실패 4 + `tests/team-executor.test.mjs` "a verified change that still holds conflict markers…" 1건(부하 중 실패, 그 파일만 다시 돌리면 41/41 통과)
@@ -80,6 +80,7 @@ Plan: docs/stories/hub-story-runs-on-kit.md
 - 시험 레포 `syjkim0125/pazmo-story-test-be`·`-fe`에 빈 브랜치 `qa/hub-story-runs-on-kit`를 만들었고, 그 뒤 쓰지 않음.
 - Unchanged "이미 끝난 Story와 보드에 있는 Story는 지금처럼 보인다": 로컬 데이터에 옛 엔진 Story가 없어 실행 안 함(Story 해시 `src/core/story-hash.ts`는 이 브랜치에서 바뀌지 않음). `/stories/<id>` 접근성 검사도 같은 이유로 실행 안 함.
 - 좁은 화면의 레포 칸 3개: 시험 프로젝트에 레포가 2개라 실행 안 함.
+- 2차 실행의 계획 단계(`/plans/<id>` plan 상태) 접근성 검사: 브라우저가 뜨지 않아 실행 안 함(1차에서는 0 위반). 리뷰 수정은 그 화면을 바꾸지 않음. 키보드·좁은 화면 검사는 리뷰 수정 뒤 다시 하지 않음(화면 변경 없음).
 - 화면 읽기 프로그램으로 E2~E5 흐름 끝까지 하기: 사람이 최종 리뷰 때.
 - 스캐너 partial: 코드 약점 검사 엔진이 파일 하나를 끝내지 못함(파일 이름 없음).
 - 전체 테스트에서 기준 커밋(dd74974)에서도 실패하는 4건(이 Mac의 node 경로·지역 시간대): `tests/claude-plugins.test.mjs` "the refusal names each plugin once…", `tests/hub-board-page.test.mjs` "U45", `tests/hub-design-invariants.test.mjs` 날짜 2건.
