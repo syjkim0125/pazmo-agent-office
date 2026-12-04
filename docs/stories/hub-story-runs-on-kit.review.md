@@ -1,12 +1,12 @@
 # 최종 리뷰: 허브 Story가 레포마다 kit 세션으로 돈다
 
 Plan: docs/stories/hub-story-runs-on-kit.md
-열어 보기: 허브 쪽만 보려면 `QA_KIT_SOURCE=<kit 저장소의 로컬 git 사본> bash qa/hub-story-runs-on-kit.run.sh --serve` (router 모드 허브 A가 첫 kit 확인을 마친 뒤, PL로 로그인시켜 주는 프록시 주소를 찍음; Office는 없음). Office까지 보려면 docs/qa.md의 QA 허브(`pazmo-hub-qa`, 이 브랜치의 ec81bba로 배포돼 있음, `PAZMO_OFFICE_COMMIT=ec81bba`; 리뷰 수정 5dca7d7은 아직 배포 안 됨)와 그 허브의 PL·관리자 로그인이 필요하다(6절).
+열어 보기: 허브 쪽만 보려면 `QA_KIT_SOURCE=<kit 저장소의 로컬 git 사본> bash qa/hub-story-runs-on-kit.run.sh --serve` (router 모드 허브 A가 첫 kit 확인을 마친 뒤, PL로 로그인시켜 주는 프록시 주소를 찍음; Office는 없음). Office까지 보려면 docs/qa.md의 QA 허브(`pazmo-hub-qa`, 이 브랜치의 628f680로 배포돼 있음, `PAZMO_OFFICE_COMMIT=628f680…`)에 PL로 로그인한다. 시험 비밀번호는 `~/.pazmo-probe/qa-secrets/`(권한 600)에 있고, 시험 Office는 docs/qa.md대로 `node scripts/qa-office-images.mjs`로 만든다.
 
 ## 1 의도
 - 왜: Today: 허브와 Office는 자체 엔진(PM·Lead·개발·리뷰어 역할 프롬프트, 그 출력 형식, 형식 검사 코드)으로 돈다. kit(pazmo-story-to-dev)는 사람이 직접 쓰는 claude에서만 쓰이고, Office는 kit 형식을 코드에 옮겨 적어 흉내 낸다(`src/runners/planning.ts:869`, `src/core/contract-shape.ts:8`). 그래서 kit가 바뀔 때마다 Office 코드를 고쳐야 하고(Office는 story-qa 0.2 형식, kit는 0.5.3), 그 사이 팀은 두 형식을 읽으며, kit의 보안·QA·최종 리뷰 단계가 Office에는 없다.
 - 결과: 허브+Office가 kit 위에서 도는 협업 도구가 된다. 허브 Story는 레포마다 kit 세션 하나로 나뉘어 차례로 돌고, 각 세션은 그 레포 담당자의 Office(또는 "직접 수행"이면 PL Office)가 허브가 정한 kit로 실행한다. Office는 kit 글을 해석하지 않고 허브 웹의 사람과 이어 주기만 한다. kit 새 버전은 Office 재배포 없이 다음 세션부터 쓰인다.
-- 만든 것: E1 됨 · E2 일부: 허브 쪽(제안 표시, 빼기·더하기·순서, 이대로 시작)은 됨, PL Office의 AI가 실제로 나누는 것은 실행 안 함(6절) · E3 일부: 허브 쪽과 실제 kit 차례의 말이 기획 화면에 보이는 것은 됨, 담당자 Office에서 첫 차례가 도는 것은 실행 안 함 · E4 일부: 허브 쪽 단계·계획 승인과 실제 작은 작업 차례(최종 리뷰로 끝남)는 됨, "계획 승인 전에는 커밋이 생기지 않음"은 실제 중간 작업 차례가 필요해 실행 안 함 · E5 일부: 최종 리뷰 글·세 판단·다음 몫 시작·다음 몫의 첫 요청은 됨, 수락 뒤 실제 push와 PR 머지(D31)는 실행 안 함 · E6 됨 · E7 됨 · E8 됨 · E9 됨(허브 쪽; 실제 Mac을 끄고 켜는 것은 실행 안 함) · E10 됨 · E11 됨
+- 만든 것: E1 됨 · E2 됨 · E3 됨 · E4 일부: 보내기·계획 글 그대로·계획 승인 전 커밋 없음·승인 뒤와 작은 작업이 만드는 동안 "만들고 확인"은 됨(실제 Office, 2차), 작은 작업의 "작은 작업(바로 진행): 지금 → 바뀐 뒤" 줄은 화면에 안 나옴(5절) · E5 됨 · E6 됨 · E7 됨 · E8 됨 · E9 됨 · E10 됨 · E11 됨
 - 더한 것: 보드 기획 중 칸·/tasks·/me의 kit 기획 카드와 PL의 확인할 것 줄(D34, F4) · 수락한 레포 몫의 머지 실패가 카드와 확인할 것에 "머지 실패"로 남고 다시 하기로 다시 머지(D37, D18, F7) · 멈춘 옛 Story의 Story 화면 멈춤 문장과 취소 폼(D21, D22) · 새 Story 화면의 "아직 kit를 받지 못했습니다" 줄과, 첫 kit를 받기 전 확인 실패 때의 이유 줄(D10, D36) · 레포 몫이 멈췄을 때 Office가 다시 하기로 "앞 차례가 끝나지 못해 이어서 합니다"를 보냄(D30) · 작은 작업·직접 진행에서 kit의 보고를 최종 리뷰로 보임(경로 칸 "kit의 보고(최종 리뷰 파일 없음)", D32, F6) · kit 출처·고정 허브 환경 변수 `PAZMO_HUB_KIT_SOURCE`·`PAZMO_HUB_KIT_PIN`(D10) · 문서(README, CONCEPTS, AGENTS, LOCAL-PREVIEW, STATUS 초안)가 `/story`와 kit 기획을 가리킴(T8)
 - 뺀 것: 없음
 
@@ -60,8 +60,20 @@ Plan: docs/stories/hub-story-runs-on-kit.md
 | 2차 (리뷰 수정 5dca7d7 뒤: E1–E10, Unchanged, states, a11y) | script | PASS 171, FAIL 0, SKIP 1 | `bash qa/hub-story-runs-on-kit.run.sh` exit 0; PASS lines E1 2, E2 14, E3 19, E4 21, E5 36, E6 10, E7 6 (`the Hub showed 0.6.0 613 s after the commit, with no restart`), E8 7, E9 5, E10 13, Unchanged 9, states 20, a11y 5 (`0 violations found` on new-story and plan states split, talk, review, done); `SKIP quality:a11y-scan plan /plans/…: the scan did not start: … DevToolsActivePort file doesn't exist` (1차에서는 PASS); `Left running: none`. E11 not rerun (6절). |
 
 - 품질: 접근성 위반 0 (기준 0; `/projects/<id>/new-story`와 `/plans/<id>` 5상태(split, talk, plan, review, done), axe 4.14.0; `/stories/<id>`는 실행 안 함) · 키보드 PASS (직접 수행 → 기획 시작, 나누기 체크·순서·한 줄·이대로 시작, 답 칸·보내기, 계획 승인, 수락·고쳐서 수락·방향이 다름; 초점 링 보임, 가려지지 않음; Escape: 해당 없음, 겹치는 창 없음) · 좁은 화면 PASS (320 px와 page zoom 2, 가로 스크롤·잘린 글 없음; 레포 칸 2개로 확인, 3개는 실행 안 함) · 상태 PASS (나누기 대기·나누는 중·멈춤과 다시 시도; kit가 쓰고 있습니다·멈춤과 다시 하기·쓴 답 남음; 옛 차례의 보내기는 409와 "그사이 기획이 바뀌어…", 쓴 답 남음) · 성능 해당 없음 · 코드 건강 `npm run typecheck` 경고 0 (HEAD ec81bba와 5dca7d7 모두) · 하드코딩 문구: 해당 없음(계획에 언어 목록 없음, 번역 파일 없음)
-- 테스트: 전체 2391/2396 (2차, 5dca7d7; 건너뜀 1 = 실제 docker 시험, `PAZMO_KIT_DOCKER_TEST=1`일 때만), 새로 깨짐 0 (기준 0), 기준 커밋에서도 실패 4 (6절). 1차(a0ce1c8): 2384/2390, 실패 5 = 기준 실패 4 + `tests/team-executor.test.mjs` "a verified change that still holds conflict markers…" 1건(부하 중 실패, 그 파일만 다시 돌리면 41/41 통과)
-- 보안: 지적 없음; 스캐너 ran, partial: 코드 약점 검사 엔진이 파일 하나를 끝내지 못함(스캐너가 파일 이름을 주지 않음), security-review ran. 리뷰 수정(a0ce1c8...5dca7d7)에 다시 돌린 스캐너: complete, 새 항목 0. 기준 아래 강화 제안 1건(남김): `kitHooks`가 kit plugin.json의 `hooks` 경로에서 `..`를 받음 — kit는 허브가 믿는 출처에서만 오고 JSON을 읽어 허용 목록을 만들 뿐이라 공격 경로를 찾지 못함
+- 실제 Office (QA 허브, 3차 4ba2e34 · 4차 628f680; 시험 컨테이너 Office 두 대(PL, QA 팀원), kit 0.5.3 github.com 76db7e1):
+
+| 예시 | 실행 | 결과 | 근거 |
+|---|---|---|---|
+| E2 | agent | PASS | PL Office 기록 `kit plan adcee685…: leased for its repo split` → `posted proposal (2 repos)`, 시작 약 25초 뒤 제안이 `/plans/<id>`에; AI 줄 be "README.md 끝에 'Pazmo QA 시험용' 안내 문장 한 줄 추가"·fe "…동일한…", `실행 Office: PL Office`·`실행 Office: 담당 QA 팀원`; 이대로 시작 303 뒤 `1. pazmo-story-test-be 시작 대기`·`2. pazmo-story-test-fe 대기 … 앞 레포 몫이 수락되면 시작합니다.` |
+| E3 | agent | PASS | `turn 1 starts (start)` → `turn … ended at plan`(약 2분), kit의 첫 말 그대로("…중간(medium) 크기로 분류했습니다 … 이대로 진행해도 될까요?")와 보내기; 2·3·4차례는 kit 컨테이너 안 `claude -p … --plugin-dir /kit … --resume 4eaf91c3-…`(state.json의 sessionId); fe 몫은 QA 팀원 Office에서 같은 방식으로 돎 |
+| E4 | agent | 일부 | 3차: 보내기 → 다음 말, 계획 글 `docs/stories/payment-limit-500000.md` 그대로, 승인 전 `rev-list --count 9037f58..HEAD` = 0(차례 1·2 뒤), 승인 뒤 커밋 3개; 이때 "만들고 확인"이 안 보여 FAIL → 4c5f211(D38)로 고침. 4차: 계획 승인 14:20:22 → 같은 시각 `1. pazmo-story-test-be 만들고 확인`, kit 첫 커밋 69efb52 14:20:33(승인 뒤), 14:24:51 최종 리뷰; 작은 작업 fe: 14:25:58 시작하는 중 → 14:26:39 `만들고 확인 … kit가 쓰고 있습니다.`(Office `turn 1 is building`) → 14:26:56 최종 리뷰. FAIL 남음: "작은 작업(바로 진행): 지금 → 바뀐 뒤" 줄이 화면에 없음 — kit는 이 줄을 차례 중간에 말하고 Office는 차례의 마지막 결과만 넘김(`src/team/kit-session.ts:16`, `:1206`) |
+| E5 | agent | PASS | 수락 → `merged into qa/hub-story-runs-on-kit (…/pazmo-story-test-be/pull/19)`, head `story/readme-qa-test-notice-66b91668`, 머지 커밋 9037f58(부모 b66f4e2, cd29473); 화면 `수락됨 · 커밋 cd2947385bc2 머지됨: …/pull/19 · 머지 커밋 9037f5827401`; 이어 fe 몫이 QA 팀원 Office에서 시작, 첫 요청에 `- 1. pazmo-story-test-be (/prev/pazmo-story-test-be): 커밋 cd2947385bc2…`와 be의 kit 보고; fe PR #3 머지(5e8906d), `4/4단계 · 모두 수락`; 중간 작업 PR be#20 머지(1d13dc0); 두 레포 main 그대로 |
+| E9 | agent | PASS | QA 팀원 시험 VM을 13:25:27에 끔 → 13:27:53 fe 칸 `담당 QA 팀원의 Mac이 꺼져 있습니다(마지막 확인 3분 전). 켜지면 이어서 합니다.` → 13:28:33 켬 → `Office 4ba2e34 켜짐` → `kit share 5507c2a2… leased` → 13:29:08 `시작하는 중` → 13:29:55 차례 끝 |
+| 4차 허브 쪽 (`QA_ONLY=FLOW`) | script | PASS 147, FAIL 0 | 새 줄 `PASS E4: seg shows "1. app-be 만들고 확인"`(계획 승인 직후, 보고 전), `PASS E4: seg shows "2. app-fe 만들고 확인"`과 `HTML has no /send"`(`kit-share-progress` 뒤) |
+
+- 테스트: 전체 2396/2401 (4차, 628f680; 건너뜀 1 = 실제 docker 시험), 새로 깨짐 0 (기준 0), 기준 커밋에서도 실패 4 (6절). 2차 (5dca7d7): 2391/2396.
+- (이전) 테스트: 전체 2391/2396 (2차, 5dca7d7; 건너뜀 1 = 실제 docker 시험, `PAZMO_KIT_DOCKER_TEST=1`일 때만), 새로 깨짐 0 (기준 0), 기준 커밋에서도 실패 4 (6절). 1차(a0ce1c8): 2384/2390, 실패 5 = 기준 실패 4 + `tests/team-executor.test.mjs` "a verified change that still holds conflict markers…" 1건(부하 중 실패, 그 파일만 다시 돌리면 41/41 통과)
+- 보안: 지적 없음; 스캐너 ran, partial: 코드 약점 검사 엔진이 파일 하나를 끝내지 못함(스캐너가 파일 이름을 주지 않음), security-review ran. 리뷰 수정(a0ce1c8...5dca7d7)에 다시 돌린 스캐너: complete, 새 항목 0. E4 수정(1218b4c...628f680)에 다시 돌린 스캐너: complete, 새 항목 0. 기준 아래 강화 제안 1건(남김): `kitHooks`가 kit plugin.json의 `hooks` 경로에서 `..`를 받음 — kit는 허브가 믿는 출처에서만 오고 JSON을 읽어 허용 목록을 만들 뿐이라 공격 경로를 찾지 못함
 - 리뷰 (code-review medium, 9건): 고침 6 (5dca7d7) — R1 `src/team/kit-session.ts` runTurn: 깨진 hooks.json·세션 기록이 차례 실패(KIT_HOOKS_UNREADABLE·KIT_STATE_UNREADABLE)로 돌아옴(전에는 lane이 로그만 남기고 몫이 그 자리에 멈춤); R2 같은 파일: 세션이 보이는 순간 `started` 기록(전에는 첫 차례 중 Office가 죽으면 같은 `--session-id`로 다시 열어 매번 실패); R3 같은 파일: 차례 시작 전에 그 몫의 앞 차례 컨테이너·프록시·네트워크를 지움; R4 `src/hub/kit-plan-store.ts:397` 제목의 제어 문자를 공백으로(전에는 붙여 넣은 탭 하나로 레포 나누기가 매번 실패); R6 `src/hub/server.ts:726` 다른 기획의 몫 버튼은 404; R9 `src/hub/kit.ts` 받아들인 kit의 파일 폴더가 없으면 다시 받고 검사 / 사람 몫 2 (5절: R7, R8) / 남김 1 — R5 `src/hub/kit-plan-store.ts:557`: 수락 차례가 실패한 뒤 다시 하기를 누르면 최종 리뷰로 돌아와 PL이 수락을 한 번 더 눌러야 하고 kit에도 수락이 두 번 감; 고치면 PL이 보는 흐름(두 번째 수락이 없어짐)이 바뀌어 남김, 잃는 것은 없음
 - QA 스크립트: qa/hub-story-runs-on-kit.sh, qa/hub-story-runs-on-kit.run.sh
 
@@ -73,11 +85,16 @@ Plan: docs/stories/hub-story-runs-on-kit.md
 - R7 [결정과 충돌] `src/runners/repo-split.ts:122`: 한국어 요청에서 AI가 한 레포 줄을 영어로만 쓰면(예: "Add GET /coupons endpoint") 제안 전체가 거절되고 PL은 다시 시도만 할 수 있음. 고치려면 D24("요청이 한국어면 한국어 줄")를 바꿔야 함. 선택: (가) D24 유지, (나) 한 줄이라도 한글이면 받거나 거절된 줄을 실패 문장에 넣음.
 - R8 [결정과 충돌] `src/hub/kit-plan-store.ts:824` (shareNext): 한 담당자 Office의 같은 레포에 두 기획의 몫이 있으면, 앞 기획의 몫이 PL의 계획 승인을 며칠 기다리는 동안 뒤 기획의 몫은 그 Mac이 켜져 있어도 "시작 대기"에 머묾(리스가 세션 내내 유지되고 Office는 한 번에 한 몫, D29). 선택: (가) 그대로, (나) PL을 기다리는 몫은 리스를 놓아 다른 몫이 돌게 함, (다) 최소한 막힌 칸에 "다른 기획의 레포 몫 뒤에서 기다립니다"를 보임.
 
+- E4 [두 번 고쳐도 실패]: 작은 작업에서 "작은 작업(바로 진행): 지금 → 바뀐 뒤" 줄이 화면에 나오지 않음(4차 실제 Office). kit는 이 줄을 차례 중간에 말하고(kit 직접 진행 1단계), Office는 차례의 마지막 결과만 허브로 넘김(`src/team/kit-session.ts:16`, `:1206`); 화면에는 kit의 마지막 보고("변경: … 머지: 브랜치 …")만 보임. 선택: (가) Office가 한 차례의 kit 말을 모두 순서대로 넘김(작은 고침, kit 글은 그대로), (나) E4의 이 문장을 "작은 작업은 kit의 보고가 최종 리뷰로 보인다"로 고침.
+
 ## 6 확인하지 못한 것
-- E2·E3·E4·E5·E9의 실제 Office 부분: QA 허브(`pazmo-hub-qa`)에 이 브랜치(ec81bba)를 배포하고 시험 Office를 설치했지만, 그 허브의 PL·관리자로 로그인하지 못해 멈춤. `oc exec deploy/pazmo-hub-qa -- node bin/pazmo-hub.mjs recover-admin`은 권한 시스템이 거절했고, 저장해 둔 PL·관리자 시험 비밀번호는 더 이상 로그인되지 않으며, 시험 멤버 qa-member2는 GitHub에 없는 레포 `qa-q13-be`를 맡고 있어 `/mac`에 묶임. 그래서 PL Office의 AI가 실제로 레포를 나누는 것(E2), 담당자 Office의 kit 레인 백그라운드 차례와 `--resume`(E3·E4), "계획 승인 전에는 커밋 없음"(E4, 실제 중간 작업 차례), 수락 뒤 push와 PR 머지(D31, E5), 다른 Office의 두 번째 몫, 실제 Mac 끄고 켜기(E9)는 실행 안 함. 사람이 할 일: recover-admin을 허용하거나 QA 허브의 PL·관리자 로그인을 주고, qa-member2의 `qa-q13-be` 담당을 빼거나 PL에게 시험 레포를 준 뒤 `QA_ONLY=FLOW`가 아닌 실제 흐름으로 다시 실행.
+- 실제 Office에서 같은 Story의 두 번째 몫 첫 요청에 앞 몫의 계획 파일 경로가 들어가는 경우: 실제로 돌린 두 레포 Story는 작은 작업(계획 파일 없음)이었고 중간 작업은 be 하나였음. 첫 차례의 `--session-id`는 기록을 못 잡음(같은 id가 state.json에 있음).
+- 시험 중 13:xx~14:18 사이 이 Mac과 시험 Office에서 QA 허브 주소 DNS가 실패함(`ENOTFOUND`); Office가 리스를 잃었다가(`404 KIT_GONE`) 다시 잡고 이어서 돎.
+- 시험 PL Office가 옛 QA 데이터의 Story 머지를 주기마다 다시 시도하며 실패(`GIT_FAILED: … refs/heads/feature/story-22/base`): 옛 엔진 데이터, 이 기획과 무관.
+- kit 차례 안에서 kit가 "원격(main) 접속 불가"로 로컬 기준에서 브랜치를 땀: kit 컨테이너에 GitHub 인증이 없기 때문(D2); 앞 레포·기준 코드는 Office가 넣어 줌.
 - E11의 실제 docker 실행은 리뷰 수정(R1–R3, 5dca7d7) 뒤 다시 하지 않음: 시험 VM(/tmp/pq)을 QA가 지웠음. 수정은 tests/team-kit-session.test.mjs로만 확인.
-- QA 허브 `pazmo-hub-qa`는 지금 이 브랜치(빌드 pazmo-hub-qa-6, `PAZMO_OFFICE_COMMIT=ec81bba`, 리뷰 수정 전)로 돈다. 전에는 a0831f9(container-office-followups)였으므로 그 허브에 기대는 다른 세션은 바뀐 것을 보게 됨. qa-member2의 Mac 짝은 지워진 시험 Office를 가리킴.
-- 시험 레포 `syjkim0125/pazmo-story-test-be`·`-fe`에 빈 브랜치 `qa/hub-story-runs-on-kit`를 만들었고, 그 뒤 쓰지 않음.
+- QA 허브 `pazmo-hub-qa`는 지금 이 브랜치 628f680(`PAZMO_OFFICE_COMMIT=628f680…`)로 돈다. 전에는 a0831f9(container-office-followups)였으므로 그 허브에 기대는 다른 세션은 바뀐 것을 보게 됨. QA 허브에 남은 것: 시험 프로젝트 "QA hub-story-runs-on-kit live", 기획 A·B·C와 4차 기획 둘(최종 리뷰에서 답하지 않은 채), fe 레포 등록과 담당 변경(qa-member2의 `qa-q13-be` 담당을 관리자에게), PL·QA 팀원의 Mac 짝은 지워진 시험 VM을 가리킴.
+- 시험 레포 `syjkim0125/pazmo-story-test-be`·`-fe`의 브랜치 `qa/hub-story-runs-on-kit`에 PR be#19·#20, fe#3이 머지됨(main·dev는 그대로).
 - Unchanged "이미 끝난 Story와 보드에 있는 Story는 지금처럼 보인다": 로컬 데이터에 옛 엔진 Story가 없어 실행 안 함(Story 해시 `src/core/story-hash.ts`는 이 브랜치에서 바뀌지 않음). `/stories/<id>` 접근성 검사도 같은 이유로 실행 안 함.
 - 좁은 화면의 레포 칸 3개: 시험 프로젝트에 레포가 2개라 실행 안 함.
 - 2차 실행의 계획 단계(`/plans/<id>` plan 상태) 접근성 검사: 브라우저가 뜨지 않아 실행 안 함(1차에서는 0 위반). 리뷰 수정은 그 화면을 바꾸지 않음. 키보드·좁은 화면 검사는 리뷰 수정 뒤 다시 하지 않음(화면 변경 없음).

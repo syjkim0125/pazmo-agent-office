@@ -18,8 +18,8 @@
     },
     "E4": {
       "status": "failed",
-      "rounds": 1,
-      "note": "live: after 계획 승인 the box stays '계획 승인 대기' until the review (stage changes only at turn end, kit-plan-store.ts approvePlan); no commit before approval passed; small path went straight to review with the kit's own words"
+      "rounds": 2,
+      "note": "after 4c5f211 live: 만들고 확인 passes (medium after approval, small while building); the small-work line '작은 작업(바로 진행): 지금 → 바뀐 뒤' never shows (kit says it mid-turn; Office passes only the turn's last result) — for the person (review 5절)"
     },
     "E5": {
       "status": "passed",
