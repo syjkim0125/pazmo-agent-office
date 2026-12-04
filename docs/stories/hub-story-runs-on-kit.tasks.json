@@ -7,24 +7,24 @@
       "rounds": 0
     },
     "E2": {
-      "status": "not run",
+      "status": "passed",
       "rounds": 0,
-      "note": "Full QA run (step 3, 2026-12-04): Hub side PASS (qa/hub-story-runs-on-kit.run.sh QA_ONLY=FLOW, the Office played through the link API); the real split by the PL Office AI not run (QA Hub sign-in: recover-admin refused by the permission system, saved test passwords no longer sign in)"
+      "note": "live on the QA Hub (4ba2e34), 2026-12-04"
     },
     "E3": {
-      "status": "not run",
+      "status": "passed",
       "rounds": 0,
-      "note": "Full QA run (step 3, 2026-12-04): Hub side PASS (qa/hub-story-runs-on-kit.run.sh QA_ONLY=FLOW, the Office played through the link API); a real kit turn showed on /plans (E11 real run); the live first turn on a member Office not run"
+      "note": "live on the QA Hub (4ba2e34), 2026-12-04"
     },
     "E4": {
-      "status": "not run",
-      "rounds": 0,
-      "note": "Full QA run (step 3, 2026-12-04): Hub side PASS (qa/hub-story-runs-on-kit.run.sh QA_ONLY=FLOW, the Office played through the link API); a real small turn ended at review; no commit before 계획 승인 needs a live medium turn, not run"
+      "status": "failed",
+      "rounds": 1,
+      "note": "live: after 계획 승인 the box stays '계획 승인 대기' until the review (stage changes only at turn end, kit-plan-store.ts approvePlan); no commit before approval passed; small path went straight to review with the kit's own words"
     },
     "E5": {
-      "status": "not run",
+      "status": "passed",
       "rounds": 0,
-      "note": "Full QA run (step 3, 2026-12-04): Hub side PASS (qa/hub-story-runs-on-kit.run.sh QA_ONLY=FLOW, the Office played through the link API); push and PR merge after 수락 (D31) not run live"
+      "note": "live on the QA Hub (4ba2e34), 2026-12-04"
     },
     "E6": {
       "status": "passed",
@@ -40,7 +40,8 @@
     },
     "E9": {
       "status": "passed",
-      "rounds": 0
+      "rounds": 0,
+      "note": "live on the QA Hub (4ba2e34), 2026-12-04"
     },
     "E10": {
       "status": "passed",
