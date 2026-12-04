@@ -154,7 +154,8 @@
       ],
       "status": "built",
       "commits": [
-        "1c5ea71"
+        "1c5ea71",
+        "4c5f211"
       ],
       "note": "Also from T6: supply urlOf, gitHosts, author (readGitAuthor in branch.ts) and the Hub kit-files call with hubCall maxBytes above 4 MiB (the Hub allows kits up to 20 MB). F5: the Hub adds each earlier share's repo address to the share record and the executor fetches the accepted commit with its own git login. F6: readKitStage (src/team/kit-session.ts) reports `review` with the kit's report as text when the turn ended with no plan awaiting approval, a clean tree and commits beyond the share base, and no review file."
     },
