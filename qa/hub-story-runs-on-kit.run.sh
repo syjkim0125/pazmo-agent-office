@@ -478,6 +478,13 @@ await c.runFixture(async () => {
     }[what] ?? c.refuse(`unknown report ${what}`);
     await report(who, r.stage, Object.fromEntries(Object.entries(r).filter(([k]) => k !== "stage")));
     writeFileSync(join(stateDir, `said.${who}.${what}.json`), JSON.stringify(r));
+  } else if (command === "progress") {
+    // progress <who>: while the turn runs, the Office tells the Hub the kit's files show it building (D38, E4)
+    const [who] = args;
+    const l = shareOf(who);
+    const fresh = (await c.storyCall(t, linkOf(who), "POST", "/api/link/story/kit-share-next", { holder: holderOf(who) })).lease;
+    if (!fresh || fresh.share.shareId !== l.shareId) c.refuse(`kit-share-next for ${who} did not give the share back`);
+    await c.storyCall(t, linkOf(who), "POST", "/api/link/story/kit-share-progress", { holder: holderOf(who), shareId: l.shareId, leaseId: fresh.leaseId, turn: fresh.share.turn, stage: "building" });
   } else if (command === "merged") {
     const [who, kind] = args;
     const l = shareOf(who);
@@ -563,7 +570,8 @@ flow_scenario() { hub_scenario flow
   flow pl p1 owner-be stale-send "그사이 화면이 바뀌어도 남아야 할 답"; fcheck states:kept:p1
   flow pl p1 owner-be send "3일 전으로 해 주세요."; fcheck E4:sent:p1
   flow report owner-be plan; fcheck E4:plan:p1; a11y plan "/plans/$PLAN_p1"
-  flow pl p1 owner-be approve; flow report owner-be building; fcheck E4:building:p1
+  # D38: 계획 승인 alone makes the box 만들고 확인, before the turn's report.
+  flow pl p1 owner-be approve; fcheck E4:approved:p1; flow report owner-be building; fcheck E4:building:p1
   # The PL writes while the kit builds; that turn stops: its reason, 다시 하기, and the answers stay.
   flow pl p1 owner-be send "진행 상황을 알려 주세요."; flow report owner-be failed; fcheck states:share-stopped:p1
   flow pl p1 owner-be retry; flow lease owner-be p1
@@ -572,7 +580,8 @@ flow_scenario() { hub_scenario flow
   flow pl p1 owner-be fix "배너 문구를 고쳐 주세요"; flow report owner-be review; fcheck E5:fix:p1
   flow pl p1 owner-be accept; flow report owner-be accepted; fcheck E5:accepted:p1
   flow merged owner-be merged; fcheck E5:merged:p1
-  flow lease pl-fe p1; flow report pl-fe small; fcheck E5:next:p1 E4:small:p1
+  # D38: while small work's first turn still runs, the Office's progress makes the box 만들고 확인.
+  flow lease pl-fe p1; flow progress pl-fe; fcheck E4:progress:p1; flow report pl-fe small; fcheck E5:next:p1 E4:small:p1
   flow pl p1 pl-fe send "계속해 주세요."; flow report pl-fe fe-review; flow pl p1 pl-fe accept; flow report pl-fe accepted; fcheck E5:done:p1
   flow merged pl-fe failed; fcheck F7:merge-failed:p1; a11y done "/plans/$PLAN_p1"
   if [ "${1:-}" = --serve ]; then echo "Serving http://127.0.0.1:$(cat "$T/proxy.port")/plans/$PLAN_p1 (signed in as the PL qa-pl@example.test)"; wait "$APP_PID"; exit 0; fi

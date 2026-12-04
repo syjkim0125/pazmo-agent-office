@@ -326,6 +326,10 @@ out(!sock&&!(h.Binds||[]).length&&h.ReadonlyRootfs===true&&!h.Privileged&&JSON.s
       has E4 seg "kit가 쓴 계획 docs/stories/coupon-expiry.md"; said owner-be.plan plan.text >"$B/plan"; verbatim E4 "$B/plan" "the kit's plan"
       raw E4 seg "/shares/$(fid SHARE_p1_app_be)/approve\""; has E4 seg "계획 승인"
       has E4 seg "kit가 계획을 썼습니다. 읽고 [계획 승인]을 누르거나, 고칠 점을 적어 보내세요." ;;
+    E4:approved:*) p=${phase##*:}; fpage "$p" "" E4; seg app-be; has E4 seg "1. app-be 만들고 확인"; hasnt E4 seg "계획 승인 대기"
+      rawnot E4 seg "/approve\"" ;;
+    E4:progress:*) p=${phase##*:}; fpage "$p" "" E4; seg app-fe; has E4 seg "2. app-fe 만들고 확인"; hasnt E4 seg "시작하는 중"
+      rawnot E4 seg "/send\""; rawnot E4 seg "/approve\"" ;;
     E4:building:*) p=${phase##*:}; fpage "$p" "" E4; seg app-be; has E4 seg "1. app-be 만들고 확인"; has E4 seg "· 계획 승인"
       raw E4 seg '<div class="kittext">승인</div>'; has E4 seg "계획 승인: PL"; rawnot E4 seg "/approve\"" ;;
     states:share-stopped:*) p=${phase##*:}; fpage "$p" "" states; seg app-be; has states seg "1. app-be 멈춤"
