@@ -9,22 +9,25 @@
     "E2": {
       "status": "not run",
       "rounds": 0,
-      "note": "needs a live PL container Office: QA Hub on OpenShift redeployed from this branch; oc login --web by the person (2026-12-03)"
+      "note": "Full QA run (step 3, 2026-12-04): Hub side PASS (qa/hub-story-runs-on-kit.run.sh QA_ONLY=FLOW, the Office played through the link API); the real split by the PL Office AI not run (QA Hub sign-in: recover-admin refused by the permission system, saved test passwords no longer sign in)"
     },
     "E3": {
-      "status": "todo",
-      "rounds": 0
+      "status": "not run",
+      "rounds": 0,
+      "note": "Full QA run (step 3, 2026-12-04): Hub side PASS (qa/hub-story-runs-on-kit.run.sh QA_ONLY=FLOW, the Office played through the link API); a real kit turn showed on /plans (E11 real run); the live first turn on a member Office not run"
     },
     "E4": {
-      "status": "todo",
-      "rounds": 0
+      "status": "not run",
+      "rounds": 0,
+      "note": "Full QA run (step 3, 2026-12-04): Hub side PASS (qa/hub-story-runs-on-kit.run.sh QA_ONLY=FLOW, the Office played through the link API); a real small turn ended at review; no commit before 계획 승인 needs a live medium turn, not run"
     },
     "E5": {
-      "status": "todo",
-      "rounds": 0
+      "status": "not run",
+      "rounds": 0,
+      "note": "Full QA run (step 3, 2026-12-04): Hub side PASS (qa/hub-story-runs-on-kit.run.sh QA_ONLY=FLOW, the Office played through the link API); push and PR merge after 수락 (D31) not run live"
     },
     "E6": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E7": {
@@ -36,7 +39,7 @@
       "rounds": 0
     },
     "E9": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E10": {
@@ -46,7 +49,7 @@
     "E11": {
       "status": "passed",
       "rounds": 0,
-      "note": "all must-not checks PASS on real docker with the HEAD Office image; a successful kit turn with a real claude login not run (no live Office, oc login needed); share work copy and /prev were QA stand-ins until T7"
+      "note": "Full QA run: PASS, with 3 real kit turns on the test claude token"
     }
   },
   "tasks": [
@@ -172,7 +175,7 @@
       "serves": [
         "Unchanged"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "df9a82f"
       ],
@@ -185,7 +188,7 @@
         "Unchanged",
         "E7"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "859aff6"
       ],
