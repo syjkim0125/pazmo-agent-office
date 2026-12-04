@@ -14,6 +14,8 @@ set -u
 #               in progress then; HUB_DATA: the data folder, with $QA_SESSIONS/before.json, what the old Hub stored):
 #               each plan's page stops with the E10 line and a cancel, no retry; its stored data is all still there; the
 #               PL's Office gets no step of the old engine
+#   FLOW phases (split:*, E2:*, E3:*, E4:*, E5:*, E6:*, E9:*, PL-only:*, states:*, F7:*; FLOW_STATE): the kit plan pages
+#               and link API as run.sh QA_ONLY=FLOW drives them, one step at a time (see that section of run.sh)
 BASE_URL="${BASE_URL:?set BASE_URL}"
 QA_SESSIONS="${QA_SESSIONS:?set QA_SESSIONS}"
 failed=0
@@ -105,6 +107,38 @@ OK_CONNECT="HTTP/1.1 200 Connection Established"
 NO_CONNECT="HTTP/1.1 403 Forbidden"
 # connect_is <id> <where> <got> <expected> <target>
 connect_is() { if [ "$3" = "$4" ]; then pass "$1" "$2 CONNECT $5: $3"; else fail "$1" "$2 CONNECT $5: \"$3\", expected \"$4\""; fi; }
+
+# ---------- FLOW: E2–E6 and E9 on the Hub's side (run.sh QA_ONLY=FLOW plays the Offices through the link API).
+# FLOW_STATE: the run's flow folder (flow.ids, session.pl, session.owner, said.*.json, share.*.json, request.*.txt).
+fid() { sed -n "s/^$1=//p" "$FLOW_STATE/flow.ids"; }
+plain() { perl -0pe 's/<(style|script)\b.*?<\/\1>//gs; s/<[^>]+>/ /g; s/&#(\d+);/chr($1)/ge; s/&amp;/&/g; s/\s+/ /g' "$1"; }
+# fpage <plan name> [session file]: /plans/<id> as the PL (or that session): HTML in $B/body, plain text in $B/text.
+fpage() { CODE=$(curl -sS --max-time 15 -o "$B/body" -w '%{http_code}' -H "Host: hub.example.test" \
+    -H "Cookie: pazmo_hub=$(cat "${2:-$FLOW_STATE/session.pl}")" "$BASE_URL/plans/$(fid "PLAN_$1")") || CODE=ERR
+  plain "$B/body" >"$B/text"; [ "$CODE" = 200 ] || fail "$3" "/plans/<$1>: status $CODE"; }
+# seg <repo>: that repo's share box (<li class="kitshare…">) of $B/body: HTML in $B/seg, plain text in $B/segtext.
+seg() { perl -e 'my ($r,$f)=@ARGV; local $/; open my $h,"<",$f or exit; my $b=<$h>; my @p=split /(?=<li class="kitshare)/, $b;
+  for (@p[1..$#p]) { if (/<h3 id="share-[^"]*">\d+\. \Q$r\E<\/h3>/) { s/<\/ol><\/section>.*//s; print; last } }' "$1" "$B/body" >"$B/seg"; plain "$B/seg" >"$B/segtext"; }
+# fieldset <repo>: the split form's row of that repo, in $B/seg.
+fieldset() { perl -e 'my ($r,$f)=@ARGV; local $/; open my $h,"<",$f or exit; my $b=<$h>; print $1 if $b =~ /(<fieldset class="splitrow"><legend>\Q$r\E<\/legend>.*?<\/fieldset>)/s' "$1" "$B/body" >"$B/seg"; plain "$B/seg" >"$B/segtext"; }
+# has <id> <text|seg> <words>: the plain text of the page (or of the share box) contains the words.
+has() { local f="$B/text"; [ "$2" = seg ] && f="$B/segtext"
+  if grep -qF -- "$3" "$f"; then pass "$1" "${2/text/page} shows \"$3\""; else fail "$1" "${2/text/page} lacks \"$3\": $(head -c 600 "$f")"; fi; }
+hasnt() { local f="$B/text"; [ "$2" = seg ] && f="$B/segtext"
+  if grep -qF -- "$3" "$f"; then fail "$1" "${2/text/page} shows \"$3\""; else pass "$1" "${2/text/page} has no \"$3\""; fi; }
+# raw <id> <text|seg> <pattern>: the HTML contains the fixed string.
+raw() { local f="$B/body"; [ "$2" = seg ] && f="$B/seg"
+  if grep -qF -- "$3" "$f"; then pass "$1" "HTML has $3"; else fail "$1" "HTML lacks $3"; fi; }
+rawnot() { local f="$B/body"; [ "$2" = seg ] && f="$B/seg"
+  if grep -qF -- "$3" "$f"; then fail "$1" "HTML has $3"; else pass "$1" "HTML has no $3"; fi; }
+# said <who.what> <field>: what the Office reported (message, request, plan.text, review.text, reason), to a file.
+said() { node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const v=process.argv[2].split(".").reduce((a,k)=>a&&a[k],r);process.stdout.write(v??"")' "$FLOW_STATE/said.$1.json" "$2"; }
+# verbatim <id> <file of exact text> <label>: the text, escaped as the page escapes it, is in the share box as one
+# block (<div class="kittext">…</div>): no character dropped, added or read as markup.
+verbatim() { if perl -e 'my ($t,$f)=@ARGV; local $/; open my $a,"<",$t or exit 1; my $x=<$a>; open my $b,"<",$f or exit 1; my $h=<$b>;
+    $x =~ s/([&<>"\x27])/"&#".ord($1).";"/ge; exit(index($h, "<div class=\"kittext\">$x</div>") >= 0 ? 0 : 1)' "$2" "$B/seg"; then
+    pass "$1" "$3 shown verbatim ($(wc -c <"$2" | tr -d ' ') bytes, first line \"$(head -1 "$2")\")"
+  else fail "$1" "$3 not shown verbatim (first line \"$(head -1 "$2")\")"; fi; }
 
 for phase in "$@"; do
   case "$phase" in
@@ -242,6 +276,109 @@ out(!sock&&!(h.Binds||[]).length&&h.ReadonlyRootfs===true&&!h.Privileged&&JSON.s
       n=0; hit=0; for f in $(find "${HUB_DATA:?}" -type f); do n=$((n+1)); if token_in "$f"; then hit=1; fail E11 "Hub data file ${f#"$HUB_DATA"/} holds a token"; fi; done
       if [ "$n" = 0 ]; then fail E11 "no Hub data file under HUB_DATA"
       elif [ "$hit" = 0 ]; then pass E11 "Hub data folder: $n files scanned ($(find "$HUB_DATA" -type f -name 'hub.sqlite*' -exec basename {} \; | sort | paste -sd, -)), no token value or token shape"; fi ;;
+    split:empty:*) p=${phase##*:}; fpage "$p" "" E2; has states:split text "나누기 대기"
+      has states:split text "아직 제안이 없습니다. PL의 Office가 가져가면 몇 분 안에 여기에 보입니다." ;;
+    split:writing:*) p=${phase##*:}; fpage "$p" "" E2; has states:split text "나누는 중"
+      has states:split text "AI가 요청과 프로젝트 레포를 읽고 레포마다 할 몫과 순서를 정하고 있습니다." ;;
+    split:stopped:*) p=${phase##*:}; fpage "$p" "" E2; has states:split text "레포 나누기가 멈췄습니다."
+      has states:split text "레포 나누기 제안을 만들지 못했습니다: QA가 일부러 멈춘 차례입니다."; has states:split text "자세한 이유"
+      raw states:split text "action=\"/plans/$(fid PLAN_$p)/retry\""; has states:split text "다시 시도"
+      has states:split text "처음에 적은 하고 싶은 일은 그대로입니다." ;;
+    E2:proposal:*) p=${phase##*:}; fpage "$p" "" E2; has E2 text "레포 나누기 확인"
+      fieldset app-fe; has E2 seg "이 레포 넣기"; raw E2 seg 'checked> 이 레포 넣기'; raw E2 seg '<option value="1" selected>1</option>'
+      raw E2 seg 'value="쿠폰 화면에 만료 알림 배너를 보여 준다"'; has E2 seg "실행 Office: PL Office"; hasnt E2 seg "AI 제안에 없던 레포"
+      fieldset app-be; raw E2 seg 'checked> 이 레포 넣기'; raw E2 seg '<option value="2" selected>2</option>'
+      raw E2 seg 'value="쿠폰 만료 알림을 보내는 API와 스케줄을 만든다"'; has E2 seg "실행 Office: 담당 QA 담당"
+      raw E2 text "action=\"/plans/$(fid PLAN_$p)/confirm\""; has E2 text "이대로 시작" ;;
+    E3:shares:*) p=${phase##*:}; fpage "$p" "" E3; has E3 text "1. app-be 레포 몫을 진행하고 있습니다."
+      seg app-be; has E3 seg "1. app-be"; has E3 seg "시작 대기"; has E3 seg "실행 Office: 담당 QA 담당"
+      has E3 seg "쿠폰 만료 알림을 보내는 API와 스케줄을 만든다"; has E3 seg "담당 QA 담당의 Office가 가져가기를 기다립니다(보통 1분 안)."
+      seg app-fe; has E3 seg "2. app-fe"; has E3 seg "대기"; has E3 seg "실행 Office: PL Office"
+      has E3 seg "쿠폰 화면에 만료 3일 전 알림 배너를 보여 준다 (PL이 고침)"; has E3 seg "앞 레포 몫이 수락되면 시작합니다."
+      # The order the PL chose (app-be first), not the AI's (app-fe first).
+      first=$(perl -ne 'print "$1\n" while /<h3 id="share-[^"]*">\d+\. ([^<]+)<\/h3>/g' "$B/body" | paste -sd' ' -)
+      if [ "$first" = "app-be app-fe" ]; then pass E2 "shares in the PL's order: $first"; else fail E2 "shares in order \"$first\", expected \"app-be app-fe\""; fi ;;
+    E9:off:*) p=${phase##*:}; fpage "$p" "" E9; seg app-be
+      line=$(grep -oE '담당 QA 담당의 Mac이 꺼져 있습니다\(마지막 확인 [^)]*\)\. 켜지면 이어서 합니다\.' "$B/segtext" | head -1)
+      if [ -n "$line" ]; then pass E9 "app-be box: \"$line\""; else fail E9 "app-be box has no Mac-off line: $(head -c 500 "$B/segtext")"; fi ;;
+    E9:back:*) p=${phase##*:}; fpage "$p" "" E9; seg app-be; hasnt E9 seg "Mac이 꺼져 있습니다"
+      has E9 seg "담당 QA 담당의 Office가 가져가기를 기다립니다(보통 1분 안)." ;;
+    E9:taken:*) p=${phase##*:}; fpage "$p" "" E9; seg app-be; has E9 seg "시작하는 중"; has E9 seg "kit 세션을 시작하고 있습니다." ;;
+    E3:talk:*) p=${phase##*:}; fpage "$p" "" E3; seg app-be; has E3 seg "kit 대화"
+      said owner-be.talk message >"$B/said"; verbatim E3 "$B/said" "the kit's first message"
+      said owner-be.talk request >"$B/req"; verbatim E3 "$B/req" "the Office's request (Office가 kit에 보낸 요청)"
+      if head -1 "$B/req" | grep -qxF "/pazmo-story-to-dev:story 쿠폰 만료 알림을 보내는 API와 스케줄을 만든다"; then pass E3 "first request line: $(head -1 "$B/req")"
+      else fail E3 "first request line: $(head -1 "$B/req")"; fi
+      has E3 seg "kit가 답을 기다립니다. 답을 적어 보내세요."; raw E3 seg "/shares/$(fid SHARE_p1_app_be)/send\""; raw E3 seg '<textarea id="answer-'; has E3 seg "보내기" ;;
+    PL-only:*) p=${phase##*:}
+      while read -r what code; do case "$code" in 2*|30*) fail Unchanged "the owner (not the PL) posted $what: status $code" ;;
+        *) pass Unchanged "the owner (not the PL) posting $what is refused: status $code" ;; esac; done <"$FLOW_STATE/owner.try"
+      cp "$FLOW_STATE/owner.page.html" "$B/body"; plain "$B/body" >"$B/text"; seg app-be
+      has Unchanged seg "의 답을 기다립니다."; rawnot Unchanged seg "/send\""; rawnot Unchanged seg "<textarea" ;;
+    states:kept:*) p=${phase##*:}; code=$(head -1 "$FLOW_STATE/pl.answer")
+      cp "$FLOW_STATE/pl.body.html" "$B/body"; plain "$B/body" >"$B/text"
+      if [ "$code" = 409 ]; then pass states "보내기 on an old turn: status 409"; else fail states "보내기 on an old turn: status $code"; fi
+      has states text "그사이 기획이 바뀌어 새 화면을 보여 드립니다. 확인한 뒤 다시 누르세요."
+      raw states text '그사이 화면이 바뀌어도 남아야 할 답</textarea>' ;;
+    E4:sent:*) p=${phase##*:}; fpage "$p" "" E4; seg app-be; has E4 seg "· 답"; has E4 seg "3일 전으로 해 주세요."
+      has E4 seg "kit가 쓰고 있습니다."; rawnot E4 seg "/send\"" ;;
+    E4:plan:*) p=${phase##*:}; fpage "$p" "" E4; seg app-be; has E4 seg "1. app-be 계획 승인 대기"; hasnt E4 seg "1. app-be 만들고 확인"
+      has E4 seg "kit가 쓴 계획 docs/stories/coupon-expiry.md"; said owner-be.plan plan.text >"$B/plan"; verbatim E4 "$B/plan" "the kit's plan"
+      raw E4 seg "/shares/$(fid SHARE_p1_app_be)/approve\""; has E4 seg "계획 승인"
+      has E4 seg "kit가 계획을 썼습니다. 읽고 [계획 승인]을 누르거나, 고칠 점을 적어 보내세요." ;;
+    E4:building:*) p=${phase##*:}; fpage "$p" "" E4; seg app-be; has E4 seg "1. app-be 만들고 확인"; has E4 seg "· 계획 승인"
+      raw E4 seg '<div class="kittext">승인</div>'; has E4 seg "계획 승인: PL"; rawnot E4 seg "/approve\"" ;;
+    states:share-stopped:*) p=${phase##*:}; fpage "$p" "" states; seg app-be; has states seg "1. app-be 멈춤"
+      has states seg "kit 차례가 끝나지 못했습니다: QA가 일부러 멈춘 차례입니다."; has states seg "자세한 이유"
+      has states seg "다시 하면 멈춘 단계부터 이어서 합니다. 보낸 답은 대화에 남아 있습니다."; raw states seg "/retry\""
+      has states seg "3일 전으로 해 주세요."; has states seg "진행 상황을 알려 주세요." ;;
+    E5:review:*) p=${phase##*:}; fpage "$p" "" E5; seg app-be; has E5 seg "1. app-be 최종 리뷰"
+      has E5 seg "kit의 최종 리뷰 docs/stories/coupon-expiry.review.md"; said owner-be.review review.text >"$B/rv"; verbatim E5 "$B/rv" "the kit's final review"
+      for h in "## 1. 의도" "## 2. 해 보기" "## 3. 결정" "## 4. 근거" "## 5. 사람이 정할 것" "## 6. 확인하지 못한 것"; do has E5 seg "$h"; done
+      raw E5 seg '<input type="hidden" name="verdict" value="accept">'; raw E5 seg 'value="fix"'; raw E5 seg 'value="redirect"'
+      has E5 seg "수락"; has E5 seg "고쳐서 수락"; has E5 seg "방향이 다름" ;;
+    E5:fix:*) p=${phase##*:}; fpage "$p" "" E5; seg app-be; raw E5 seg '<div class="kittext">고쳐서 수락: 배너 문구를 고쳐 주세요</div>'; has E5 seg "최종 리뷰" ;;
+    E5:accepted:*) p=${phase##*:}; fpage "$p" "" E5; seg app-be; has E5 seg "수락됨 · 커밋 abbbbbbbbbbb"; has E5 seg "최종 리뷰 판단: 수락 · PL"
+      raw E5 seg '<div class="kittext">수락</div>'; has E5 seg "실행 Office가 머지하고 있습니다."
+      seg app-fe; has E5 seg "2. app-fe 시작 대기"; has E5 seg "실행 Office: PL Office"; fpage "$p" "" E5; has E5 text "2. app-fe 레포 몫을 진행하고 있습니다." ;;
+    E5:merged:*) p=${phase##*:}; fpage "$p" "" E5; seg app-be; has E5 seg "머지됨: https://example.test/team/app-be/pull/7 · 머지 커밋 cccccccccccc" ;;
+    E5:next:*) p=${phase##*:}
+      node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const e=s.earlier[0]||{};
+        const ok=s.earlier.length===1&&e.repo.name==="app-be"&&e.commit==="a"+"b".repeat(39)&&e.plan&&e.plan.path==="docs/stories/coupon-expiry.md"&&e.plan.text.includes("Status: Approved")&&e.review&&e.review.path==="docs/stories/coupon-expiry.review.md"&&e.review.text.includes("## 6. 확인하지 못한 것");
+        console.log(`${ok?"PASS":"FAIL"} E5: share record of app-fe from the Hub: earlier ${JSON.stringify(s.earlier.map((x)=>({position:x.position,repo:x.repo.name,remote:x.repo.remote,commit:x.commit,plan:x.plan&&x.plan.path,review:x.review&&x.review.path})))}`)' \
+        "$FLOW_STATE/share.pl-fe.json" >"$B/out"; cat "$B/out"; grep -q '^PASS' "$B/out" || failed=1
+      said pl-fe.small request >"$B/req"
+      for w in "커밋 a$(printf 'b%.0s' $(seq 1 39))" "계획 /prev/" "/docs/stories/coupon-expiry.md" "최종 리뷰 /prev/" "/docs/stories/coupon-expiry.review.md" "1. app-be"; do
+        if grep -qF -- "$w" "$B/req"; then pass E5 "app-fe's first request names \"$w\""; else fail E5 "app-fe's first request lacks \"$w\""; fi; done
+      fpage "$p" "" E5; seg app-fe; verbatim E5 "$B/req" "app-fe's first request (Office가 kit에 보낸 요청)" ;;
+    E4:small:*) p=${phase##*:}; fpage "$p" "" E4; seg app-fe; has E4 seg "2. app-fe 만들고 확인"; said pl-fe.small message >"$B/said"
+      verbatim E4 "$B/said" "the kit's small-work line"; has E4 seg "작은 작업(바로 진행):"; rawnot E4 seg "/approve\""; hasnt E4 seg "계획 승인 대기" ;;
+    E5:done:*) p=${phase##*:}; fpage "$p" "" E5; has E5 text "모두 수락"; has E5 text "모든 레포 몫이 수락됐습니다."
+      seg app-fe; has E5 seg "수락됨" ;;
+    F7:merge-failed:*) p=${phase##*:}; fpage "$p" "" F7; seg app-fe; has Unchanged seg "머지하지 못했습니다: PR을 머지하지 못했습니다: QA가 일부러 멈춘 머지입니다."
+      raw Unchanged seg "/retry\""
+      CODE=$(curl -sS --max-time 15 -o "$B/body" -w '%{http_code}' -H "Host: hub.example.test" -H "Cookie: pazmo_hub=$(cat "$FLOW_STATE/session.pl")" "$BASE_URL/board") || CODE=ERR
+      plain "$B/body" >"$B/text"; has Unchanged text "머지 실패" ;;
+    E6:proposal:*) p=${phase##*:}; fpage "$p" "" E6; has E6 text "· 직접 수행"
+      fieldset app-be; has E6 seg "실행 Office: PL Office"; raw E6 seg 'checked> 이 레포 넣기'
+      fieldset app-fe; has E6 seg "실행 Office: PL Office · AI 제안에 없던 레포"; rawnot E6 seg 'checked> 이 레포 넣기' ;;
+    E6:shares:*) p=${phase##*:}; fpage "$p" "" E6; seg app-fe; has E6 seg "1. app-fe"; has E6 seg "실행 Office: PL Office"
+      n=$(grep -c '<h3 id="share-' "$B/body"); [ "$n" = 1 ] && pass E6 "one share (app-be taken out, app-fe added)" || fail E6 "$n shares, expected 1"
+      hasnt E6 text "담당 QA 담당" ;;
+    E6:lease:*) got=$(cat "$FLOW_STATE/lease.pl-fe"); want="app-fe $(fid SHARE_p6_app_fe)"
+      if [ "$got" = "$want" ] && [ -n "$(fid SHARE_p6_app_fe)" ]; then pass E6 "the PL's Office (app-fe link) leased p6's app-fe share"; else fail E6 "PL's Office lease: \"$got\""; fi ;;
+    a11y:*)
+      # [quality: a11y-scan] each page as loaded, through the run's sign-in proxy (A11Y_BASE), A11Y_PATHS.
+      chrome="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"; command -v google-chrome >/dev/null && chrome=google-chrome
+      major=$("$chrome" --version 2>/dev/null | grep -oE '[0-9]+' | head -1)
+      for path in ${A11Y_PATHS:-}; do url="${A11Y_BASE:?}$path"
+        if [ -z "$major" ]; then echo "SKIP quality:a11y-scan ${phase#a11y:} $path: no Chrome"; continue; fi
+        npx -y -p "chromedriver@$major" -p @axe-core/cli@4.14.0 -c "axe \"$url\" --chromedriver-path \"\$(command -v chromedriver)\" --tags wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa --exit" >"$B/axe" 2>&1; code=$?
+        if [ "$code" = 0 ] && grep -q '0 violations found' "$B/axe"; then pass quality:a11y-scan "${phase#a11y:} $path: 0 violations found"
+        elif grep -qE 'Violation of|violations? found' "$B/axe"; then
+          fail quality:a11y-scan "${phase#a11y:} $path: $(grep -oE 'Violation of "[^"]+" with [0-9]+ occurrences' "$B/axe" | sed -E 's/Violation of "([^"]+)" with ([0-9]+) occurrences/\1 x\2/' | paste -sd, -)"
+        else echo "SKIP quality:a11y-scan ${phase#a11y:} $path: the scan did not start: $(grep -m1 -iE 'error|cannot|unable' "$B/axe" | head -c 200)"; fi
+      done ;;
     *) fail setup "unknown phase $phase" ;;
   esac
 done
