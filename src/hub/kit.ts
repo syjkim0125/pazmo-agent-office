@@ -388,7 +388,18 @@ export class HubKit {
     this.#run("UPDATE hub_kit_state SET target_commit=? WHERE id=1", target);
     const known = this.#record(target);
     if (known) {
-      if (known.state === "accepted") this.#makeCurrent(target);
+      if (known.state !== "accepted") return;
+      // Its files can be gone (a Hub data restore without the kit folder, or a stop between the record and the
+      // rename): copied and checked again before it is current, so a Story never starts on a kit no Office can fetch.
+      if (!existsSync(join(this.#root, target))) {
+        const again = await this.#take(target);
+        if (again !== null) {
+          this.#log({ event: "kit_files_refused", version: known.version, commit: target, reason: again });
+          throw new KitGitError(`받아들인 kit ${known.version ?? target.slice(0, 7)}의 파일을 다시 받지 못했습니다: ${again}`);
+        }
+        this.#log({ event: "kit_files_restored", version: known.version, commit: target });
+      }
+      this.#makeCurrent(target);
       return;
     }
     const reason = await this.#take(target);

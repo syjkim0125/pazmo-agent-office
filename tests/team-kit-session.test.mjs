@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { createServer, connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -232,6 +232,8 @@ function fakeDocker({ unsafe = null, logDir, work, env = {} }) {
   const spawned = [];
   const containers = new Map();
   const networks = new Set();
+  /** Containers an earlier turn of the share left running (an Office restart skipped that turn's clean-up). */
+  const leftovers = new Set();
   let n = 0;
   let mode = "talk";
   /** What `git status --porcelain` in the kit container says after a turn (F6). */
@@ -289,7 +291,10 @@ function fakeDocker({ unsafe = null, logDir, work, env = {} }) {
         return ok(id);
       }
       case "ps":
-        return ok("");
+        return ok([...leftovers].join("\n"));
+      case "rm":
+        leftovers.delete(args.at(-1));
+        return ok(args.at(-1));
       case "exec":
         return args.includes("status") ? ok(status) : ok();
       case "run": {
@@ -329,6 +334,8 @@ function fakeDocker({ unsafe = null, logDir, work, env = {} }) {
     networks,
     setMode: (m) => (mode = m),
     setStatus: (s) => (status = s),
+    leave: (container, network) => (leftovers.add(container), networks.add(network)),
+    leftovers,
     removed: () => calls.filter((c) => c[0] === "rm").map((c) => c.at(-1)),
   };
 }
@@ -598,6 +605,66 @@ test("a turn past its time limit, another plugin or another session fails with t
   assert.equal(refused.ended, false);
   assert.equal(refused.code, "CLAUDE_RATE_LIMIT");
   assert.match(refused.reason, /limit reached/);
+});
+
+test("a broken kit hooks file or session record is the turn's failure with its reason, not a throw (R1)", async (t) => {
+  const hooks = setup(t);
+  await hooks.sessions.prepare(share());
+  const file = join(hooks.root, "team", "kit", COMMIT, "hooks", "hooks.json");
+  chmodSync(file, 0o644);
+  writeFileSync(file, "{ not json");
+  const r = await hooks.sessions.runTurn(share(), null);
+  assert.equal(r.ended, false);
+  assert.equal(r.stage, "failed");
+  assert.equal(r.code, "KIT_HOOKS_UNREADABLE");
+  assert.match(r.reason, /^kit 0\.5\.2의 hook 목록을 읽지 못했습니다: /);
+  assert.equal(hooks.fake.calls.filter((c) => c[0] === "create").length, 0, "nothing was made");
+
+  const state = setup(t);
+  await state.sessions.prepare(share());
+  writeFileSync(join(state.root, "team", "kit-sessions", "share-1", "state.json"), "{");
+  const s = await state.sessions.runTurn(share(), null);
+  assert.equal(s.stage, "failed");
+  assert.equal(s.code, "KIT_STATE_UNREADABLE");
+  assert.match(s.reason, /^이 레포 몫의 kit 세션 기록을 읽지 못했습니다: /);
+});
+
+test("the session is recorded as started while the turn still runs, so a turn after an Office restart resumes it (R2, D30)", async (t) => {
+  const { sessions, fake, calls } = setup(t);
+  await sessions.prepare(share());
+  fake.setMode("session-then-hang");
+  const abort = new AbortController();
+  const running = sessions.runTurn(share(), null, abort.signal);
+  const until = Date.now() + 10000;
+  while (!sessions.state("share-1").started && Date.now() < until) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(sessions.state("share-1").started, true, "started before the turn returned");
+  abort.abort();
+  assert.equal((await running).code, "CANCELLED");
+  fake.setMode("talk");
+  const next = await sessions.runTurn(share(), "이어서 합니다");
+  assert.equal(next.ended, true, next.reason);
+  assert.equal(next.request, null, "no first request again");
+  const turns = calls().filter((c) => c.kind === "turn");
+  assert.equal(turns[1].resume, true);
+  assert.equal(turns[1].session, turns[0].session);
+});
+
+test("what an earlier turn of the share left running is removed before the next turn makes anything (R3)", async (t) => {
+  const { sessions, fake } = setup(t);
+  await sessions.prepare(share());
+  fake.leave("old-kit-container", "old-kit-net");
+  const r = await sessions.runTurn(share(), null);
+  assert.equal(r.ended, true, r.reason);
+  const at = (pred) => fake.calls.findIndex(pred);
+  const ps = at((c) => c[0] === "ps");
+  assert.deepEqual(fake.calls[ps].slice(-2), ["--filter", "label=pazmo.kit.share=share-1"]);
+  const gone = at((c) => c[0] === "rm" && c.at(-1) === "old-kit-container");
+  const netGone = at((c) => c[0] === "network" && c[1] === "rm" && c[2] === "old-kit-net");
+  const firstMade = at((c) => c[0] === "create" || (c[0] === "network" && c[1] === "create"));
+  assert.ok(gone >= 0 && netGone >= 0, "both removed");
+  assert.ok(gone < firstMade && netGone < firstMade, "before the new turn made anything");
+  assert.equal(fake.leftovers.size, 0);
+  assert.equal(fake.networks.size, 0);
 });
 
 test("prepare says which earlier repo this Office cannot fetch", async (t) => {

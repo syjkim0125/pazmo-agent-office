@@ -65,6 +65,11 @@ emit({
 // The kit's own guard on a Bash call, as claude 2.1.280 streams it.
 emit({ type: "system", subtype: "hook_started", hook_id: "h1", hook_name: "PreToolUse:Bash", hook_event: "PreToolUse" });
 emit({ type: "system", subtype: "hook_response", hook_id: "h1", hook_name: "PreToolUse:Bash", hook_event: "PreToolUse", outcome: "success" });
+if (mode === "session-then-hang") {
+  // claude has opened the session and answered, and the Office dies before the turn ends (R2).
+  emit({ type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "text", text: "kit starts" }] } });
+  await new Promise(() => setInterval(() => {}, 60000));
+}
 if (mode === "foreign-hook") {
   emit({ type: "system", subtype: "hook_started", hook_id: "h2", hook_name: "Stop", hook_event: "Stop" });
   await new Promise(() => setInterval(() => {}, 60000));

@@ -647,8 +647,6 @@ export function createKitSessions(c: KitSessionConfig) {
   }
 
   async function runTurn(share: KitShareRecord, message: string | null, signal?: AbortSignal): Promise<KitTurnResult> {
-    const state = readState(share.shareId);
-    const dir = shareDir(share.shareId);
     const out = (code: string, reason: string, extra: Partial<KitTurnResult> = {}): KitTurnResult => ({
       ended: false,
       message: "",
@@ -662,8 +660,21 @@ export function createKitSessions(c: KitSessionConfig) {
       reason,
       ...extra,
     });
+    // Whatever cannot be read comes back as this turn's failure, for the PL to read and 다시 하기 (not a throw the lane
+    // only logs, which would leave the share where it is).
+    const why = (error: unknown) => (error instanceof Error ? error.message : String(error)).slice(0, 500);
+    let state: KitSessionState | null;
+    let dir: string;
+    try {
+      dir = shareDir(share.shareId);
+      state = readState(share.shareId);
+    } catch (error) {
+      if (error instanceof OfficeError) return out(error.code, error.message);
+      return out("KIT_STATE_UNREADABLE", `이 레포 몫의 kit 세션 기록을 읽지 못했습니다: ${why(error)}`);
+    }
     if (!state) return out("KIT_NOT_PREPARED", "이 레포 몫의 kit 세션이 준비되지 않았습니다. 다시 시도하세요.");
     if (state.kit.commit !== share.kit.commit) return out("KIT_SESSION_MISMATCH", "이 레포 몫의 세션이 다른 kit로 시작했습니다.");
+    const opened = state;
     const request = state.started ? null : kitFirstRequest(share);
     const prompt = request ?? message;
     if (!prompt?.trim()) return out("KIT_MESSAGE_MISSING", "kit에 보낼 말이 없습니다.");
@@ -674,7 +685,12 @@ export function createKitSessions(c: KitSessionConfig) {
     if (!token)
       return out("CLAUDE_TOKEN_MISSING", "이 Mac의 Office에 claude 토큰이 없습니다. 설치 명령을 다시 실행해 claude 토큰을 넣으세요.");
     const kitDir = join(c.root, "team", "kit", share.kit.commit);
-    const allowedHooks = kitHooks(kitDir);
+    let allowedHooks: KitHook[];
+    try {
+      allowedHooks = kitHooks(kitDir);
+    } catch (error) {
+      return out("KIT_HOOKS_UNREADABLE", `kit ${share.kit.version}의 hook 목록을 읽지 못했습니다: ${why(error)}`);
+    }
     const turn = randomUUID().replace(/-/g, "").slice(0, 16);
     const name = `${officeNames(env).container}-kit-${turn}`;
     const net = name;
@@ -688,6 +704,11 @@ export function createKitSessions(c: KitSessionConfig) {
     try {
       if (signal?.aborted) throw new KitStop("CANCELLED", "취소했습니다.");
       if ((await call(["info", "--format", "{{.Name}}"])) !== officeVmDaemon(env)) throw new KitStop("WRONG_DAEMON", "Office VM의 docker가 아닙니다.");
+      // What an earlier turn of this share left running (an Office restart skips that turn's own clean-up) goes first:
+      // two kit containers must never share the work copy and the session.
+      const left = await cleanup(share.shareId);
+      if (left.length)
+        throw new KitStop("KIT_CLEANUP_FAILED", `앞 차례의 kit 컨테이너를 지우지 못했습니다: ${left.join("; ").slice(0, 500)}`);
       const image = await call(["inspect", officeNames(env).container, "--format", "{{.Image}}"]);
       if (!/^sha256:[a-f0-9]{64}$/.test(image)) throw new KitStop("INVALID_IMAGE_ID", "Office 이미지를 찾지 못했습니다.");
       // The company certificate, for the kit's TLS through the tunnel (the proxy does not open it).
@@ -811,8 +832,12 @@ export function createKitSessions(c: KitSessionConfig) {
         kitVersion: state.kit.version,
         hooks: allowedHooks,
         sessionId: state.sessionId,
+        // Recorded the moment claude shows the session, so a turn the Office does not live to finish is resumed (D30),
+        // never opened again with the same id.
+        onSession: () => {
+          if (!opened.started) writeState({ ...opened, started: true });
+        },
       });
-      if (run.sawSession && !state.started) writeState({ ...state, started: true });
       if (!run.ended) {
         result = out(run.code ?? "KIT_TURN_FAILED", run.reason ?? "kit 세션이 차례를 끝내지 못했습니다.", { message: run.message, request });
       } else {
@@ -1014,13 +1039,14 @@ const STOP_WORDS: Record<string, string> = {
   CLAUDE_SUBSCRIPTION_REQUIRED: "kit 세션이 claude 구독 로그인이 아닌 API 키로 돌아 멈췄습니다.",
   KIT_SESSION_MISMATCH: "claude가 이 레포 몫의 세션이 아닌 세션을 열어 멈췄습니다.",
   CLAUDE_SPAWN_FAILED: "kit 컨테이너에서 claude를 시작하지 못했습니다.",
+  KIT_STATE_UNWRITABLE: "kit 세션이 시작된 것을 이 Office의 기록에 남기지 못해 멈췄습니다.",
 };
 
 /** One kit turn's claude, watched like a role run (claude-controller.ts): the init first, hooks the kit's only, a
  * time limit; the main thread's last message and claude's result. */
 function superviseTurn(
   child: ChildProcessWithoutNullStreams,
-  o: { prompt: string; timeoutMs: number; signal?: AbortSignal; kitVersion: string; hooks: KitHook[]; sessionId: string },
+  o: { prompt: string; timeoutMs: number; signal?: AbortSignal; kitVersion: string; hooks: KitHook[]; sessionId: string; onSession?: () => void },
 ): Promise<{ ended: boolean; message: string; code: string | null; reason: string | null; sawSession: boolean }> {
   // `sawSession`: claude opened this session and went on to the prompt (an assistant message or a result after a
   // passed init), so the session exists to resume. A claude stopped at its init has started nothing.
@@ -1074,7 +1100,14 @@ function superviseTurn(
           continue;
         }
         if (result) afterResult = true;
-        if (e?.type === "assistant" || e?.type === "result") sawSession = true;
+        if ((e?.type === "assistant" || e?.type === "result") && !sawSession) {
+          sawSession = true;
+          try {
+            o.onSession?.();
+          } catch (error) {
+            return stop("KIT_STATE_UNWRITABLE", (error instanceof Error ? error.message : String(error)).slice(0, 200));
+          }
+        }
         if (e?.type === "assistant" && !e.parent_tool_use_id) {
           const content = Array.isArray(e.message?.content) ? e.message.content : [];
           const text = content

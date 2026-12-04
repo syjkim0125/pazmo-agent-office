@@ -393,7 +393,8 @@ export class KitPlanBoard {
         typeof input?.projectId === "string" ? this.#get<{ id: string }>("SELECT id FROM hub_projects WHERE id=?", input.projectId) : undefined;
       if (!project) fail("NOT_FOUND", 404, "프로젝트를 찾을 수 없습니다.");
       if (!this.#board.ownsProject(member.id, project.id)) fail("FORBIDDEN", 403, MESSAGES.createForbidden);
-      const title = typeof input.title === "string" ? input.title.trim() : "";
+      // A pasted tab or line break is a space: the split's packet takes no control characters in a title.
+      const title = typeof input.title === "string" ? input.title.replace(/[\x00-\x1f\x7f]/g, " ").trim() : "";
       if (title.length < 1 || title.length > L.titleMax) invalid(`제목은 1~${L.titleMax}자로 적어 주세요.`);
       const intent = typeof input.intent === "string" ? lf(input.intent).trim() : "";
       if (intent.length < 1) invalid("하고 싶은 일을 적어 주세요.");
@@ -608,6 +609,10 @@ export class KitPlanBoard {
   /** Whether `planId` is a kit plan: `/plans/<id>` serves both kinds. */
   has(planId: string): boolean {
     return this.#plan(planId) !== undefined;
+  }
+  /** Whether `shareId` is a share of `planId`: a page's share button acts only on its own plan's shares. */
+  hasShare(planId: string, shareId: string): boolean {
+    return this.#share(shareId)?.plan_id === planId;
   }
   plan(a: Actor, planId: string): KitPlanView {
     const row = (typeof planId === "string" ? this.#get<NamedPlanRow>(`${PLAN_SELECT} WHERE p.id=?`, planId) : undefined) ??

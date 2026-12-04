@@ -723,6 +723,8 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
         if ((m = new RegExp(`^/plans/${ID}/shares/${ID}/(send|approve|review|retry)$`).exec(path)) && c.kitPlans?.has(m[1])) {
           const [, id, shareId, action] = m;
           const kitPlans = c.kitPlans;
+          // Another plan's share, even the same PL's, is not this page's: as unknown, and nothing changes.
+          if (!kitPlans.hasShare(id, shareId)) throw new HubError("NOT_FOUND", 404, "레포 몫을 찾을 수 없습니다.");
           const turn = revisionOf(f("turn"));
           let kept: kitPlanPages.KitKept | undefined;
           try {

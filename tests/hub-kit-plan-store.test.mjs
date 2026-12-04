@@ -5,6 +5,7 @@ import { setup } from "./hub-story-fixture.mjs";
 import { startTestHub } from "./hub-fixture.mjs";
 import { KitPlanBoard } from "../src/hub/kit-plan-store.ts";
 import { KIT_PLAN_LIMITS, kitVerdictText } from "../src/hub/kit-plan-protocol.ts";
+import { repoSplitPacket } from "../src/runners/repo-split.ts";
 
 // The hubs these tests start never look for the kit on the network (hub-story-runs-on-kit D10).
 process.env.PAZMO_HUB_KIT_SOURCE = "off";
@@ -65,6 +66,18 @@ test("a kit plan starts on the kit the Hub runs now, and only with one (E1, E7, 
   assert.equal(w.kitPlans.has(id), true);
   assert.equal(w.kitPlans.has("00000000-0000-0000-0000-000000000000"), false);
   assert.deepEqual(w.kitPlans.myPlans(w.pl.id).map((c) => c.id), [id]);
+});
+
+test("a title with a pasted tab or line break is stored with spaces, one the split's packet takes (R4)", () => {
+  const w = world();
+  const { planId } = w.kitPlans.createPlan(w.pl, { projectId: w.projectId, title: " 쿠폰\t발급\r\n화면\u007f ", intent: "발급", direct: false });
+  const title = w.view(planId).title;
+  assert.equal(title, "쿠폰 발급  화면");
+  assert.doesNotThrow(() => repoSplitPacket({ planId, title, intent: "발급", repos: [{ folder: "app-be", name: "app-be", baseBranch: "main" }] }));
+  assert.throws(
+    () => w.kitPlans.createPlan(w.pl, { projectId: w.projectId, title: "\t\n", intent: "발급", direct: false }),
+    (e) => e.code === "INVALID" && /제목은 1~/.test(e.message),
+  );
 });
 
 test("the PL's Office proposes the split; each repo shows the Office that would run it (E2, E6, D4, D14)", () => {

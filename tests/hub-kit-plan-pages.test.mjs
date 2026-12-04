@@ -311,6 +311,25 @@ test("E3–E5, H5: the kit's words verbatim, the answer box and the buttons for 
   assert.ok(text.includes('<h3 id="share-' + fe.id + '">2. app-fe</h3><p><span class="pill run">시작 대기</span></p>'));
 });
 
+test("a share button acts only on its own plan's shares: another plan's share is answered as unknown and stays as it was (R6)", async (t) => {
+  const w = await world(t);
+  const a = w.running();
+  const b = w.running();
+  const run = office(w, w.linkOf(w.c, w.be));
+  run.report(1, { stage: "talking", message: "질문입니다.", request: "/story 쿠폰" });
+  const leased = run.lease.share.shareId;
+  const own = [a, b].find((id) => w.view(id).shares.some((s) => s.id === leased));
+  const other = own === a ? b : a;
+  const before = JSON.stringify(w.view(own));
+  for (const action of ["send", "approve", "review", "retry"]) {
+    const res = await w.post(w.pl, `/plans/${other}/shares/${leased}/${action}`, { turn: "1", text: "다른 기획에서", verdict: "accept", hash: "x" });
+    assert.equal(res.status, 404, action);
+  }
+  assert.equal(JSON.stringify(w.view(own)), before, "nothing changed");
+  const res = await w.post(w.pl, `/plans/${own}/shares/${leased}/send`, { turn: "1", text: "제 기획에서" });
+  assert.equal(res.status, 303, "its own plan's page still answers");
+});
+
 test("E9: a share's executor with the Mac off says so on that repo's box, with the last beat; on again, it is gone", async (t) => {
   let skew = 0;
   const w = await world(t, { storeNow: () => Date.now() + skew });

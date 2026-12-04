@@ -174,6 +174,28 @@ test("a pin holds an earlier accepted kit for a rollback; without it the Hub goe
   assert.match(wrong.kit.status().lastError, /고정한 커밋 0123456789/);
 });
 
+test("an accepted kit whose files are gone is copied and checked again before it is current (R9)", async (t) => {
+  const w = gitWorld(t);
+  const v051 = w.push("main", KIT("0.5.1"));
+  const db = new DatabaseSync(":memory:");
+  const first = kitOver(t, w, { db });
+  await first.kit.refresh();
+  assert.equal(first.kit.current().commit, v051);
+  // A Hub data restore without the kit folder: the record says accepted, the files are not there.
+  const restored = kitOver(t, w, { db });
+  assert.equal(restored.kit.files(v051), null);
+  await restored.kit.refresh();
+  assert.equal(restored.kit.current().commit, v051);
+  assert.ok(existsSync(join(restored.root, v051, "skills", "story", "SKILL.md")));
+  assert.ok(restored.kit.files(v051).files.some((f) => f.path === ".claude-plugin/plugin.json"));
+  assert.ok(restored.log.some((l) => l.event === "kit_files_restored" && l.commit === v051));
+  // A stop between the record and the rename: the same root, the commit's folder missing.
+  rmSync(join(restored.root, v051), { recursive: true, force: true });
+  await restored.kit.refresh();
+  assert.ok(restored.kit.files(v051), "served again");
+  assert.equal(restored.kit.status().lastError, null);
+});
+
 test("a source the Hub cannot read keeps the last kit and records the error", async (t) => {
   const w = gitWorld(t);
   const v051 = w.push("main", KIT("0.5.1"));
