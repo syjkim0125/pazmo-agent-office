@@ -193,6 +193,22 @@
         "859aff6"
       ],
       "note": "Both confirmed gaps the branch introduced; fixes change no example."
+    },
+    {
+      "id": "T11",
+      "title": "Review fixes R1-R4, R6, R9 (step 4)",
+      "serves": [
+        "E3",
+        "E4",
+        "E5",
+        "E7",
+        "E11"
+      ],
+      "status": "built",
+      "commits": [
+        "5dca7d7"
+      ],
+      "note": "QA rerun (qa/hub-story-runs-on-kit.run.sh) PASS 171 FAIL 0; E11 real-docker run not rerun"
     }
   ]
 }
