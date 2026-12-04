@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { transaction } from "../core/approvals.ts";
 import { hashStory } from "../core/story-hash.ts";
 import { HubError, type Link, type Member } from "./store.ts";
+import { OLD_STORY_MESSAGE, OLD_WAY } from "./old-way.ts";
 import { taskColumn, type BoardColumn } from "./board.ts";
 import {
   HELD_AFTER_MS,
@@ -360,6 +361,7 @@ const NOT_LINKED_MESSAGE = "내 Mac이 지금 이 레포의 일을 가져갈 수
 /** Why a web pick is refused, in the order the checks run, with the status and message the web shows. */
 const PICK_REFUSALS = {
   STATE: [409, "지금 받을 수 있는 Task가 아닙니다. 화면을 새로 고쳐 상태를 확인하세요."],
+  OLD_WAY: [409, OLD_STORY_MESSAGE],
   FORBIDDEN: [403, "이 레포의 담당자만 받을 수 있습니다."],
   BUSY: [409, "이미 맡은 Task가 있습니다. 그 Task가 끝나거나 PL이 풀어 준 뒤 고르세요."],
   NOT_LINKED: [409, NOT_LINKED_MESSAGE],
@@ -387,6 +389,8 @@ const STAGES: readonly string[] = ["build", "review", "verify", "merge"];
  * SET fragment (binds the claim id twice): forgets the recorded lock holder when it is this claim. A claim that
  * gives its lock up is not the "last lock holder" whose late merged report counts; another claim's record stays.
  */
+/** WHERE fragment on a Story aliased `s`: the old-way stop does not hold it (`stopOldWay`). */
+const NOT_OLD_WAY = "NOT EXISTS (SELECT 1 FROM hub_old_way_stories o WHERE o.story_id=s.id)";
 const FORGET_OWN_LOCK =
   "lock_member=CASE WHEN lock_claim=? THEN NULL ELSE lock_member END,lock_claim=CASE WHEN lock_claim=? THEN NULL ELSE lock_claim END";
 
@@ -395,6 +399,7 @@ const FORGET_OWN_LOCK =
  * on the same db. Numbers (`hub_seq`) are one sequence shared by Stories and Tasks. A member without a
  * `hub_work_settings` row works automatically. `hub_story_uploads` is the local approval of a Story the PL's Mac
  * uploaded (the Mac and its name then, the Story hash, when) and the Story base commits, one per repo.
+ * `hub_old_way_since` is when the Hub first ran kit plans, and `hub_old_way_stories` the Stories it stopped then (D8).
  */
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS hub_seq(id INTEGER PRIMARY KEY CHECK(id=1),next INTEGER NOT NULL);
@@ -412,6 +417,8 @@ CREATE TABLE IF NOT EXISTS hub_work_settings(member_id TEXT PRIMARY KEY REFERENC
 CREATE TABLE IF NOT EXISTS hub_story_uploads(story_id TEXT PRIMARY KEY REFERENCES hub_stories(id),mac_id TEXT NOT NULL REFERENCES hub_macs(id),mac_name TEXT NOT NULL,story_hash TEXT NOT NULL,bases TEXT NOT NULL,created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS hub_story_finish(story_id TEXT PRIMARY KEY REFERENCES hub_stories(id),verified TEXT,approval TEXT,repos TEXT NOT NULL,problem TEXT,withdrawn TEXT NOT NULL DEFAULT '[]',updated_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS hub_story_dev(story_id TEXT NOT NULL REFERENCES hub_stories(id),repo_id TEXT NOT NULL REFERENCES hub_repos(id),want TEXT CHECK(want IN ('dev','revert')),want_commit TEXT,dev TEXT,merged TEXT NOT NULL DEFAULT '[]',revert TEXT,reason TEXT,updated_at INTEGER NOT NULL,PRIMARY KEY(story_id,repo_id));
+CREATE TABLE IF NOT EXISTS hub_old_way_since(id INTEGER PRIMARY KEY CHECK(id=1),at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS hub_old_way_stories(story_id TEXT PRIMARY KEY REFERENCES hub_stories(id),at INTEGER NOT NULL);
 `;
 
 function fail(code: string, status: number, message: string): never {
@@ -1061,12 +1068,20 @@ export class StoryBoard {
     const row = this.#upload(storyId);
     return row ? { macName: row.mac_name, at: row.created_at, storyHash: row.story_hash } : null;
   }
-  /** The web's [취소] on an uploaded Story that has not opened: by its PL or a hub admin, through `cancelStory`. */
+  /**
+   * The web's [취소] on an uploaded Story that has not opened, or on a Story the old-way stop holds while it is a draft
+   * or open (D8): by its PL or a hub admin, through `cancelStory`. A Task merging now (it holds the merge lock) is let
+   * finish first, as a web Task cancel would.
+   */
   cancelUpload(a: Actor, storyId: string): { ok: true } {
     return transaction(this.#db, () => {
       const s = this.#story(storyId);
       this.#assertPlOrAdmin(a, s);
-      if (!this.#upload(s.id) || s.state !== "draft") fail("STATE", 409, "열리기 전의 올린 Story만 여기서 취소할 수 있습니다.");
+      const upload = !!this.#upload(s.id) && s.state === "draft";
+      const oldWay = this.oldWayStopped(s.id) && (s.state === "draft" || s.state === "open");
+      if (!upload && !oldWay) fail("STATE", 409, "열리기 전의 올린 Story만 여기서 취소할 수 있습니다.");
+      if (oldWay && this.#get("SELECT 1 FROM hub_story_tasks WHERE story_id=? AND merge_lock=1", s.id))
+        fail("LOCKED", 409, "머지 중인 Task가 있습니다. 머지가 끝난 뒤 다시 취소하세요.");
       return this.cancelStory(a, s.id);
     });
   }
@@ -1165,7 +1180,7 @@ export class StoryBoard {
       if (this.#openTask(l.member.id) || !this.autoWork(l.member.id)) return null;
       const next = this.#get<{ id: string; story_id: string }>(
         `SELECT t.id,t.story_id FROM hub_story_tasks t JOIN hub_stories s ON s.id=t.story_id
-         WHERE t.kind='work' AND t.state='ready' AND t.repo_id=? AND s.state='open'
+         WHERE t.kind='work' AND t.state='ready' AND t.repo_id=? AND s.state='open' AND ${NOT_OLD_WAY}
          ORDER BY s.created_at,t.number LIMIT 1`,
         l.repoId,
       );
@@ -1208,6 +1223,7 @@ export class StoryBoard {
       const verify = this.#get<TaskRow>("SELECT * FROM hub_story_tasks WHERE story_id=? AND kind='verify'", s.id) as TaskRow;
       if (s.state !== "open" || verify.state !== "ready")
         fail("STATE", 409, "모든 작업 Task가 끝나 검증이 준비된 Story만 검증할 수 있습니다.");
+      if (this.oldWayStopped(s.id)) fail(OLD_WAY, 409, OLD_STORY_MESSAGE);
       if (this.#openTask(l.member.id)) fail("BUSY", 409, "진행 중인 Task가 있습니다. 먼저 끝내거나 풀어주세요.");
       this.#claim(verify.id, l.member.id);
       this.#run("UPDATE hub_stories SET state='verifying',updated_at=? WHERE id=?", this.#now(), s.id);
@@ -1955,7 +1971,7 @@ export class StoryBoard {
     });
     const verifyReady = this.#all<{ id: string }>(
       `SELECT s.id FROM hub_stories s JOIN hub_story_tasks t ON t.story_id=s.id AND t.kind='verify'
-       WHERE s.pl_member_id=? AND s.state='open' AND t.state='ready' ORDER BY s.number`,
+       WHERE s.pl_member_id=? AND s.state='open' AND t.state='ready' AND ${NOT_OLD_WAY} ORDER BY s.number`,
       l.member.id,
     ).map((row) => row.id);
     const finishReady = this.#all<{ id: string }>(
@@ -2116,6 +2132,31 @@ export class StoryBoard {
     ) as { n: number; owned: number };
     return row.n > 0 && row.owned === row.n;
   }
+  /**
+   * On a Hub that runs kit plans (hub-story-runs-on-kit H3, E10, D8): the first time only, every Story that is a draft
+   * or open then is an old-engine Story and hands out no new Task from now on (`claimNext`, a web pick, the Story
+   * check), while a Task already claimed finishes its attempt and its assignee may still rerun it. The first time is
+   * kept (`hub_old_way_since`), so a Story uploaded after it (`team upload`, O2) runs as before. Returns how many
+   * Stories it stopped; nothing is deleted.
+   */
+  stopOldWay(): number {
+    return transaction(this.#db, () => {
+      if (this.#get("SELECT 1 FROM hub_old_way_since WHERE id=1")) return 0;
+      const now = this.#now();
+      this.#run("INSERT INTO hub_old_way_since(id,at) VALUES (1,?)", now);
+      const rows = this.#all<{ id: string }>("SELECT id FROM hub_stories WHERE state IN ('draft','open') ORDER BY number");
+      for (const r of rows) {
+        this.#run("INSERT INTO hub_old_way_stories(story_id,at) VALUES (?,?)", r.id, now);
+        this.#event(r.id, null, null, "old_way");
+      }
+      return rows.length;
+    });
+  }
+  /** Whether the old-way stop holds this Story (`stopOldWay`). */
+  oldWayStopped(storyId: string): boolean {
+    return !!this.#get("SELECT 1 FROM hub_old_way_stories WHERE story_id=?", storyId);
+  }
+
   /** The Story this member published under `key`, if any (publish keys are per PL). */
   storyByKey(memberId: string, key: string): { id: string; number: number; state: StoryState } | null {
     return this.#get<{ id: string; number: number; state: StoryState }>(
@@ -2130,6 +2171,7 @@ export class StoryBoard {
    */
   #pickBlock(memberId: string, t: TaskRow, linked: ReadonlySet<string>): PickBlock | null {
     if (t.kind !== "work" || t.state !== "ready" || this.#story(t.story_id).state !== "open") return "STATE";
+    if (this.oldWayStopped(t.story_id)) return "OLD_WAY";
     if (!this.#owns(memberId, t.repo_id)) return "FORBIDDEN";
     if (this.#openTask(memberId)) return "BUSY";
     if (!linked.has(t.repo_id as string)) return "NOT_LINKED";
@@ -2139,6 +2181,7 @@ export class StoryBoard {
   #pickState(memberId: string, t: TaskRow, linked: ReadonlySet<string>): PickState {
     switch (this.#pickBlock(memberId, t, linked)) {
       case "STATE":
+      case "OLD_WAY":
       case "FORBIDDEN":
         return "no";
       case "NOT_LINKED":
@@ -2210,7 +2253,7 @@ export class StoryBoard {
   memberWork(memberId: string, linked: ReadonlySet<string>): MemberWork {
     const open = this.#get<CardRow>(`${CARD_SELECT} WHERE t.claimed_by=? AND t.state IN ('claimed','failed')`, memberId);
     const ready = this.#all<CardRow>(
-      `${CARD_SELECT} WHERE t.kind='work' AND t.state='ready' AND s.state='open'
+      `${CARD_SELECT} WHERE t.kind='work' AND t.state='ready' AND s.state='open' AND ${NOT_OLD_WAY}
        AND t.repo_id IN (SELECT repo_id FROM hub_repo_owners WHERE member_id=?)
        ORDER BY s.created_at,t.number LIMIT ${READY_LIST_MAX}`,
       memberId,

@@ -4,6 +4,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main } from "../src/hub/main.ts";
+// The hubs these tests start never look for the kit on the network (hub-story-runs-on-kit D10).
+process.env.PAZMO_HUB_KIT_SOURCE = "off";
 
 // A supervisor may send SIGTERM as soon as it sees the readiness line, so the handlers must
 // already be installed when that line is written; otherwise the default action kills the hub

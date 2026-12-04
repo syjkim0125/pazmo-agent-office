@@ -10,6 +10,8 @@ import { PlanBoard } from "./plan-store.ts";
 import { startHubServer } from "./server.ts";
 import { linkApi } from "./link-api.ts";
 import { checkOfficeCommitOverride, hubOfficeCommit } from "./office-commit.ts";
+import { HubKit, kitSettings } from "./kit.ts";
+import { KitPlanBoard } from "./kit-plan-store.ts";
 
 export type RunHubInput =
   | { mode: "lan"; host: string; name?: string; port: number; dataDir?: string }
@@ -80,6 +82,8 @@ export async function startHub(input: RunHubInput, env: NodeJS.ProcessEnv = proc
     fail("ARGUMENT", error instanceof Error ? error.message : String(error));
   }
   const officeCommit = hubOfficeCommit(env);
+  // The kit source and pin (hub-story-runs-on-kit D10); a malformed one is refused here, before anything is created.
+  const kitConfig = kitSettings(env);
   const installer = input.mode === "proxy" ? { officeCommit } : undefined;
   const dir = join(dataRoot(input.dataDir), "team-hub");
   noSymlinks(dir);
@@ -94,6 +98,7 @@ export async function startHub(input: RunHubInput, env: NodeJS.ProcessEnv = proc
   }
   const db = new DatabaseSync(join(dir, "hub.sqlite"));
   let hub: Awaited<ReturnType<typeof startHubServer>> | undefined;
+  let kit: HubKit | undefined;
   let admin: string | null;
   try {
     db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
@@ -102,14 +107,24 @@ export async function startHub(input: RunHubInput, env: NodeJS.ProcessEnv = proc
     const board = new StoryBoard(db);
     // After the board: a plan's Story is one of the board's.
     const plans = new PlanBoard(db, board);
+    kit = new HubKit(db, join(dir, "kit"), kitConfig);
+    // New Stories are kit plans on the kit the Hub runs when each starts (hub-story-runs-on-kit T2).
+    const kitPlans = new KitPlanBoard(db, board, kit);
+    // The old engine stops on a Hub that runs kit plans (D8): its unfinished plans fail, then the Stories open the
+    // first time hand out no new Task. Plans first: one whose Story already opened ends open, and that Story stops.
+    plans.stopOldWay();
+    board.stopOldWay();
     hub = await startHubServer(
       input.mode === "lan"
-        ? { store, board, plans, officeCommit, listen: { kind: "tls", tls: tls!, host: input.host, port: input.port, names: [input.name, input.host].filter((n): n is string => !!n) } }
-        : { store, board, plans, officeCommit, listen: { kind: "proxy", publicUrl: publicUrl!.origin, host: input.listenHost, port: input.listenPort }, installer },
-      linkApi(store, board, plans),
+        ? { store, board, plans, kit, kitPlans, officeCommit, listen: { kind: "tls", tls: tls!, host: input.host, port: input.port, names: [input.name, input.host].filter((n): n is string => !!n) } }
+        : { store, board, plans, kit, kitPlans, officeCommit, listen: { kind: "proxy", publicUrl: publicUrl!.origin, host: input.listenHost, port: input.listenPort }, installer },
+      linkApi(store, board, plans, kit, kitPlans),
     );
     admin = store.bootstrapAdmin();
+    // The first look for a kit runs beside the start; the new Story page says when there is none yet.
+    kit.start();
   } catch (error) {
+    await kit?.stop();
     await hub?.close();
     db.close();
     throw error;
@@ -127,6 +142,7 @@ export async function startHub(input: RunHubInput, env: NodeJS.ProcessEnv = proc
     async stop() {
       if (stopped) return;
       stopped = true;
+      await kit!.stop();
       await live.close();
       db.close();
     },

@@ -1895,6 +1895,89 @@ test("a live Office leases a queued plan on the claim tick before claiming, runs
   assert.equal(office.status().claim.title, "Task t1");
 });
 
+test("hub-story-runs-on-kit E2 (T5): with no old plan step, a live Office's claim tick leases a kit plan's repo split, runs it on the first ready lane's engine, posts the proposal and claims no Task in that tick", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const f = fixture(t);
+  const a = await f.repo("alpha");
+  const b = await f.repo("beta");
+  f.link(a, "a").claimReply = claimed("t1");
+  f.link(b, "b");
+  const pa = f.planLink(a, "pa", ALPHA_ID);
+  f.planLink(b, "pb", BETA_ID);
+  pa.kitLease = {
+    leaseId: "K1",
+    revision: 1,
+    plan: {
+      id: PLAN_ID, projectId: "p-1", plMemberId: "m-pl", title: "주문 내역", intent: "주문 내역 화면을 만들고 싶습니다.", direct: false,
+      repos: [{ id: ALPHA_ID, name: "alpha", baseBranch: "main" }, { id: BETA_ID, name: "beta", baseBranch: "main" }],
+    },
+  };
+  f.world.planAnswers.push({ shares: [{ repo: "beta", text: "주문 내역 API를 더합니다." }, { repo: "alpha", text: "주문 내역 화면을 만듭니다." }] });
+  const office = await f.open(f.live({ driveMs: 1e9 }));
+  t.mock.timers.tick(30000);
+  await until(() => pa.kitCalls.some(([what]) => what === "kitSplitResult"), "the split result");
+  await flush();
+  assert.deepEqual(pa.kitCalls, [
+    ["kitSplitNext"],
+    ["kitSplitResult", PLAN_ID, "K1", 1, { kind: "proposal", shares: [{ repoId: BETA_ID, text: "주문 내역 API를 더합니다." }, { repoId: ALPHA_ID, text: "주문 내역 화면을 만듭니다." }] }],
+  ]);
+  assert.deepEqual(f.calls, [["pa", "next"]], "the old plan route first, and no inbox or claim in that tick");
+  assert.deepEqual(f.world.planTurns, [{ project: f.checkoutOf(a), runningBefore: 0 }], "on the first ready lane's engine");
+  assert.ok(existsSync(join(teamDir(f.data), "kit-splits", PLAN_ID, "candidate.json")));
+  assert.equal(office.status().claim, null);
+
+  t.mock.timers.tick(30000);
+  await until(() => claims(f) === 1, "the claim");
+  assert.equal(office.status().claim.title, "Task t1");
+});
+
+test("hub-story-runs-on-kit E3 (T7): a live Office's claim tick starts a kit share's turn in the background and goes on to claim a Task in the same tick", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const f = fixture(t);
+  const a = await f.repo("alpha");
+  const b = await f.repo("beta");
+  f.link(a, "a").claimReply = claimed("t1");
+  f.link(b, "b");
+  f.planLink(a, "pa", ALPHA_ID);
+  const pb = f.planLink(b, "pb", BETA_ID);
+  pb.kitShare = {
+    leaseId: "S1",
+    share: {
+      shareId: "share-1", planId: PLAN_ID, position: 1, repo: { id: BETA_ID, name: "beta", baseBranch: "main" }, text: "주문 내역 API",
+      plan: { title: "주문 내역", intent: "주문 내역을 보고 싶습니다.", direct: false, pl: { id: "m-pl", name: "PL" } },
+      kit: { version: "0.5.3", commit: "a".repeat(40) }, stage: "starting", turn: 1, cause: "start", waitingOn: "office", work: "turn",
+      input: null, messages: [], planDoc: null, reviewDoc: null, commit: null, earlier: [],
+    },
+  };
+  let finish;
+  const turns = [];
+  const kitSessions = {
+    prepare: async () => ({}),
+    runTurn: (share, message, signal) => {
+      turns.push({ shareId: share.shareId, aborted: () => signal.aborted });
+      return new Promise((resolve) => (finish = resolve));
+    },
+    drop: async () => {},
+  };
+  const office = await f.open(f.live({ driveMs: 1e9, kitSessions, kitPublish: { push: async () => assert.fail("no push"), merge: async () => assert.fail("no merge") } }));
+  t.mock.timers.tick(30000);
+  await until(() => claims(f) === 1, "the claim in the same tick");
+  assert.deepEqual(turns.map((x) => x.shareId), ["share-1"], "the kit turn runs on the beta repo's lease");
+  assert.deepEqual(pb.shareCalls, [["kitShareNext"]]);
+  assert.equal(office.status().idle, false);
+  // The turn is still running: it is the lease's heartbeat that goes on, not a second turn.
+  t.mock.timers.tick(60000);
+  await until(() => pb.shareCalls.some(([what]) => what === "kitShareHeartbeat"), "the share's heartbeat");
+  assert.equal(turns.length, 1);
+  finish({ ended: true, message: "크기: 작음. Q1?", request: "/pazmo-story-to-dev:story 주문 내역 API", stage: "talking", plan: null, review: null, branch: "main", commit: "b".repeat(40), code: null, reason: null });
+  await until(() => pb.shareCalls.some(([what]) => what === "kitShareReport"), "the report");
+  assert.deepEqual(pb.shareCalls.find(([what]) => what === "kitShareReport"), [
+    "kitShareReport", "share-1", "S1", 1, { stage: "talking", message: "크기: 작음. Q1?", request: "/pazmo-story-to-dev:story 주문 내역 API" },
+  ]);
+  await office.close();
+  assert.equal(turns[0].aborted(), false);
+});
+
 test("no plan is leased while a Task record is open, while an engine runs, while the runners are not ready, or when the Office is locked", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval"] });
   const claimTick = async () => {

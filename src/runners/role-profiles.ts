@@ -12,34 +12,37 @@ import { digest } from "../core/candidates.ts";
 import lock from "../../upstream/skills.lock.json" with { type: "json" };
 
 export type ExecutingRole = "engineer" | "reviewer" | "pm" | "lead";
+/** A pinned profile: an executing role's, or the team repo split's (a planning turn on the PM's runner choice). */
+export type ProfileRole = ExecutingRole | "split";
+
+/** Each profile's files, in prompt order: the shared rules, then the role's own. The repo split stands alone. */
+const PROFILE_PATHS = (role: ProfileRole): string[] =>
+  role === "split"
+    ? ["assets/roles/split.md"]
+    : [role === "pm" || role === "lead" ? "assets/roles/planning-common.md" : "assets/roles/common.md", `assets/roles/${role}.md`];
+const PROFILE_VERSION = (role: ProfileRole) => (role === "pm" || role === "lead" ? "1.1.0" : "1.0.0");
 
 // This registry and its files belong to the trusted installation, never the
 // worker project. Hashes detect packaging/drift, not a compromised controller.
 export function loadRoleProfile(
-  role: ExecutingRole,
+  role: ProfileRole,
   root = realpathSync(packageRoot),
 ) {
   try {
     if (
       lock.version !== 1 ||
-      !["engineer", "reviewer", "pm", "lead"].includes(role)
+      !["engineer", "reviewer", "pm", "lead", "split"].includes(role)
     )
       throw new Error("Unsupported profile");
     const entry = lock.profiles[role];
-    const expectedPaths = [
-      role === "pm" || role === "lead"
-        ? "assets/roles/planning-common.md"
-        : "assets/roles/common.md",
-      `assets/roles/${role}.md`,
-    ];
+    const expectedPaths = PROFILE_PATHS(role);
     if (
       entry.role !== role ||
       entry.origin !== "pazmo-authored" ||
-      entry.ref !==
-        `pazmo-${role}@${role === "pm" || role === "lead" ? "1.1.0" : "1.0.0"}` ||
+      entry.ref !== `pazmo-${role}@${PROFILE_VERSION(role)}` ||
       entry.license !== "PolyForm-Shield-1.0.0" ||
       entry.licensePath !== "LICENSE" ||
-      entry.source !== expectedPaths[1] ||
+      entry.source !== expectedPaths.at(-1) ||
       entry.files.length !== expectedPaths.length
     )
       throw new Error("Invalid profile metadata");
@@ -95,7 +98,7 @@ export function loadRoleProfile(
 export type RoleProfile = ReturnType<typeof loadRoleProfile>;
 
 export function assertRoleProfile(
-  role: ExecutingRole,
+  role: ProfileRole,
   profile: RoleProfile,
 ): void {
   if (JSON.stringify(profile) !== JSON.stringify(loadRoleProfile(role)))

@@ -671,39 +671,49 @@ export function reportOf(
 ): Record<string, unknown> {
   return guardPlanning(() => {
     current(packet);
-    const r = observation.result;
-    if (!observation.closed) invalid("process not closed");
-    if (r.timedOut) invalid("timed out");
-    const exit =
-      `exitCode=${typeof r.exitCode === "number" ? r.exitCode : "null"}` +
-      (r.signal ? `; signal=${token(r.signal)}` : "");
-    const runner = runnerFailure(r.stdout);
-    // A turn the controller stopped itself (a refused init, a hook) has an emptied output and its reason in `error`,
-    // an Office-authored code: name it, or the person sees only "turn failed".
-    // With Office's own reason for the stop (a refused plugin: which, why, how to allow it), that reason is what
-    // the person needs, so it comes right after the code and the exit is left out to keep it within the limit.
-    if (runner && r.error && stopReason(r.detail))
-      throw new PlanningInvalid(`runner: error=${token(r.error)}; ${stopReason(r.detail)}`, "runner");
-    if (runner) throw new PlanningInvalid(`runner: ${runner}; ${exit}${r.error ? `; error=${token(r.error)}` : ""}`, "runner");
-    // A run refused before any turn output (a spawn failure, a pinned binary, codex personal instructions) has no
-    // runner events: keep its code (the words after it may hold the person's paths) and Office's reason, if any.
-    const code = r.error ? `; error=${token(r.error.split(":")[0])}` : "";
-    const why = r.error && stopReason(r.detail) ? `; ${stopReason(r.detail)}` : "";
-    if (r.exitCode !== 0 || r.signal) invalid(`${exit}${code}${why}`);
-    if (r.error) invalid(`error=${token(r.error.split(":")[0])}${why}`);
-    const raw = terminalReport(r.stdout, markers);
-    if (!raw)
-      invalid(
-        `terminal report missing (stdout ${Buffer.byteLength(r.stdout ?? "")} bytes)`,
-      );
-    if (typeof raw !== "object" || Array.isArray(raw))
-      invalid("report: not an object");
-    const value = raw as Record<string, unknown>;
-    if (value.version !== 1) invalid("report.version: expected 1");
-    if (value.inputDigest !== packet.inputDigest)
-      invalid("report.inputDigest: mismatch");
-    return value;
+    return closedReport(observation, packet.inputDigest, markers);
   });
+}
+
+/** `reportOf` for any sealed packet the caller has checked itself (a repo split's): the closed turn's one terminal
+ * report with version 1 and `inputDigest`, or PlanningInvalid. The caller runs it inside `guardPlanning`. */
+export function closedReport(
+  observation: { closed: boolean; result: CommandResult },
+  inputDigest: string,
+  markers: string[],
+): Record<string, unknown> {
+  const r = observation.result;
+  if (!observation.closed) invalid("process not closed");
+  if (r.timedOut) invalid("timed out");
+  const exit =
+    `exitCode=${typeof r.exitCode === "number" ? r.exitCode : "null"}` +
+    (r.signal ? `; signal=${token(r.signal)}` : "");
+  const runner = runnerFailure(r.stdout);
+  // A turn the controller stopped itself (a refused init, a hook) has an emptied output and its reason in `error`,
+  // an Office-authored code: name it, or the person sees only "turn failed".
+  // With Office's own reason for the stop (a refused plugin: which, why, how to allow it), that reason is what
+  // the person needs, so it comes right after the code and the exit is left out to keep it within the limit.
+  if (runner && r.error && stopReason(r.detail))
+    throw new PlanningInvalid(`runner: error=${token(r.error)}; ${stopReason(r.detail)}`, "runner");
+  if (runner) throw new PlanningInvalid(`runner: ${runner}; ${exit}${r.error ? `; error=${token(r.error)}` : ""}`, "runner");
+  // A run refused before any turn output (a spawn failure, a pinned binary, codex personal instructions) has no
+  // runner events: keep its code (the words after it may hold the person's paths) and Office's reason, if any.
+  const code = r.error ? `; error=${token(r.error.split(":")[0])}` : "";
+  const why = r.error && stopReason(r.detail) ? `; ${stopReason(r.detail)}` : "";
+  if (r.exitCode !== 0 || r.signal) invalid(`${exit}${code}${why}`);
+  if (r.error) invalid(`error=${token(r.error.split(":")[0])}${why}`);
+  const raw = terminalReport(r.stdout, markers);
+  if (!raw)
+    invalid(
+      `terminal report missing (stdout ${Buffer.byteLength(r.stdout ?? "")} bytes)`,
+    );
+  if (typeof raw !== "object" || Array.isArray(raw))
+    invalid("report: not an object");
+  const value = raw as Record<string, unknown>;
+  if (value.version !== 1) invalid("report.version: expected 1");
+  if (value.inputDigest !== inputDigest)
+    invalid("report.inputDigest: mismatch");
+  return value;
 }
 
 /** A report's `questions`: 1-3 of {id, text, reason} with unique ids Q1-Q3. */

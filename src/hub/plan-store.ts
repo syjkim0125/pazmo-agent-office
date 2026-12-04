@@ -17,6 +17,7 @@ import {
 import { HubError, type Link, type Member } from "./store.ts";
 import { mergeBases, type Actor, type StoryBoard } from "./story-store.ts";
 import { isObject } from "./story-protocol.ts";
+import { OLD_PLAN_MESSAGE, OLD_WAY } from "./old-way.ts";
 
 /**
  * The web's buttons for a plan, by the same rules the actions check. Approval is G1 on a draft, G3 on a design;
@@ -51,6 +52,8 @@ export type PlanView = {
   g1: PlanApproval | null;
   g3: PlanApproval | null;
   failure: { reason: string; from: OfficeState } | null;
+  /** The Hub runs kit plans: this plan's engine is stopped (`stopOldWay`), so a failed plan is never retried, only cancelled. */
+  oldWay: boolean;
   /** The Story the plan opened. */
   story: { id: string; number: number } | null;
   /** A live lease: the PL's Office is doing the step now. */
@@ -120,6 +123,10 @@ CREATE TABLE IF NOT EXISTS hub_plan_events(id INTEGER PRIMARY KEY AUTOINCREMENT,
 `;
 
 const OFFICE_STATES: readonly PlanState[] = ["queued", "design", "splitting"];
+/** The states an old-engine plan is stopped from (not open, failed or cancelled), with the step its page puts it at. */
+const OLD_WAY_FROM: Partial<Record<PlanState, OfficeState>> = {
+  queued: "queued", questions: "queued", draft: "queued", design: "design", awaiting_g3: "design", splitting: "splitting",
+};
 const FINISHED: readonly PlanState[] = ["open", "cancelled"];
 /** The states each Office result may come from. */
 const RESULT_FROM: Record<PlanResult["kind"], readonly PlanState[]> = {
@@ -219,6 +226,8 @@ export class PlanBoard {
   #db: DatabaseSync;
   #board: StoryBoard;
   #now: () => number;
+  /** Set by `stopOldWay`: the Hub runs kit plans and this engine takes no step again. */
+  #stopped = false;
   constructor(db: DatabaseSync, board: StoryBoard, now: () => number = Date.now) {
     this.#db = db;
     this.#board = board;
@@ -413,6 +422,7 @@ export class PlanBoard {
   retry(member: Member, planId: string, revision: number): { ok: true } {
     return transaction(this.#db, () => {
       const row = this.#pl(member, planId, revision, "failed");
+      if (this.#stopped) fail(OLD_WAY, 409, OLD_PLAN_MESSAGE);
       const failure = parsed<{ from: OfficeState }>(row.failure) as { from: OfficeState };
       this.#advance(row, member.id, "retry", { state: failure.from, failure: null });
       return { ok: true as const };
@@ -441,6 +451,35 @@ export class PlanBoard {
     });
   }
 
+  /**
+   * On a Hub that runs kit plans (hub-story-runs-on-kit H3, E10, D8), once at every start: each plan this engine has
+   * not finished (not open, failed or cancelled) stops as failed with `OLD_PLAN_MESSAGE`, its lease ended and its
+   * data kept; a plan whose published Story already opened ends `open` with that Story, as its cancel would. From then
+   * on no Office leases a step of this board, and a failed plan can only be cancelled. Returns how many plans changed.
+   */
+  stopOldWay(): number {
+    this.#stopped = true;
+    return transaction(this.#db, () => {
+      const rows = this.#all<PlanRow>(
+        `SELECT * FROM hub_plans WHERE state IN (${Object.keys(OLD_WAY_FROM).map(() => "?").join(",")}) ORDER BY created_at,id`,
+        ...Object.keys(OLD_WAY_FROM),
+      );
+      for (const row of rows) {
+        const story = this.#board.storyByKey(row.pl_member_id, planStoryKey(row.id));
+        if (story && OPENED_STORY.includes(story.state))
+          this.#advance(row, null, "open", { state: "open", story_id: story.id, ...LEASE_CLEARED }, OLD_WAY);
+        else
+          // The event keeps the state it stopped in: the record says what the plan was.
+          this.#advance(
+            row, null, "old_way",
+            { state: "failed", failure: JSON.stringify({ reason: OLD_PLAN_MESSAGE, from: OLD_WAY_FROM[row.state] }), ...LEASE_CLEARED },
+            row.state,
+          );
+      }
+      return rows.length;
+    });
+  }
+
   // ---- Reading, for every member.
 
   #actions(member: Member, row: PlanRow): PlanActions {
@@ -449,7 +488,7 @@ export class PlanBoard {
       answer: pl && row.state === "questions",
       rewrite: pl && row.state === "draft",
       approve: pl && gateOf(row.state) !== null ? (this.#approveBlock(member, row)?.block ?? "yes") : "no",
-      retry: pl && row.state === "failed",
+      retry: pl && row.state === "failed" && !this.#stopped,
       cancel: (pl || member.admin) && !FINISHED.includes(row.state),
     };
   }
@@ -476,6 +515,7 @@ export class PlanBoard {
       g1: parsed<PlanApproval>(row.g1),
       g3: parsed<PlanApproval>(row.g3),
       failure: parsed<{ reason: string; from: OfficeState }>(row.failure),
+      oldWay: this.#stopped,
       story: story ?? null,
       leased: this.#live(row),
       heartbeatAt: row.lease_id === null ? null : row.heartbeat_at,
@@ -562,6 +602,7 @@ export class PlanBoard {
    */
   next(l: Link, holder: string): PlanLease | null {
     const h = holderOf(holder);
+    if (this.#stopped) return null;
     return transaction(this.#db, () => {
       const now = this.#now();
       const held = this.#get<PlanRow>("SELECT * FROM hub_plans WHERE pl_member_id=? AND lease_id IS NOT NULL", l.member.id);

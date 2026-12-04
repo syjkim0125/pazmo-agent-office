@@ -1,0 +1,540 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { startTestHub } from "./hub-fixture.mjs";
+import { KitPlanBoard } from "../src/hub/kit-plan-store.ts";
+import { MAC_OFFLINE_MS } from "../src/hub/store.ts";
+
+// The hubs these tests start never look for the kit on the network (hub-story-runs-on-kit D10).
+process.env.PAZMO_HUB_KIT_SOURCE = "off";
+
+const K1 = { version: "0.5.2", commit: "a".repeat(40) };
+const H = "c".repeat(32);
+const SHA = "1".repeat(40);
+const EVIL = "<img src=x onerror=alert(1)>";
+const SAFE = "&#60;img src=x onerror=alert(1)&#62;";
+const CHANGED = "그사이 기획이 바뀌어 새 화면을 보여 드립니다. 확인한 뒤 다시 누르세요.";
+/** U49: a page with its one-sentence-per-line marks taken off, for tests that compare words. */
+const unline = (html) => html.replace(/<(?:span|b) class="ln">([^<]*)<\/(?:span|b)>/g, "$1");
+const count = (text, part) => text.split(part).length - 1;
+
+/**
+ * A LAN hub with kit plans, every member signed in: PL owns app-be and app-fe, B owns app-fe, C owns app-be. "쿠폰 개편"
+ * is a project over both. `kit.now` is the Hub's current kit (null: none yet). The Office side is driven straight
+ * through the KitPlanBoard.
+ */
+async function world(t, { storeNow } = {}) {
+  const kit = { now: K1, current: () => kit.now };
+  let kitPlans;
+  const h = await startTestHub(t, {
+    storeNow,
+    kit: () => ({ line: () => ({ current: kit.now ? { version: kit.now.version } : null, refusal: null }) }),
+    kitPlans: (db, board, clock) => (kitPlans = new KitPlanBoard(db, board, kit, clock)),
+  });
+  const { store, board } = h;
+  const signIn = async (raw) => {
+    const w = await h.enter(raw);
+    return { ...w, member: store.session(w.cookie.split("=")[1]).member };
+  };
+  const admin = await signIn(store.bootstrapAdmin());
+  const join = (name) => signIn(store.createInvite(admin.member, name));
+  const pl = await join("PL"), b = await join("B"), c = await join("C");
+  const be = store.addRepo(admin.member, "app-be", "git@github.example.com:team/app-be.git");
+  const fe = store.addRepo(admin.member, "app-fe", "git@github.example.com:team/app-fe.git");
+  for (const [m, r] of [[pl, be], [pl, fe], [b, fe], [c, be]]) store.addOwner(admin.member, r, m.member.id);
+  for (const r of [be, fe]) store.removeOwner(admin.member, r, admin.member.id);
+  const remote = { [be]: "https://github.example.com/team/app-be", [fe]: "https://github.example.com/team/app-fe" };
+  const linkOf = (who, r) => store.link(store.pair(store.createLinkCode(who.member, r), remote[r]).token);
+  const plBe = linkOf(pl, be);
+  const { projectId } = board.createProject(plBe, "쿠폰 개편", [{ repoId: be, baseBranch: "main" }, { repoId: fe, baseBranch: "develop" }]);
+  const get = async (path, who) => {
+    const r = await h.call("GET", path, { cookie: who.cookie });
+    return { ...r, text: unline(r.text) };
+  };
+  const post = async (who, path, fields = {}, { origin = h.hub.url, csrf = who.csrf } = {}) => {
+    const pairs = Array.isArray(fields) ? fields : Object.entries(fields);
+    const body = new URLSearchParams([...(csrf === null ? [] : [["csrf", csrf]]), ...pairs]).toString();
+    const r = await h.call("POST", path, { cookie: who.cookie, headers: origin === null ? {} : { origin }, body });
+    return { ...r, text: unline(r.text) };
+  };
+  // Without the header: its switch forms are on every page, and these tests count the plan's own forms.
+  const page = async (id, who = pl) => (await get(`/plans/${id}`, who)).text.replace(/<header>[\s\S]*?<\/header>/, "");
+  const create = (direct = false) => kitPlans.createPlan(pl.member, { projectId, title: "쿠폰 발급", intent: "쿠폰을 한 번에 발급하고 싶어요.", direct }).planId;
+  const view = (id, who = pl) => kitPlans.plan({ member: who.member }, id);
+  const propose = (id, shares = [{ repoId: be, text: "발급 API" }, { repoId: fe, text: "발급 버튼" }]) => {
+    const lease = kitPlans.splitNext(plBe, H);
+    kitPlans.splitResult(plBe, H, id, lease.leaseId, lease.revision, { kind: "proposal", shares });
+  };
+  /** A plan through 이대로 시작 with app-be then app-fe; the first share (app-be, C's) leased by C's Office. */
+  const running = (direct = false) => {
+    const id = create(direct);
+    propose(id);
+    kitPlans.confirmSplit(pl.member, id, view(id).revision, [{ repoId: be, text: "발급 API" }, { repoId: fe, text: "발급 버튼" }]);
+    return id;
+  };
+  return { ...h, kit, kitPlans: () => kitPlans, admin, pl, b, c, be, fe, linkOf, plBe, projectId, get, post, page, create, view, propose, running };
+}
+/** The executor's Office: lease its next share and report a turn on it. */
+function office(w, link) {
+  const lease = w.kitPlans().shareNext(link, H);
+  assert.ok(lease, "a share to run");
+  return {
+    lease,
+    report: (turn, r) => w.kitPlans().report(link, H, lease.share.shareId, lease.leaseId, turn, r),
+  };
+}
+function hidden(html, action) {
+  const m = new RegExp(`<form method="post" action="${action}">([\\s\\S]*?)</form>`).exec(html);
+  assert.ok(m, `a form posting to ${action}`);
+  return Object.fromEntries([...m[1].matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)">/g)].map((x) => [x[1], x[2]]).filter(([k]) => k !== "csrf"));
+}
+
+test("E1, D6: the new Story page has the kit line and the 직접 수행 switch (off), no risk choice; starting makes a kit plan", async (t) => {
+  const w = await world(t);
+  const path = `/projects/${w.projectId}/new-story`;
+  let text = (await w.get(path, w.pl)).text;
+  assert.ok(text.includes('<p class="kitline wrap"><b>kit 0.5.2로 진행합니다</b></p>'));
+  assert.ok(text.includes('<label><input type="checkbox" role="switch" name="direct" value="on" aria-describedby="direct-hint"> 직접 수행</label>'), "off by default");
+  assert.ok(!text.includes('name="risk"'), "no risk choice");
+  assert.ok(!text.includes("위험도"));
+  assert.ok(text.includes('<ol class="steps plansteps" aria-label="기획 단계"><li class="now" aria-current="step"><span class="sn">하고 싶은 일</span></li><li><span class="sn">레포 나누기</span></li>'));
+
+  // A refused send keeps what was typed, the switch included.
+  let res = await w.post(w.pl, `/projects/${w.projectId}/plans`, { title: "", intent: EVIL, direct: "on" });
+  assert.equal(res.status, 400);
+  assert.ok(res.text.includes('role="alert"'));
+  assert.ok(res.text.includes(`\n${SAFE}</textarea>`));
+  assert.ok(res.text.includes('aria-describedby="direct-hint" checked> 직접 수행'));
+
+  w.kit.now = null;
+  res = await w.post(w.pl, `/projects/${w.projectId}/plans`, { title: "쿠폰", intent: "발급" });
+  assert.equal(res.status, 409);
+  assert.ok(res.text.includes("아직 kit를 받지 못했습니다. 허브가 kit 저장소를 확인하면 새 Story를 시작할 수 있습니다."));
+  assert.ok(res.text.includes('value="쿠폰"'));
+  w.kit.now = K1;
+
+  res = await w.post(w.pl, `/projects/${w.projectId}/plans`, { title: "쿠폰 발급", intent: "발급", direct: "on" });
+  assert.equal(res.status, 303);
+  const id = /^\/plans\/([0-9a-f-]{36})$/.exec(res.headers.location)[1];
+  const v = w.view(id);
+  assert.deepEqual([v.kind, v.direct, v.kit.version, v.state], ["kit", true, "0.5.2", "splitting"]);
+  res = await w.post(w.pl, `/projects/${w.projectId}/plans`, { title: "끈 채로", intent: "발급" });
+  assert.equal(w.view(/([0-9a-f-]{36})$/.exec(res.headers.location)[1]).direct, false);
+
+  // Only an owner of every repo, and only from this site with the page's token.
+  assert.equal((await w.post(w.b, `/projects/${w.projectId}/plans`, { title: "t", intent: "i" })).status, 403);
+  assert.equal((await w.post(w.pl, `/projects/${w.projectId}/plans`, { title: "t", intent: "i" }, { origin: null })).status, 403);
+  assert.equal((await w.post(w.pl, `/projects/${w.projectId}/plans`, { title: "t", intent: "i" }, { csrf: null })).status, 403);
+});
+
+test("the repo split: waiting, writing, stopped with its reason and 다시 시도 for the PL only", async (t) => {
+  const w = await world(t);
+  const id = w.create();
+  let text = await w.page(id);
+  assert.ok(text.includes('<span class="pill run">나누기 대기</span> PL의 Mac이 가져가기를 기다립니다(보통 1분 안).'));
+  assert.ok(text.includes("PL의 Mac이 허브에 연결돼 있지 않습니다. 연결되면 이어서 합니다."));
+  assert.ok(text.includes("아직 제안이 없습니다. PL의 Office가 가져가면 몇 분 안에 여기에 보입니다."));
+  assert.ok(text.includes("<p class=\"muted wrap\">PL PL · kit 0.5.2</p>"));
+
+  const lease = w.kitPlans().splitNext(w.plBe, H);
+  text = await w.page(id);
+  assert.ok(text.includes('<span class="pill run">나누는 중</span> PL의 Office가 레포 나누기를 제안하고 있습니다.'));
+  assert.ok(text.includes("AI가 요청과 프로젝트 레포를 읽고 레포마다 할 몫과 순서를 정하고 있습니다."));
+
+  w.kitPlans().splitResult(w.plBe, H, id, lease.leaseId, lease.revision, { kind: "failed", reason: `레포를 읽지 못했습니다.\n${EVIL}` });
+  text = await w.page(id);
+  assert.ok(text.includes('<div class="callout"><p><b>레포를 읽지 못했습니다.</b></p><details><summary>자세한 이유</summary><div class="kittext">' + SAFE + "</div></details></div>"));
+  assert.ok(text.includes(">다시 시도</button>"));
+  const other = await w.page(id, w.b);
+  assert.ok(!other.includes(`/plans/${id}/retry`));
+  assert.ok(other.includes("PL이 다시 시도하면 이어집니다."));
+
+  assert.equal((await w.post(w.b, `/plans/${id}/retry`, hidden(text, `/plans/${id}/retry`))).status, 403);
+  const res = await w.post(w.pl, `/plans/${id}/retry`, hidden(text, `/plans/${id}/retry`));
+  assert.equal(res.status, 303);
+  assert.equal(w.view(id).state, "splitting");
+  // The same click again: the page as it is now, saying so.
+  const again = await w.post(w.pl, `/plans/${id}/retry`, hidden(text, `/plans/${id}/retry`));
+  assert.equal(again.headers.location, `/plans/${id}?changed=1`);
+  assert.ok((await w.page(id)).includes(CHANGED) === false);
+  assert.ok((await w.get(`/plans/${id}?changed=1`, w.pl)).text.includes(CHANGED));
+});
+
+test("E2, E6: the PL removes, adds and orders repos and presses 이대로 시작; others only read the proposal", async (t) => {
+  const w = await world(t);
+  const id = w.create();
+  w.propose(id, [{ repoId: w.fe, text: `발급 버튼 ${EVIL}` }]);
+  let text = await w.page(id);
+  assert.ok(text.includes('<span class="pill need">나누기 확인</span>'));
+  // The proposal first, ticked, then the project's other repos, not ticked; each with its executor (D14).
+  assert.ok(text.includes(`<legend>app-fe</legend><input type="hidden" name="row" value="${w.fe}"><div class="row"><label><input type="checkbox" name="repo" value="${w.fe}" checked> 이 레포 넣기</label><label class="order">순서 <select name="order-${w.fe}"><option value="1" selected>1</option><option value="2">2</option></select></label></div><label>이 레포에서 할 몫 <span class="muted">(500자까지 한 줄)</span><input name="text-${w.fe}" maxlength="500" value="발급 버튼 ${SAFE}"></label><p class="muted wrap">실행 Office: 담당 B</p>`));
+  assert.ok(text.includes(`<input type="checkbox" name="repo" value="${w.be}"> 이 레포 넣기`));
+  assert.ok(text.includes("<p class=\"muted wrap\">실행 Office: 담당 C · AI 제안에 없던 레포</p>"));
+  assert.ok(text.includes(">이대로 시작</button>"));
+  const other = await w.page(id, w.c);
+  assert.ok(!other.includes(`/plans/${id}/confirm`));
+  assert.ok(other.includes(`<li><p><b>app-fe</b> · 실행 Office: 담당 B</p><div class="kittext">발급 버튼 ${SAFE}</div></li>`));
+
+  const form = hidden(text, `/plans/${id}/confirm`);
+  const rows = (fields) => [["revision", form.revision], ["row", w.fe], ["row", w.be], ...fields];
+  // A ticked repo with no line: refused, and what was typed comes back.
+  let res = await w.post(w.pl, `/plans/${id}/confirm`, rows([["repo", w.fe], ["repo", w.be], ["text-fe", ""], [`text-${w.fe}`, "버튼"], [`text-${w.be}`, ""], [`order-${w.fe}`, "2"], [`order-${w.be}`, "1"]]));
+  assert.equal(res.status, 400);
+  assert.ok(res.text.includes("레포마다 할 몫을 1~500자 한 줄로 적어 주세요."));
+  assert.ok(res.text.includes(`<input name="text-${w.fe}" maxlength="500" value="버튼">`));
+  assert.ok(res.text.includes(`<select name="order-${w.be}"><option value="1" selected>`));
+  // Added app-be, put it first.
+  res = await w.post(w.pl, `/plans/${id}/confirm`, rows([["repo", w.fe], ["repo", w.be], [`text-${w.fe}`, "버튼"], [`text-${w.be}`, "API"], [`order-${w.fe}`, "2"], [`order-${w.be}`, "1"]]));
+  assert.equal(res.status, 303);
+  const v = w.view(id);
+  assert.deepEqual(v.shares.map((s) => [s.repo.name, s.text, s.stage]), [["app-be", "API", "starting"], ["app-fe", "버튼", "waiting"]]);
+  text = await w.page(id);
+  assert.ok(text.includes('<h3 id="share-' + v.shares[0].id + '">1. app-be</h3><p><span class="pill run">시작 대기</span></p><p class="muted wrap">실행 Office: 담당 C</p>'));
+  assert.ok(text.includes('<h3 id="share-' + v.shares[1].id + '">2. app-fe</h3><p><span class="pill">대기</span></p><p class="muted wrap">실행 Office: 담당 B</p>'));
+  assert.ok(text.includes("앞 레포 몫이 수락되면 시작합니다."));
+  assert.ok(text.includes("담당 C의 Mac이 허브에 연결돼 있지 않습니다. 연결되면 이어서 합니다."));
+  // A second click of 이대로 시작 shows the plan as it is now.
+  res = await w.post(w.pl, `/plans/${id}/confirm`, rows([["repo", w.fe], [`text-${w.fe}`, "버튼"]]));
+  assert.equal(res.status, 409);
+  assert.ok(res.text.includes(CHANGED));
+
+  // 직접 수행: every executor is the PL's Office (E6), in the proposal and in the boxes.
+  const direct = w.create(true);
+  w.propose(direct);
+  text = await w.page(direct);
+  assert.equal(count(text, "실행 Office: PL Office"), 2);
+  assert.ok(text.includes("PL PL · kit 0.5.2 · 직접 수행"));
+  w.kitPlans().confirmSplit(w.pl.member, direct, w.view(direct).revision, [{ repoId: w.be, text: "API" }, { repoId: w.fe, text: "버튼" }]);
+  assert.equal(count(await w.page(direct), "실행 Office: PL Office"), 2);
+});
+
+test("E3–E5, H5: the kit's words verbatim, the answer box and the buttons for the PL only, each step on the page", async (t) => {
+  const w = await world(t);
+  const id = w.running();
+  const cBe = w.linkOf(w.c, w.be);
+  const run = office(w, cBe);
+  let text = await w.page(id);
+  assert.ok(text.includes('<span class="pill run">시작하는 중</span>'));
+  assert.ok(text.includes("아직 kit의 말이 없습니다."));
+  assert.ok(text.includes("kit 세션을 시작하고 있습니다."));
+
+  const first = `크기: 중간 — 화면과 API가 함께 바뀝니다.\n  질문: 쿠폰은 한 번만 쓰나요? ${EVIL}`;
+  run.report(1, { stage: "talking", message: first, request: "/story 쿠폰을 한 번에 발급하고 싶어요." });
+  text = await w.page(id);
+  const share = w.view(id).shares[0];
+  assert.ok(text.includes(`<p class="kitwho">kit<span class="muted"> · 방금</span></p><div class="kittext">${first.replace(EVIL, SAFE)}</div>`), "kept exactly, escaped");
+  assert.ok(!text.includes(EVIL));
+  assert.ok(text.includes('<li class="office"><details><summary>Office가 kit에 보낸 요청<span class="muted"> · 방금</span></summary><div class="kittext">/story 쿠폰을 한 번에 발급하고 싶어요.</div></details></li>'));
+  assert.ok(text.includes('<span class="pill need">kit 대화</span>'));
+  assert.ok(text.includes('<li class="kitshare asks">'));
+  assert.ok(text.includes(`<label for="answer-${share.id}"><span class="vh">app-be kit에 보낼 </span><span>답 <span class="muted">(4000자까지)</span></span></label><textarea id="answer-${share.id}" name="text" rows="5" maxlength="4000" required>\n</textarea><div class="row"><button>보내기</button></div>`));
+  // H5: the executor and everyone else only watch.
+  for (const who of [w.c, w.b, w.admin]) {
+    const seen = await w.page(id, who);
+    assert.equal(count(seen, `/shares/${share.id}/`), 0, who.member.name);
+    assert.ok(seen.includes("PL PL의 답을 기다립니다."));
+    assert.ok(seen.includes('<span class="pill run">kit 대화</span>'));
+  }
+  const sendPath = `/plans/${id}/shares/${share.id}/send`;
+  assert.equal((await w.post(w.c, sendPath, { turn: "1", text: "제가 답합니다" })).status, 403);
+  assert.equal((await w.post(w.pl, sendPath, { turn: "1", text: "x" }, { origin: null })).status, 403);
+  assert.equal((await w.post(w.pl, sendPath, { turn: "1", text: "x" }, { csrf: null })).status, 403);
+
+  // 보내기 (E4): the answer goes to the Office; the box is gone until the kit speaks again.
+  let res = await w.post(w.pl, sendPath, { ...hidden(text, sendPath), text: `한 번만 씁니다.\n${EVIL}` });
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.location, `/plans/${id}#share-${share.id}`);
+  text = await w.page(id);
+  assert.ok(text.includes(`<p class="kitwho">PL PL · 답<span class="muted"> · 방금</span></p><div class="kittext">한 번만 씁니다.\n${SAFE}</div>`));
+  assert.ok(text.includes("kit가 쓰고 있습니다."));
+  assert.ok(!text.includes(sendPath));
+  // The same page sent again: the plan moved on, and the typed words are not lost.
+  res = await w.post(w.pl, sendPath, { turn: "1", text: "다시 보낸 답" });
+  assert.equal(res.status, 409);
+  assert.ok(res.text.includes(CHANGED));
+  assert.ok(res.text.includes('<p>보내지 못한 글</p><div class="kittext">다시 보낸 답</div>'));
+
+  // The plan (E4): shown whole, 계획 승인 bound to the text shown, and 보내기 to ask for changes.
+  const planText = "# Story: 쿠폰 발급\n\n## What the person will see\n- E1. 쿠폰을 받는다\n\nStatus: Draft\n";
+  run.report(2, { stage: "plan", message: "계획을 썼습니다. 승인해 주세요.", plan: { path: "docs/stories/coupon.md", text: planText } });
+  text = await w.page(id);
+  assert.ok(text.includes(`<div class="kitdoc"><h4>kit가 쓴 계획 <code class="wrap">docs/stories/coupon.md</code></h4><div class="kittext">${planText}</div></div>`));
+  assert.ok(text.includes("kit가 계획을 썼습니다. 읽고 [계획 승인]을 누르거나, 고칠 점을 적어 보내세요."));
+  const approvePath = `/plans/${id}/shares/${share.id}/approve`;
+  const approve = hidden(text, approvePath);
+  assert.deepEqual(Object.keys(approve).sort(), ["hash", "turn"]);
+  assert.ok(text.includes(">계획 승인</button>"));
+  assert.ok(text.includes(sendPath));
+  assert.equal(count(await w.page(id, w.c), approvePath), 0);
+  res = await w.post(w.pl, approvePath, { ...approve, hash: "0".repeat(64) });
+  assert.equal(res.headers.location, `/plans/${id}?changed=1`, "another plan text");
+  res = await w.post(w.pl, approvePath, approve);
+  assert.equal(res.status, 303);
+  text = await w.page(id);
+  assert.ok(text.includes('<p class="kitwho">PL PL · 계획 승인<span class="muted"> · 방금</span></p><div class="kittext">승인</div>'));
+  assert.match(text, /<li>계획 승인: PL PL · [^<]+<\/li>/);
+  // From 계획 승인 the box says 만들고 확인 while the kit builds (E4); no form until the kit's turn ends.
+  assert.ok(text.includes('<span class="pill run">만들고 확인</span>'));
+  assert.ok(text.includes("kit가 쓰고 있습니다."));
+  assert.equal(count(text, approvePath), 0);
+  assert.equal(count(text, sendPath), 0);
+  assert.ok(text.includes("<summary>kit가 쓴 계획 보기</summary>"), "the approved plan is folded");
+
+  // Building: a kit that stops to ask while it builds gets 보내기 again; then the final review (E5) with its three calls.
+  run.report(3, { stage: "building", message: "작은 작업(바로 진행): 지금 → 바뀐 뒤\n테스트 이름을 정해 주세요." });
+  text = await w.page(id);
+  assert.ok(text.includes('<span class="pill need">만들고 확인</span>'));
+  assert.ok((await w.page(id, w.c)).includes('<span class="pill run">만들고 확인</span>'));
+  assert.ok(text.includes("작은 작업(바로 진행): 지금 → 바뀐 뒤\n테스트 이름을 정해 주세요."));
+  assert.ok(text.includes("<summary>kit가 쓴 계획 보기</summary>"));
+  assert.equal((await w.post(w.pl, sendPath, { turn: "3", text: "coupon-issue로 해 주세요." })).status, 303);
+  const reviewText = "# 최종 리뷰\n\n## 의도\n## 해 보기\n## 결정\n## 근거\n## 사람이 정할 것\n## 확인하지 못한 것\n\nStatus: Draft\n";
+  run.report(4, { stage: "review", message: `최종 리뷰를 썼습니다. ${EVIL}`, review: { path: "docs/stories/coupon.review.md", text: reviewText } });
+  text = await w.page(id);
+  assert.ok(text.includes(`<h4>kit의 최종 리뷰 <code class="wrap">docs/stories/coupon.review.md</code></h4><div class="kittext">${reviewText}</div>`));
+  const reviewPath = `/plans/${id}/shares/${share.id}/review`;
+  for (const label of [">수락</button>", 'name="verdict" value="fix">고쳐서 수락</button>', 'name="verdict" value="redirect">방향이 다름</button>']) assert.ok(text.includes(label), label);
+  assert.ok(!text.includes(sendPath), "the final review is answered only with its three calls");
+  assert.equal(count(await w.page(id, w.b), reviewPath), 0);
+  // 고쳐서 수락 with no note: refused, and the page says why.
+  res = await w.post(w.pl, reviewPath, { turn: "4", verdict: "fix", note: " " });
+  assert.equal(res.status, 400);
+  assert.ok(res.text.includes('role="alert"'));
+  res = await w.post(w.pl, reviewPath, { turn: "4", verdict: "fix", note: "버튼 글자를 키워 주세요." });
+  assert.equal(res.status, 303);
+  text = await w.page(id);
+  assert.ok(text.includes('<p class="kitwho">PL PL · 고쳐서 수락<span class="muted"> · 방금</span></p><div class="kittext">고쳐서 수락: 버튼 글자를 키워 주세요.</div>'));
+  run.report(5, { stage: "review", message: "고쳤습니다.", review: { path: "docs/stories/coupon.review.md", text: reviewText } });
+  res = await w.post(w.pl, reviewPath, { turn: "5", verdict: "accept" });
+  assert.equal(res.status, 303);
+  run.report(6, { stage: "accepted", message: "수락을 기록했습니다.", commit: SHA });
+  text = await w.page(id);
+  assert.ok(text.includes(`<p>수락됨 · 커밋 <code>${SHA.slice(0, 12)}</code></p><p>실행 Office가 머지하고 있습니다.</p>`));
+  assert.ok(text.includes("<summary>kit 대화 보기</summary>"));
+  assert.match(text, /<li>최종 리뷰 판단: 수락 · PL PL · [^<]+<\/li>/);
+  // The next share starts (E5).
+  const fe = w.view(id).shares[1];
+  assert.equal(fe.stage, "starting");
+  assert.ok(text.includes('<h3 id="share-' + fe.id + '">2. app-fe</h3><p><span class="pill run">시작 대기</span></p>'));
+});
+
+test("a share button acts only on its own plan's shares: another plan's share is answered as unknown and stays as it was (R6)", async (t) => {
+  const w = await world(t);
+  const a = w.running();
+  const b = w.running();
+  const run = office(w, w.linkOf(w.c, w.be));
+  run.report(1, { stage: "talking", message: "질문입니다.", request: "/story 쿠폰" });
+  const leased = run.lease.share.shareId;
+  const own = [a, b].find((id) => w.view(id).shares.some((s) => s.id === leased));
+  const other = own === a ? b : a;
+  const before = JSON.stringify(w.view(own));
+  for (const action of ["send", "approve", "review", "retry"]) {
+    const res = await w.post(w.pl, `/plans/${other}/shares/${leased}/${action}`, { turn: "1", text: "다른 기획에서", verdict: "accept", hash: "x" });
+    assert.equal(res.status, 404, action);
+  }
+  assert.equal(JSON.stringify(w.view(own)), before, "nothing changed");
+  const res = await w.post(w.pl, `/plans/${own}/shares/${leased}/send`, { turn: "1", text: "제 기획에서" });
+  assert.equal(res.status, 303, "its own plan's page still answers");
+});
+
+test("E9: a share's executor with the Mac off says so on that repo's box, with the last beat; on again, it is gone", async (t) => {
+  let skew = 0;
+  const w = await world(t, { storeNow: () => Date.now() + skew });
+  const id = w.running();
+  skew = -5 * 60_000;
+  const started = w.store.startMac("C의 Mac");
+  w.store.approveMac(w.c.member, started.userCode);
+  const mac = w.store.mac(w.store.pollMac(started.deviceCode).macToken);
+  w.store.macHeartbeat(mac, "idle", null);
+  assert.ok(5 * 60_000 > MAC_OFFLINE_MS);
+  skew = 0;
+  const off = "<p>담당 C의 Mac이 꺼져 있습니다(마지막 확인 5분 전). 켜지면 이어서 합니다.</p>";
+  let text = await w.page(id);
+  assert.ok(text.includes(off));
+  assert.equal(count(text, "Mac이 꺼져 있습니다"), 1, "only the box of the share it runs");
+  assert.ok((await w.page(id, w.b)).includes(off));
+  w.store.macHeartbeat(mac, "idle", null);
+  text = await w.page(id);
+  assert.ok(!text.includes("꺼져 있습니다"));
+  assert.ok(text.includes("담당 C의 Office에 app-be가 연결되지 않았습니다. 그 Mac의 Office에 이 레포를 연결해야 이어집니다."));
+  w.linkOf(w.c, w.be);
+  assert.ok((await w.page(id)).includes("담당 C의 Office가 가져가기를 기다립니다(보통 1분 안)."));
+});
+
+test("a stopped share says why and how to go on; 다시 하기 is the PL's; cancel stops the plan", async (t) => {
+  const w = await world(t);
+  const id = w.running();
+  const run = office(w, w.linkOf(w.c, w.be));
+  run.report(1, { stage: "talking", message: "질문?" });
+  const share = w.view(id).shares[0];
+  await w.post(w.pl, `/plans/${id}/shares/${share.id}/send`, { turn: "1", text: "답입니다." });
+  run.report(2, { stage: "failed", reason: `claude가 멈췄습니다.\n${EVIL}` });
+  let text = await w.page(id);
+  assert.ok(text.includes('<span class="pill stop">멈춤</span>'));
+  assert.ok(text.includes('<span class="pill run">진행 중</span> 1. app-be 레포 몫이 멈췄습니다.'));
+  assert.ok(text.includes(`<div class="callout"><p><b>claude가 멈췄습니다.</b></p><details><summary>자세한 이유</summary><div class="kittext">${SAFE}</div></details></div>`));
+  assert.ok(text.includes("다시 하면 멈춘 단계부터 이어서 합니다. 보낸 답은 대화에 남아 있습니다."));
+  assert.ok(text.includes('<div class="kittext">답입니다.</div>'), "the answer stays");
+  assert.ok((await w.page(id, w.c)).includes("PL이 다시 하면 이어집니다."));
+  const retry = `/plans/${id}/shares/${share.id}/retry`;
+  assert.equal((await w.post(w.c, retry, hidden(text, retry))).status, 403);
+  assert.equal((await w.post(w.pl, retry, hidden(text, retry))).status, 303);
+  assert.equal(w.view(id).shares[0].stage, "talking");
+
+  text = await w.page(id);
+  const cancel = hidden(text, `/plans/${id}/cancel`);
+  assert.equal((await w.post(w.pl, `/plans/${id}/cancel`, cancel)).status, 400, "the box must be ticked");
+  assert.equal((await w.post(w.pl, `/plans/${id}/cancel`, { ...cancel, confirm: "yes" })).status, 303);
+  text = await w.page(id);
+  assert.ok(text.includes('<span class="pill done">취소됨</span> 취소됐습니다.'));
+  assert.equal(count(text, "<form"), 0);
+});
+
+test("plans made before the kit keep their own page on a Hub with kit plans", async (t) => {
+  const w = await world(t);
+  const old = w.plans.createPlan(w.pl.member, { projectId: w.projectId, title: "옛 기획", intent: "옛 방식", risk: "normal" }).planId;
+  const text = await w.page(old);
+  assert.ok(text.includes("위험도 보통"));
+  assert.ok(!text.includes("kit 0.5.2"));
+});
+
+test("F4: kit plans show on the board's 기획 중 column, in the PL's 확인할 것 when the PL must act, and under /me 내가 쓰는 Story", async (t) => {
+  const w = await world(t);
+  const needs = (text) => /<section class="needs" aria-labelledby="needs">([\s\S]*?)<\/section>/.exec(text)?.[1] ?? "";
+  const board = async (who = w.pl, path = "/") => (await w.get(path, who)).text;
+  const card = (id, word, tone, repo) =>
+    `<li class="scard draft"><p class="kind">웹 기획</p><a class="stitle" href="/plans/${id}">쿠폰 발급</a><p><span class="pill ${tone}">${word}</span></p>${repo ? `<p class="sprog">${repo} 레포 몫</p>` : ""}<p class="speople">`;
+  const row = (id, word, tone, why, repo) =>
+    `<li><p class="ghead"><span class="pill ${tone}">${word}</span><span class="count">1</span><span class="gwhy">${why}</span></p><p class="glinks"><a href="/plans/${id}"><b>쿠폰 발급</b>${repo ? ` <span class="muted">${repo}</span>` : ""}</a></p></li>`;
+  const mine = (id, word, tone, where) =>
+    `<section><h2>내가 쓰는 Story</h2><ul class="work"><li><p><a href="/plans/${id}">쿠폰 발급</a> <span class="pill ${tone}">${word}</span></p><p class="muted">${where}</p></li></ul></section>`;
+
+  // The split is being written: on the board, nothing asked of anyone yet.
+  const id = w.create();
+  let text = await board();
+  assert.ok(text.includes('<div class="stage" data-stage="planning"><h3><span>기획 중</span><span>1</span></h3>'));
+  assert.ok(text.includes(card(id, "나누기 대기", "run")));
+  assert.ok(!needs(text).includes(`/plans/${id}`));
+  assert.ok((await w.get("/me", w.pl)).text.includes(mine(id, "나누기 대기", "run", "쿠폰 개편")));
+
+  // The split waits for 이대로 시작: the PL is asked; anyone else only watches it.
+  w.propose(id);
+  text = await board();
+  assert.ok(text.includes(card(id, "나누기 확인", "need")));
+  assert.ok(needs(text).includes(row(id, "나누기 확인", "need", "레포 나누기 제안이 나왔습니다. 기획 화면에서 확인하고 [이대로 시작]을 누르세요.")));
+  text = await board(w.b);
+  assert.ok(text.includes(card(id, "나누기 확인", "run")));
+  assert.ok(!needs(text).includes(`/plans/${id}`));
+  assert.ok(!(await w.get("/me", w.b)).text.includes("내가 쓰는 Story"), "only the PL's own plans");
+  assert.ok(!(await board(w.b, "/?mine=1")).includes(`/plans/${id}`), "내 Story만 keeps only the viewer's");
+
+  // 이대로 시작: the first share waits for its Office.
+  w.kitPlans().confirmSplit(w.pl.member, id, w.view(id).revision, [{ repoId: w.be, text: "발급 API" }, { repoId: w.fe, text: "발급 버튼" }]);
+  assert.ok((await board()).includes(card(id, "시작 대기", "run", "app-be")));
+  const run = office(w, w.linkOf(w.c, w.be));
+  const share = w.view(id).shares[0].id;
+  text = await board();
+  assert.ok(text.includes(card(id, "시작하는 중", "run", "app-be")));
+  assert.ok(!needs(text).includes(`/plans/${id}`));
+
+  // The kit asks, writes a plan, writes its final review: each waits for the PL, said on the board and on /me.
+  run.report(1, { stage: "talking", message: "질문?" });
+  text = await board();
+  assert.ok(text.includes(card(id, "kit 대화", "need", "app-be")));
+  assert.ok(needs(text).includes(row(id, "kit 대화", "need", "kit가 답을 기다립니다. 기획 화면에서 답을 적어 보내세요.", "app-be")));
+  assert.ok((await board(w.c)).includes(card(id, "kit 대화", "run", "app-be")));
+  assert.ok((await w.get("/me", w.pl)).text.includes(mine(id, "kit 대화", "need", "쿠폰 개편 · app-be 레포 몫")));
+  text = await board(w.pl, "/tasks");
+  assert.ok(text.includes(`<li class="card need"><a class="title" href="/plans/${id}">쿠폰 발급</a><p><span class="pill need">kit 대화</span></p>`));
+  assert.ok(needs(text).includes(`/plans/${id}`), "확인할 것 on the Task board too");
+
+  w.kitPlans().send(w.pl.member, share, 1, "한 번만 씁니다.");
+  text = await board();
+  assert.ok(text.includes(card(id, "kit 대화", "run", "app-be")), "the kit's turn: nothing asked");
+  assert.ok(!needs(text).includes(`/plans/${id}`));
+  run.report(2, { stage: "plan", message: "계획입니다.", plan: { path: "docs/stories/coupon.md", text: "# Story\n\nStatus: Draft\n" } });
+  text = await board();
+  assert.ok(needs(text).includes(row(id, "계획 승인 대기", "need", "kit가 계획을 썼습니다. 기획 화면에서 읽고 [계획 승인]을 누르세요.", "app-be")));
+  w.kitPlans().send(w.pl.member, share, 2, "고쳐 주세요.");
+  run.report(3, { stage: "review", message: "최종 리뷰입니다.", review: { path: "docs/stories/coupon.review.md", text: "# 최종 리뷰\n\nStatus: Draft\n" } });
+  text = await board();
+  assert.ok(needs(text).includes(row(id, "최종 리뷰", "need", "kit의 최종 리뷰가 나왔습니다. 기획 화면에서 읽고 수락, 고쳐서 수락, 방향이 다름 중에서 답하세요.", "app-be")));
+
+  // A stopped share and a stopped split come first, as stopped.
+  w.kitPlans().review(w.pl.member, share, 3, "fix", "글자를 키워 주세요.");
+  run.report(4, { stage: "failed", reason: "claude가 멈췄습니다." });
+  const split = w.create();
+  const lease = w.kitPlans().splitNext(w.plBe, H);
+  w.kitPlans().splitResult(w.plBe, H, split, lease.leaseId, lease.revision, { kind: "failed", reason: "AI의 답을 읽지 못했습니다." });
+  text = await board();
+  assert.ok(text.includes(card(id, "멈춤", "stop", "app-be")));
+  const box = needs(text);
+  assert.ok(box.includes('<li><p class="ghead"><span class="pill stop">멈춤</span><span class="count">2</span></p>'), "one row, two reasons");
+  assert.ok(box.includes(`<a href="/plans/${id}"><b>쿠폰 발급</b> <span class="muted">app-be</span></a><a href="/plans/${split}"><b>쿠폰 발급</b></a>`));
+  assert.ok((await board(w.b)).includes(card(id, "멈춤", "stop", "app-be")));
+
+  // A cancelled plan leaves the board and /me.
+  w.kitPlans().cancel({ member: w.pl.member }, id, w.view(id).revision);
+  w.kitPlans().cancel({ member: w.pl.member }, split, w.view(split).revision);
+  text = await board();
+  assert.ok(!text.includes(`/plans/${id}`) && !text.includes(`/plans/${split}`));
+  assert.ok(!(await w.get("/me", w.pl)).text.includes("내가 쓰는 Story"));
+});
+
+test("F7: a failed merge of an accepted share stays on the board, in the PL's 확인할 것 and on /me as 머지 실패, even once the plan is done", async (t) => {
+  const w = await world(t);
+  const needs = (text) => /<section class="needs" aria-labelledby="needs">([\s\S]*?)<\/section>/.exec(text)?.[1] ?? "";
+  const board = async (who = w.pl, path = "/") => (await w.get(path, who)).text;
+  const card = (id, word, tone, repo) =>
+    `<li class="scard draft"><p class="kind">웹 기획</p><a class="stitle" href="/plans/${id}">쿠폰 발급</a><p><span class="pill ${tone}">${word}</span></p><p class="sprog">${repo} 레포 몫</p><p class="speople">`;
+  const row = (id, word, tone, why, repo) =>
+    `<li><p class="ghead"><span class="pill ${tone}">${word}</span><span class="count">1</span><span class="gwhy">${why}</span></p><p class="glinks"><a href="/plans/${id}"><b>쿠폰 발급</b> <span class="muted">${repo}</span></a></p></li>`;
+  const mine = (id, word, tone, where) =>
+    `<li><p><a href="/plans/${id}">쿠폰 발급</a> <span class="pill ${tone}">${word}</span></p><p class="muted">${where}</p></li>`;
+  const MERGE = "수락한 레포 몫의 머지가 실패했습니다. 기획 화면에서 이유를 읽고 다시 하기를 누르세요.";
+  const ANSWER = "kit가 답을 기다립니다. 기획 화면에서 답을 적어 보내세요.";
+
+  // app-be is accepted; app-fe starts and its kit asks the PL.
+  const id = w.running();
+  const cBe = w.linkOf(w.c, w.be);
+  const be = office(w, cBe);
+  be.report(1, { stage: "review", message: "최종 리뷰입니다.", review: { path: "docs/stories/coupon.review.md", text: "# 최종 리뷰\n\nStatus: Draft\n" } });
+  w.kitPlans().review(w.pl.member, be.lease.share.shareId, 1, "accept", null);
+  be.report(2, { stage: "accepted", message: "수락했습니다.", commit: SHA });
+  const fe = office(w, w.linkOf(w.b, w.fe));
+  fe.report(1, { stage: "talking", message: "질문?" });
+  assert.ok((await board()).includes(card(id, "kit 대화", "need", "app-fe")));
+
+  // app-be's merge fails: the card says so whatever app-fe is at, and 확인할 것 has both, the stopped merge first.
+  w.kitPlans().merged(cBe, H, be.lease.share.shareId, be.lease.leaseId, { kind: "failed", reason: "CI가 실패했습니다." });
+  let text = await board();
+  assert.ok(text.includes(card(id, "머지 실패", "stop", "app-be")));
+  let box = needs(text);
+  assert.ok(box.includes(row(id, "머지 실패", "stop", MERGE, "app-be")));
+  assert.ok(box.includes(row(id, "kit 대화", "need", ANSWER, "app-fe")));
+  assert.ok(box.indexOf("머지 실패") < box.indexOf("kit 대화"));
+  assert.ok((await board(w.b)).includes(card(id, "머지 실패", "stop", "app-be")), "stopped for anyone who looks");
+  assert.ok(!needs(await board(w.b)).includes(`/plans/${id}`), "only the PL is asked");
+  assert.ok((await w.get("/me", w.pl)).text.includes(mine(id, "머지 실패", "stop", "쿠폰 개편 · app-be 레포 몫")));
+  text = await board(w.pl, "/tasks");
+  assert.ok(text.includes(`<li class="card stop"><a class="title" href="/plans/${id}">쿠폰 발급</a><p><span class="pill stop">머지 실패</span></p>`));
+
+  // app-fe is accepted too: the plan is done, and its failed merge still waits for the PL.
+  w.kitPlans().send(w.pl.member, fe.lease.share.shareId, 1, "한 번만 씁니다.");
+  fe.report(2, { stage: "review", message: "최종 리뷰입니다.", review: { path: "docs/stories/coupon.review.md", text: "# 최종 리뷰\n\nStatus: Draft\n" } });
+  w.kitPlans().review(w.pl.member, fe.lease.share.shareId, 2, "accept", null);
+  fe.report(3, { stage: "accepted", message: "수락했습니다.", commit: "2".repeat(40) });
+  assert.equal(w.view(id).state, "done");
+  text = await board();
+  assert.ok(text.includes(card(id, "머지 실패", "stop", "app-be")));
+  box = needs(text);
+  assert.ok(box.includes(row(id, "머지 실패", "stop", MERGE, "app-be")));
+  assert.ok(!box.includes("kit 대화"));
+  assert.ok((await w.get("/me", w.pl)).text.includes(mine(id, "머지 실패", "stop", "쿠폰 개편 · app-be 레포 몫")));
+
+  // 다시 하기: the merge is the Office's again, and the done plan leaves the board and /me.
+  const s = w.view(id).shares[0];
+  w.kitPlans().retryShare(w.pl.member, s.id, s.turn);
+  text = await board();
+  assert.ok(!text.includes(`/plans/${id}`));
+  assert.ok(!(await w.get("/me", w.pl)).text.includes(`/plans/${id}`));
+});

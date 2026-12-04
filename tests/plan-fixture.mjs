@@ -170,6 +170,54 @@ export function fakePlanLink(repoId, calls, name = repoId) {
       if (story.state === "cancelled") throw hubError(409, "STATE");
       story.state = "cancelled";
     },
+    // A kit plan's repo split (hub-story-runs-on-kit D4): recorded in `kitCalls`, not `calls`, so that tests of the
+    // old plan routes see the calls they did. `kitLease` is what `kitSplitNext` answers until a result is taken.
+    kitLease: null,
+    kitCalls: [],
+    async kitSplitNext() {
+      link.kitCalls.push(["kitSplitNext"]);
+      await link.on.kitSplitNext?.();
+      return link.kitLease;
+    },
+    async kitSplitHeartbeat(planId, leaseId) {
+      link.kitCalls.push(["kitSplitHeartbeat", planId, leaseId]);
+      await link.on.kitSplitHeartbeat?.();
+    },
+    async kitSplitResult(planId, leaseId, revision, r) {
+      link.kitCalls.push(["kitSplitResult", planId, leaseId, revision, r]);
+      await link.on.kitSplitResult?.(r);
+      link.kitLease = null;
+    },
+    // A kit share (hub-story-runs-on-kit T7): recorded in `shareCalls`. `kitShare` is what `kitShareNext` answers.
+    kitShare: null,
+    shareCalls: [],
+    async kitShareNext() {
+      link.shareCalls.push(["kitShareNext"]);
+      await link.on.kitShareNext?.();
+      return link.kitShare;
+    },
+    async kitShareHeartbeat(shareId, leaseId) {
+      link.shareCalls.push(["kitShareHeartbeat", shareId, leaseId]);
+      await link.on.kitShareHeartbeat?.();
+      const s = link.kitShare?.share;
+      return { turn: s?.turn ?? 0, waitingOn: s?.waitingOn ?? null, work: s?.work ?? "wait" };
+    },
+    async kitShareReport(shareId, leaseId, turn, r) {
+      link.shareCalls.push(["kitShareReport", shareId, leaseId, turn, r]);
+      await link.on.kitShareReport?.(r);
+    },
+    async kitShareProgress(shareId, leaseId, turn, stage) {
+      link.shareCalls.push(["kitShareProgress", shareId, leaseId, turn, stage]);
+      await link.on.kitShareProgress?.(stage);
+    },
+    async kitShareMerged(shareId, leaseId, r) {
+      link.shareCalls.push(["kitShareMerged", shareId, leaseId, r]);
+      await link.on.kitShareMerged?.(r);
+    },
+    async kitFiles(commit) {
+      link.shareCalls.push(["kitFiles", commit]);
+      return null;
+    },
   };
   return link;
 }

@@ -7,6 +7,7 @@ import type { HubTls } from "./tls.ts";
 import * as page from "./pages.ts";
 import * as storyPages from "./story-pages.ts";
 import * as planPages from "./plan-pages.ts";
+import * as kitPlanPages from "./kit-plan-pages.ts";
 import * as boardPages from "./board-pages.ts";
 import { safePath } from "./paths.ts";
 import { COPY_SCRIPT } from "./copy-script.ts";
@@ -18,6 +19,8 @@ import type { StoryBoard } from "./story-store.ts";
 import type { PlanBoard } from "./plan-store.ts";
 import { PLAN_LIMITS } from "./plan-protocol.ts";
 import { deviceLabel, normalizeEmail } from "./account.ts";
+import type { KitLine } from "./kit.ts";
+import type { KitPlanBoard } from "./kit-plan-store.ts";
 
 export type HubListen =
   | { kind: "tls"; tls: HubTls; host: string; port: number; names: string[] }
@@ -35,6 +38,13 @@ export type HubServerConfig = {
   /** The Office commit the Macs follow (office-in-container E3): told in each heartbeat answer and compared on the Mac
    * rows of /mac and /team. Absent: the installer's; null: none. */
   officeCommit?: string | null;
+  /** The kit new Stories run on (hub-story-runs-on-kit E1, E8): the new Story page says its version and the latest
+   * refusal. Absent: the page says nothing about a kit, as before the kit. */
+  kit?: { line(): KitLine };
+  /** The PL's kit plans (hub-story-runs-on-kit T2, T3), on the same database as `board`: what new Stories become. With
+   * them the new Story page starts a kit plan and `/plans/<id>` shows a kit plan's page; plans made before stay on the
+   * old pages. Absent, the Hub has none. */
+  kitPlans?: KitPlanBoard;
 };
 export type HubServer = { url: string; port: number; close(): Promise<void> };
 export const FORM_LIMIT = 64 * 1024;
@@ -60,7 +70,7 @@ const ID = "([0-9a-f-]{36})";
  * 4000-character answers (about 108 KB): only these two forms read up to 1 MiB, on a hub with plans. Every other form keeps FORM_LIMIT.
  */
 export const PLAN_FORM_LIMIT = 1024 * 1024;
-const PLAN_FORMS = new RegExp(`^/(?:projects/${ID}/plans|plans/${ID}/answer)$`);
+const PLAN_FORMS = new RegExp(`^/(?:projects/${ID}/plans|plans/${ID}/(?:answer|confirm))$`);
 const ANSWER_IDS = Array.from({ length: PLAN_LIMITS.questionsPerRound }, (_, i) => `Q${i + 1}`);
 const HEADERS = {
   "content-security-policy":
@@ -147,6 +157,8 @@ const fail404 = (message: string): never => {
 };
 /** The plan board's own words for the same refusal, on the page that comes before it. */
 const NEW_STORY_FORBIDDEN = "프로젝트의 모든 레포 담당자만 새 Story를 만들 수 있습니다.";
+/** A revision or a turn from a form: a whole number, or NaN, which the boards refuse as INVALID after their permission check. */
+const revisionOf = (raw: string) => (/^\d+$/.test(raw) ? Number(raw) : Number.NaN);
 
 export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string) => LinkHandler): Promise<HubServer> {
   let hosts = new Set<string>(),
@@ -272,7 +284,7 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
     const token = cookie(req) as string;
     res.setHeader("set-cookie", `${COOKIE}=${token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${COOKIE_AGE}`);
     // The limit is chosen by the route before a byte is read; the Origin check above has already run.
-    const limit = c.board && c.plans && PLAN_FORMS.test(path) ? PLAN_FORM_LIMIT : FORM_LIMIT;
+    const limit = c.board && (c.plans || c.kitPlans) && PLAN_FORMS.test(path) ? PLAN_FORM_LIMIT : FORM_LIMIT;
     const form = post ? new URLSearchParams(await readBody(req, limit)) : new URLSearchParams();
     const f = (key: string) => form.get(key) ?? "";
     if (post && !same(f("csrf"), s.csrf)) throw new HubError("CSRF", 403, "화면을 새로 고친 뒤 다시 시도해주세요.");
@@ -320,6 +332,27 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
       ...(gated ? { gated: true } : {}),
     });
     const live = (): page.Chrome => ({ ...chrome(), live: true });
+    /** A kit plan's page as the viewer sees it now, with the PL's and each executor's Mac (E9). */
+    const kitPage = (id: string, o: { changed: boolean; error?: string; kept?: kitPlanPages.KitKept }) => {
+      const v = c.kitPlans!.plan({ member: me }, id);
+      const macs = new Map([v.pl.id, ...v.shares.map((x) => x.executor.id)].map((who) => [who, c.store.macBadge(who)] as const));
+      const reached = new Map<string, Set<string>>();
+      const reach = (who: string) => reached.get(who) ?? reached.set(who, c.store.reachableRepos(who)).get(who)!;
+      const unreached = new Set(v.shares.filter((x) => !reach(x.executor.id).has(x.repo.id)).map((x) => x.id));
+      return kitPlanPages.kitPlanPage(me, s.csrf, v, { macs, unreached, ...o }, live());
+    };
+    /**
+     * A kit plan action the Hub refused. A mistake in what was typed: the page with the reason and the typed text back
+     * in its box. A second click or an older tab (the plan moved on): the page as it is now, saying so, with the typed
+     * text kept when there was any. Anything else is the error page.
+     */
+    const kitRefused = (error: unknown, id: string, kept?: kitPlanPages.KitKept) => {
+      if (!(error instanceof HubError)) throw error;
+      if (error.code === "INVALID") return html(res, 400, kitPage(id, { changed: false, error: error.message, kept }));
+      if (error.code !== "STALE" && error.code !== "STATE") throw error;
+      const typed = !!kept && (kept.split !== undefined || !!kept.answer?.trim() || !!kept.note?.trim());
+      return typed ? html(res, 409, kitPage(id, { changed: true, kept })) : redirect(res, `/plans/${id}?changed=1`);
+    };
     // M9: the member's own sign-ins.
     if (!post && path === "/account") return html(res, 200, page.account(me, s.csrf, s.deviceId, c.store.account(me.id), chrome()));
     if (post && path === "/account/logout-others") {
@@ -356,6 +389,7 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
           const v = {
             projects,
             plans: plans ? projects.flatMap((p) => plans.projectPlans(p.project.id)) : [],
+            kitPlans: c.kitPlans ? projects.flatMap((p) => c.kitPlans!.projectPlans(p.project.id)) : [],
             badges: c.store.macBadges(),
             mine: url.searchParams.get("mine") === "1",
             cancelled: url.searchParams.get("cancelled") === "1",
@@ -372,6 +406,7 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
             macNudge: install !== null && ch.mac?.state === "none",
             wait: c.store.macWait(me.id),
             ...(c.plans ? { plans: c.plans.myPlans(me.id) } : {}),
+            ...(c.kitPlans ? { kitPlans: c.kitPlans.myPlans(me.id) } : {}),
           };
           return html(res, 200, storyPages.home(me, s.csrf, work, o, { ...ch, live: true }));
         }
@@ -399,8 +434,11 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
           if ((m = new RegExp(`^/projects/${ID}/new-story$`).exec(path))) {
             const project = projectOf(m[1]);
             if (!board.ownsProject(me.id, project.id)) throw new HubError("FORBIDDEN", 403, NEW_STORY_FORBIDDEN);
-            return html(res, 200, planPages.newStoryPage(me, s.csrf, project, chrome()));
+            if (c.kitPlans) return html(res, 200, kitPlanPages.newKitStoryPage(me, s.csrf, project, chrome(), { kit: c.kit?.line() }));
+            return html(res, 200, planPages.newStoryPage(me, s.csrf, project, chrome(), { kit: c.kit?.line() }));
           }
+          if ((m = new RegExp(`^/plans/${ID}$`).exec(path)) && c.kitPlans?.has(m[1]))
+            return html(res, 200, kitPage(m[1], { changed: url.searchParams.get("changed") === "1" }));
           if ((m = new RegExp(`^/plans/${ID}$`).exec(path))) {
             const v = c.plans.plan(actor, m[1]);
             const reached = c.store.reachableRepos(v.pl.id);
@@ -420,7 +458,7 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
           const taskBoard = lane ? boardPages.storyTaskBoard(lane, c.store.macBadges(), me) : null;
           const approve = board.approvalView(actor, v.id);
           const devCard = board.devCard(actor, v.id);
-          return html(res, 200, storyPages.storyPage(me, s.csrf, v, { upload: board.storyUpload(v.id), board: taskBoard, finish: board.storyFinish(v.id), approve, dev: devCard }, live()));
+          return html(res, 200, storyPages.storyPage(me, s.csrf, v, { upload: board.storyUpload(v.id), board: taskBoard, finish: board.storyFinish(v.id), approve, dev: devCard, oldWay: board.oldWayStopped(v.id) }, live()));
         }
         if ((m = new RegExp(`^/tasks/${ID}$`).exec(path))) {
           const d = board.taskDetail(actor, m[1]);
@@ -626,8 +664,8 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
         try {
           board.cancelUpload({ member: me }, id);
         } catch (error) {
-          // A double click: the first submit already cancelled the uploaded Story, so the second shows it too.
-          const done = error instanceof HubError && error.code === "STATE" && board.storyUpload(id) !== null && board.story({ member: me }, id).state === "cancelled";
+          // A double click: the first submit already cancelled the uploaded (or old-way) Story, so the second shows it too.
+          const done = error instanceof HubError && error.code === "STATE" && (board.storyUpload(id) !== null || board.oldWayStopped(id)) && board.story({ member: me }, id).state === "cancelled";
           if (!done) throw error;
         }
         return redirect(res, `/stories/${id}`);
@@ -646,6 +684,64 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
           // On 전체 a project with no Story is only a name on one line (D44): the new one opens its own view, 새 Story in reach.
           return redirect(res, `/board?project=${encodeURIComponent(made)}`);
         }
+        if ((m = new RegExp(`^/projects/${ID}/plans$`).exec(path)) && c.kitPlans) {
+          // E1, E6, D6: a kit plan; 직접 수행 is the switch, and there is no risk to choose.
+          const values = { title: f("title"), intent: f("intent"), direct: f("direct") === "on" };
+          try {
+            return redirect(res, `/plans/${c.kitPlans.createPlan(me, { projectId: m[1], ...values }).planId}`);
+          } catch (error) {
+            // A mistake in what was typed, or no kit yet: the form with the typed values, never lost.
+            if (!(error instanceof HubError && (error.code === "INVALID" || error.code === "NO_KIT"))) throw error;
+            return html(res, error.status, kitPlanPages.newKitStoryPage(me, s.csrf, projectOf(m[1]), chrome(), { error: error.message, values, kit: c.kit?.line() }));
+          }
+        }
+        if ((m = new RegExp(`^/plans/${ID}/(confirm|retry|cancel)$`).exec(path)) && c.kitPlans?.has(m[1])) {
+          const [, id, action] = m;
+          const kitPlans = c.kitPlans;
+          let kept: kitPlanPages.KitKept | undefined;
+          try {
+            if (action === "confirm") {
+              // E2: every row of the form, in the order the PL chose (a tie keeps the form's order); the rows ticked go in.
+              const on = new Set(form.getAll("repo"));
+              const rows = form.getAll("row").map((repoId, i) => {
+                const order = f(`order-${repoId}`);
+                return { repoId, on: on.has(repoId), text: f(`text-${repoId}`), order: /^\d+$/.test(order) ? Number(order) : i + 1, i };
+              });
+              kept = { split: rows.map(({ i: _, ...r }) => r) };
+              const shares = rows.filter((r) => r.on).sort((a, b) => a.order - b.order || a.i - b.i).map((r) => ({ repoId: r.repoId, text: r.text }));
+              kitPlans.confirmSplit(me, id, revisionOf(f("revision")), shares);
+            } else if (action === "retry") kitPlans.retrySplit(me, id, revisionOf(f("revision")));
+            else {
+              if (f("confirm") !== "yes") throw new HubError("INVALID", 400, "취소하려면 '정말 취소합니다'를 체크하세요.");
+              kitPlans.cancel({ member: me }, id, revisionOf(f("revision")));
+            }
+          } catch (error) {
+            return kitRefused(error, id, kept);
+          }
+          return redirect(res, `/plans/${id}`);
+        }
+        if ((m = new RegExp(`^/plans/${ID}/shares/${ID}/(send|approve|review|retry)$`).exec(path)) && c.kitPlans?.has(m[1])) {
+          const [, id, shareId, action] = m;
+          const kitPlans = c.kitPlans;
+          // Another plan's share, even the same PL's, is not this page's: as unknown, and nothing changes.
+          if (!kitPlans.hasShare(id, shareId)) throw new HubError("NOT_FOUND", 404, "레포 몫을 찾을 수 없습니다.");
+          const turn = revisionOf(f("turn"));
+          let kept: kitPlanPages.KitKept | undefined;
+          try {
+            if (action === "send") {
+              kept = { shareId, answer: f("text") };
+              kitPlans.send(me, shareId, turn, f("text"));
+            } else if (action === "approve") kitPlans.approvePlan(me, shareId, turn, f("hash"));
+            else if (action === "review") {
+              const verdict = f("verdict");
+              if (verdict !== "accept") kept = { shareId, note: f("note") };
+              kitPlans.review(me, shareId, turn, verdict as "accept" | "fix" | "redirect", verdict === "accept" ? null : f("note"));
+            } else kitPlans.retryShare(me, shareId, turn);
+          } catch (error) {
+            return kitRefused(error, id, kept);
+          }
+          return redirect(res, `/plans/${id}#share-${shareId}`);
+        }
         if ((m = new RegExp(`^/projects/${ID}/plans$`).exec(path))) {
           const values = { title: f("title"), intent: f("intent"), risk: f("risk") };
           try {
@@ -653,7 +749,7 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
           } catch (error) {
             // A mistake in what was typed comes back as the form with the typed values, never lost.
             if (!(error instanceof HubError && error.code === "INVALID")) throw error;
-            return html(res, 400, planPages.newStoryPage(me, s.csrf, projectOf(m[1]), chrome(), { error: error.message, values }));
+            return html(res, 400, planPages.newStoryPage(me, s.csrf, projectOf(m[1]), chrome(), { error: error.message, values, kit: c.kit?.line() }));
           }
         }
         if ((m = new RegExp(`^/plans/${ID}/(answer|rewrite|approve|retry|cancel)$`).exec(path))) {

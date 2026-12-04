@@ -72,6 +72,20 @@
           "digest": "fbf6ee7973ae442e8d35cb1cf73e0aca9aba1cc101ed3c65362239a77d6f4326"
         }
       ]
+    },
+    "split": {
+      "role": "split",
+      "origin": "pazmo-authored",
+      "ref": "pazmo-split@1.0.0",
+      "license": "PolyForm-Shield-1.0.0",
+      "licensePath": "LICENSE",
+      "source": "assets/roles/split.md",
+      "files": [
+        {
+          "path": "assets/roles/split.md",
+          "digest": "475652553f3e9856f19c8e808f2d88edb68d0a04cbac5bd48aa705a489e8c99d"
+        }
+      ]
     }
   }
 }

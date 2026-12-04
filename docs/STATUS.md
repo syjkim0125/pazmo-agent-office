@@ -1,3 +1,16 @@
+# 2026-12-04 허브 Story가 레포마다 kit 세션으로 돕니다 ([Story](stories/hub-story-runs-on-kit.md), [최종 리뷰](stories/hub-story-runs-on-kit.review.md), [결정](stories/hub-story-runs-on-kit.decisions.md))
+
+- 허브의 새 Story는 kit 기획입니다. PL이 하고 싶은 일을 적으면(위험도 없음, **직접 수행** 스위치) PL의 Office가 레포 나누기(레포마다 할 몫 한 줄과 순서, 실행 Office)를 제안하고, PL이 빼고 더하고 순서를 바꿔 **이대로 시작**하면 레포 몫이 차례로 돕니다. 레포 몫 하나는 pazmo-story-to-dev의 `/story` 세션 하나이고, 그 레포 담당자의 Office(직접 수행이면 PL Office)가 컨테이너에서 돌립니다. kit의 말·계획·최종 리뷰는 기획 화면에 그대로 보이고, PL이 답·계획 승인·최종 리뷰 답(수락 / 고쳐서 수락 / 방향이 다름)을 합니다. 수락하면 실행 Office가 kit 세션 밖에서 push하고 기준 브랜치로 PR을 열어 머지하며, 다음 레포 몫이 앞 몫의 수락 커밋을 읽기 전용으로 받아 시작합니다.
+- kit 세션 컨테이너에는 그 레포의 작업 사본과 앞 레포의 수락 커밋만 있고 GitHub 토큰이 없으며, 네트워크는 Claude API·npm 레지스트리·그 레포의 Git 호스트(443)만 닿습니다. kit가 아닌 hook·플러그인·MCP가 실리면 돌리지 않습니다. 팀원 Mac의 claude에는 아무것도 설치하지 않습니다.
+- 허브가 kit 저장소의 새 버전(plugin.json version이 바뀐 커밋)을 10분마다 찾아 호환 시험을 통과하면 다음 기획부터 씁니다. 거절한 버전은 새 Story 화면에 이유와 함께 보입니다. `PAZMO_HUB_KIT_SOURCE`·`PAZMO_HUB_KIT_PIN`으로 출처와 고정 커밋을 정합니다.
+- 옛 엔진(PM 질문·G1·높은 위험 G3·Lead의 Task 나누기)의 웹 기획은 더 시작하지 않습니다. 업그레이드한 허브가 뜨면 끝나지 않은 옛 기획은 "옛 방식으로 만든 기획입니다. 취소하고 다시 시작하세요"로 멈추고, 그때 초안이거나 열린 Story는 새 Task를 내주지 않습니다. 데이터는 지우지 않습니다. `team upload`는 그대로입니다(story-qa 형식 Story만 받음).
+- kit 기획은 보드 기획 중 칸, 모든 Task의 기획 중 줄, PL의 확인할 것, 내 할 일의 내가 쓰는 Story에 보입니다.
+- 이 레포의 개발 방식 안내(AGENTS.md, README, CONCEPTS.md, `docs/LOCAL-PREVIEW.md`, 허브 올리기 안내)가 `/story-qa` 대신 kit의 `/story`와 kit 기획을 가리킵니다.
+- story-to-dev 0.5.3 `/story`(큰 작업, Epic)로 만들었습니다.
+- **확인:** QA 허브에서 시험 컨테이너 Office 두 대로 kit 0.5.3을 끝까지 돌림: E1~E3·E5~E11 통과, E4 일부("만들고 확인"과 승인 전 커밋 없음은 통과, 작은 작업의 "작은 작업(바로 진행)" 줄은 화면에 안 나옴). 전체 시험 2396/2401(Node 24), 새로 깨짐 0, 기준 커밋에서도 실패 4. 타입 검사 경고 0. 보안 지적 없음. 리뷰 9건 중 6건 고침.
+- **남은 것:** 열린 채 수락한 항목: E4 작은 작업 줄(Office가 차례의 마지막 말만 넘김), F1 회사 허브의 git과 github.com 접근(배포 때 확인), F3 실행 담당자가 도중에 빠진 경우, F8 `team upload` 문구의 `/story-qa`, kit의 시크릿 스캔(gitleaks)이 허용 목록 때문에 못 돎, R7 한국어 요청의 영어 줄, R8 한 담당자에게 겹친 두 기획의 몫. 회사 허브 배포는 머지 뒤 따로입니다. 다음 Epic: Mac 앱 QA, Mac claude에서 올리기, 혼자 쓰는 Office.
+- **승인:** 사용자가 2026-12-04 최종 리뷰에 "수락"을 골랐습니다.
+
 # 2026-12-03 컨테이너 Office 뒤에 남은 안내·상태 글자를 고치고, 구현 실행은 10분까지 돌며 넘기면 바로 멈춥니다 ([Story](stories/container-office-followups.md), [최종 리뷰](stories/container-office-followups.review.md))
 
 - office-in-container Epic 수락 때 미룬 것들입니다. 실행기 로그인·준비 문제로 멈춘 Task의 이유가 "내 Mac 화면에서 설치 명령을 다시 실행"을 말하고(맡은 팀원에게만 `/mac` 링크), 결과 승인 뒤 Story 화면 머리와 `/tasks`의 Story 줄도 `머지 중`입니다. 컨테이너 Office는 `ok`가 아닌 실행기 확인 답을 1분 담아 두고(D9를 바꿈), "repo 연결 없음" 기록이 설치 한 줄을 가리킵니다.

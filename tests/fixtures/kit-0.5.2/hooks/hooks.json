@@ -1,0 +1,14 @@
+{
+  "description": "pazmo-story-to-dev: refuse to run a QA script that could delete more than its temp folder, and refuse to commit a final review file that breaks the review rules",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/qa-guard.sh\"", "timeout": 10 },
+          { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/review-guard.sh\"", "timeout": 15 }
+        ]
+      }
+    ]
+  }
+}

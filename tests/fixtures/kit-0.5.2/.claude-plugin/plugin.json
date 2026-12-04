@@ -1,0 +1,7 @@
+{
+  "name": "pazmo-story-to-dev",
+  "version": "0.5.2",
+  "description": "Test fixture shaped like kit 0.5.2: one story command, two PreToolUse Bash hooks.",
+  "license": "MIT",
+  "skills": ["./skills/"]
+}

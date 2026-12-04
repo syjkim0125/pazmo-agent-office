@@ -16,6 +16,8 @@ import { startHub } from "../src/hub/run.ts";
 import { installScript } from "../src/hub/installer.ts";
 import { launchAgentPath, launchAgentPlist } from "../src/team/launch-agent.ts";
 import { startTestHub } from "./hub-fixture.mjs";
+// The hubs these tests start never look for the kit on the network (hub-story-runs-on-kit D10).
+process.env.PAZMO_HUB_KIT_SOURCE = "off";
 
 const PUBLIC = "https://pazmo-hub.apps.example.com";
 const HOST = "pazmo-hub.apps.example.com";

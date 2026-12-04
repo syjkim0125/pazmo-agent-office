@@ -1,0 +1,216 @@
+{
+  "story": "docs/stories/hub-story-runs-on-kit.md",
+  "base": "dd74974",
+  "examples": {
+    "E1": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E2": {
+      "status": "passed",
+      "rounds": 0,
+      "note": "live on the QA Hub (4ba2e34), 2026-12-04"
+    },
+    "E3": {
+      "status": "passed",
+      "rounds": 0,
+      "note": "live on the QA Hub (4ba2e34), 2026-12-04"
+    },
+    "E4": {
+      "status": "failed",
+      "rounds": 2,
+      "note": "after 4c5f211 live: 만들고 확인 passes (medium after approval, small while building); the small-work line '작은 작업(바로 진행): 지금 → 바뀐 뒤' never shows (kit says it mid-turn; Office passes only the turn's last result) — for the person (review 5절)"
+    },
+    "E5": {
+      "status": "passed",
+      "rounds": 0,
+      "note": "live on the QA Hub (4ba2e34), 2026-12-04"
+    },
+    "E6": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E7": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E8": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E9": {
+      "status": "passed",
+      "rounds": 0,
+      "note": "live on the QA Hub (4ba2e34), 2026-12-04"
+    },
+    "E10": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E11": {
+      "status": "passed",
+      "rounds": 0,
+      "note": "Full QA run: PASS, with 3 real kit turns on the test claude token"
+    }
+  },
+  "tasks": [
+    {
+      "id": "T1",
+      "title": "Hub kit version: source setting (default the public kit repo, a local git path for QA, a pin for rollback), a watcher that reads plugin.json version on the default branch, fetches that commit's files, runs a static compatibility check (skills/story/SKILL.md, assets/STORY.md and REVIEW.md with the Status markers D5 reads), keeps accepted and refused versions, serves the accepted kit to linked Offices; new Story page line 'kit <v>로 진행합니다' and the refusal line (D1)",
+      "serves": [
+        "E1",
+        "E7",
+        "E8"
+      ],
+      "status": "passed",
+      "commits": [
+        "81786fa"
+      ],
+      "note": "QA E7/E8 PASS (qa/hub-story-runs-on-kit.run.sh). Seen by QA: a shallow git copy as PAZMO_HUB_KIT_SOURCE never succeeds (src/hub/kit.ts:319, fetch rejects shallow refs, page keeps '아직 kit를 받지 못했습니다' with no reason) — fix in step 4."
+    },
+    {
+      "id": "T2",
+      "title": "Hub kit plan store and link API: a kit plan kind (new plans), its repo-split proposal and PL edit/confirm, per-repo shares in order with executor (repo owner, or PL when 직접 수행), share messages (kit, PL, Office), PL-only answer / plan approval / 수락·고쳐서 수락·방향이 다름, link endpoints for Offices to lease a share, post messages and stage, heartbeat, accept/fail; next share starts after the previous is accepted (D4, D5, D6)",
+      "serves": [
+        "E2",
+        "E3",
+        "E4",
+        "E5",
+        "E6",
+        "E9"
+      ],
+      "status": "built",
+      "commits": [
+        "05bb90c"
+      ],
+      "note": null
+    },
+    {
+      "id": "T3",
+      "title": "Hub kit plan pages: new Story page 직접 수행 switch (default off) without the risk choice (D6); plan page with repo-split proposal form (remove, add, order, 이대로 시작), repo columns with executor and state, kit messages shown verbatim, answer box and 보내기 for the PL, 계획 승인 and 수락 / 고쳐서 수락 / 방향이 다름 when the share's stage allows, the executor's Mac-off line, empty/writing/stopped states",
+      "serves": [
+        "E1",
+        "E2",
+        "E3",
+        "E4",
+        "E5",
+        "E6",
+        "E9"
+      ],
+      "status": "built",
+      "commits": [
+        "26d4ccc"
+      ],
+      "note": null
+    },
+    {
+      "id": "T4",
+      "title": "Old-way stop: on Hub start, plans of the old engine become failed with '옛 방식으로 만든 기획입니다. 취소하고 다시 시작하세요'; old open Stories hand out no new Task, a claimed attempt finishes (D8)",
+      "serves": [
+        "E10"
+      ],
+      "status": "passed",
+      "commits": [
+        "ad34e69"
+      ],
+      "note": null
+    },
+    {
+      "id": "T5",
+      "title": "Office repo-split step: the PL Office takes a kit plan awaiting a split, runs an Office prompt in the existing read-only planning container over the project's repo snapshots, posts per-repo one-line shares and an order (D4)",
+      "serves": [
+        "E2"
+      ],
+      "status": "built",
+      "commits": [
+        "bc9e3c3"
+      ],
+      "note": null
+    },
+    {
+      "id": "T6",
+      "title": "Office kit session runner: kit cached from the Hub by commit; a per-share container from the Office image on an internal docker network behind an allow-list HTTPS proxy (Claude API, company GitHub host, npm registry) (D3); the repo work copy mounted read-write and earlier accepted repos read-only, no GitHub token (D2); a kit claude profile (--plugin-dir with the Hub's kit, bypassPermissions, session persisted per share, init check allowing only that plugin and builtins) (D9); run '/story <request>' then '--resume' turns with the PL's messages; return the last assistant message and the stage read from the kit's files (D5)",
+      "serves": [
+        "E3",
+        "E4",
+        "E5",
+        "E11"
+      ],
+      "status": "built",
+      "commits": [
+        "185305e"
+      ],
+      "note": "kit 0.5.2 ships plugin hooks (hooks/hooks.json: PreToolUse Bash → qa-guard.sh, review-guard.sh). Office's hook guards (runner discovery blockHookedClaude, claude-controller hook-event check, D29/D40) must not refuse the Hub's own kit plugin's hooks in a kit session, while still refusing any other hook. Prove it with a test against a 0.5.2-shaped kit fixture. Built; real-docker test written, opt-in (PAZMO_KIT_DOCKER_TEST=1), not run: volume-subpath mounts (Docker Engine 26+), proxy reach, '/pazmo-story-to-dev:story' start, company CA in the kit container."
+    },
+    {
+      "id": "T7",
+      "title": "Office kit lane: in claimTick, lease the next kit share this Office executes (owned repo, or the PL's own 직접 수행 shares), keep the heartbeat, run a turn whenever the PL has posted a message, post the kit message and stage; on 수락 push the kit branch and open and merge a PR into the repo's base branch (D7); the first message of a later share names the earlier accepted commits and their plan and review files",
+      "serves": [
+        "E3",
+        "E4",
+        "E5",
+        "E6",
+        "E9"
+      ],
+      "status": "built",
+      "commits": [
+        "1c5ea71",
+        "4c5f211"
+      ],
+      "note": "Also from T6: supply urlOf, gitHosts, author (readGitAuthor in branch.ts) and the Hub kit-files call with hubCall maxBytes above 4 MiB (the Hub allows kits up to 20 MB). F5: the Hub adds each earlier share's repo address to the share record and the executor fetches the accepted commit with its own git login. F6: readKitStage (src/team/kit-session.ts) reports `review` with the kit's report as text when the turn ended with no plan awaiting approval, a clean tree and commits beyond the share base, and no review file."
+    },
+    {
+      "id": "T8",
+      "title": "Docs that describe how things are now: README, CONCEPTS.md, docs/STATUS.md entry draft, docs/qa.md lines only if the person answers a gap; remove or rewrite text that says Office plans with PM/Lead for new Stories",
+      "serves": [
+        "Unchanged"
+      ],
+      "status": "built",
+      "commits": [
+        "f0f500c"
+      ],
+      "note": "Also: AGENTS.md, README(_ko).md, skills/pazmo-hub-upload/SKILL.md and assets/roles/pm.md still name /story-qa (kit 0.5.x has no story-qa skill; the repo's own dev process is now /story). Point what describes how things are now at /story; team upload itself stays as is (O2)."
+    },
+    {
+      "id": "T9",
+      "title": "Kit plans on the board and on /me: a kit plan shows in the board's 기획 중 column and 확인할 것 where the PL must act (answer, 계획 승인, final review), and under /me 내가 쓰는 Story, the way plans of the old path did, using KitPlanBoard.projectPlans / myPlans (F4)",
+      "serves": [
+        "Unchanged"
+      ],
+      "status": "passed",
+      "commits": [
+        "df9a82f"
+      ],
+      "note": "Added by the coordinator: before this branch every new plan showed on the board; with T3 a new (kit) plan shows nowhere but its own address. Restores base behavior; not added scope. Open: a failed merge of an accepted share is not in 확인할 것 (F7) — fix in step 4: keep done plans with a failed merge listed and show 머지 실패."
+    },
+    {
+      "id": "T10",
+      "title": "Known fixes before the full QA: (1) F7 — keep a kit plan with a failed merge of an accepted share in KitPlanBoard.projectPlans/myPlans and show 머지 실패 on its board card and in 확인할 것; (2) a shallow git copy as PAZMO_HUB_KIT_SOURCE never yields a kit and the page says nothing (QA after T1, src/hub/kit.ts fetch of shallow refs): make the check work on a shallow source or say on the new Story page why no kit was taken",
+      "serves": [
+        "Unchanged",
+        "E7"
+      ],
+      "status": "passed",
+      "commits": [
+        "859aff6"
+      ],
+      "note": "Both confirmed gaps the branch introduced; fixes change no example."
+    },
+    {
+      "id": "T11",
+      "title": "Review fixes R1-R4, R6, R9 (step 4)",
+      "serves": [
+        "E3",
+        "E4",
+        "E5",
+        "E7",
+        "E11"
+      ],
+      "status": "built",
+      "commits": [
+        "5dca7d7"
+      ],
+      "note": "QA rerun (qa/hub-story-runs-on-kit.run.sh) PASS 171 FAIL 0; E11 real-docker run not rerun"
+    }
+  ]
+}

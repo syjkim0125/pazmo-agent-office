@@ -37,6 +37,8 @@ import type { ExecutingRole } from "../runners/role-profiles.ts";
 import { roleJobFactory } from "./runner-jobs.ts";
 import { planningPrompt } from "../runners/planning.ts";
 import type { PlanningPacket } from "../runners/planning.ts";
+import { repoSplitPrompt } from "../runners/repo-split.ts";
+import type { RepoSplitPacket } from "../runners/repo-split.ts";
 import type { CommandResult } from "../runners/command.ts";
 import { pinnedCodexProblem, usable } from "./runner-settings.ts";
 import type { RunnerChoice, RunnerSettings } from "./runner-settings.ts";
@@ -146,9 +148,9 @@ type Runners = {
     check: { argv: string[]; timeoutMs: number },
     signal: AbortSignal,
   ) => Promise<Observation>;
-  /** One team plan model turn (PM or Lead) on a frozen planning tree in the readonly VM. */
+  /** One team plan model turn (PM, Lead or a kit plan's repo split) on a frozen planning tree in the readonly VM. */
   planTurn: (
-    packet: PlanningPacket,
+    packet: PlanningPacket | RepoSplitPacket,
     candidate: Candidate,
     signal: AbortSignal,
   ) => Promise<{ closed: boolean; result: CommandResult }>;
@@ -259,7 +261,7 @@ export class LiveRuntime {
    * signal, or close) rejects CANCELLED once the turn has stopped. When it
    * ends the engine is told, as after a run, without the result waiting. */
   async planTurn(
-    packet: PlanningPacket,
+    packet: PlanningPacket | RepoSplitPacket,
     candidate: Candidate,
     signal?: AbortSignal,
   ): Promise<{ closed: boolean; result: CommandResult }> {
@@ -725,10 +727,12 @@ export async function createLiveRuntime(
       verify: async (candidate, check, signal) =>
         (await verifier.run(candidate, check, () => {}, signal)).observation,
       planTurn: async (packet, candidate, signal) => {
-        const prompt = planningPrompt(packet, candidate);
+        const prompt = packet.role === "split" ? repoSplitPrompt(packet, candidate) : planningPrompt(packet, candidate);
+        // A kit plan's repo split is a planning turn on the PM's runner choice: it has no runner setting of its own.
+        const role = packet.role === "split" ? "pm" : packet.role;
         const { closed, result } = await new ContainerPlanner(client.run).run(
           candidate,
-          roleJob ? roleJob(packet.role, packet.requestId, prompt, PLAN_TURN_MS) : job(prompt, PLAN_TURN_MS),
+          roleJob ? roleJob(role, packet.requestId, prompt, PLAN_TURN_MS) : job(prompt, PLAN_TURN_MS),
           () => {},
           signal,
         );

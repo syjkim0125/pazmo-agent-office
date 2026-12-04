@@ -1,0 +1,475 @@
+import { join } from "node:path";
+import { rmSync } from "node:fs";
+import { OfficeError, fail } from "../cli/project.ts";
+import { normalizeRemote } from "../hub/remote.ts";
+import { KIT_PLAN_LIMITS, KIT_REPORT_DOC_PATH } from "../hub/kit-plan-protocol.ts";
+import type { KitMergeResult, KitProgressStage, KitShareLease, KitShareRecord, KitShareReport } from "../hub/kit-plan-protocol.ts";
+import type { KitSessions, KitTurnResult } from "./kit-session.ts";
+import { planFailure, planStateOf } from "./plan-link.ts";
+import type { PlanLink } from "./plan-link.ts";
+import { CUT, MAX_RESENDS, RECHECK_MS, describe } from "./planner.ts";
+import type { PullRequest } from "./pr.ts";
+
+/**
+ * hub-story-runs-on-kit T7: the executor Office's kit lane. A share of a kit plan is one kit session in one repo
+ * (kit-session.ts runs its turns); this lane is what leases it from the Hub, keeps the lease, runs a turn whenever the
+ * share waits on the Office, reports the kit's message and stage, and after the PL's 수락 pushes the kit branch and
+ * merges it into the repo's base branch (D7). While a turn runs, it tells the Hub once when the kit's files show it
+ * building (E4), so the share's box says 만들고 확인 before the turn ends.
+ *
+ * A kit turn may take two hours (D28), so it never runs inside the claim tick: `tick` only asks the Hub (cheap calls)
+ * and starts at most one job (a turn, or a merge) in the background; the next ticks see it running and return at once,
+ * while the other lanes of the claim tick go on. `beat` keeps every held lease alive on its own timer, and stops the
+ * job of a share the Hub no longer gives this Office (a cancel drops the share's session folder).
+ */
+
+/** A ready repo of this Office with its plan link: the Hub gives a share through the link of the share's repo. */
+export type KitLaneRepo = {
+  project: string;
+  repoId: string;
+  /** `host/path` of the registered repo (`normalizeRemote`), where its PRs are. */
+  remote: string;
+  link: Pick<PlanLink, "kitShareNext" | "kitShareHeartbeat" | "kitShareReport" | "kitShareProgress" | "kitShareMerged">;
+};
+/** The push and merge of an accepted share (D7), outside every kit container. */
+export type KitPublish = {
+  /** Pushes the accepted commit to the share's own branch on origin; returns that branch. */
+  push(share: KitShareRecord, lane: KitLaneRepo, commit: string, signal: AbortSignal): Promise<{ branch: string; commit: string }>;
+  /** Opens (or finds) the PR of that branch into the base branch and merges it. */
+  merge(share: KitShareRecord, lane: KitLaneRepo, pushed: { branch: string; commit: string }, signal: AbortSignal): Promise<{ prUrl: string; mergeCommit: string }>;
+};
+export type KitLaneConfig = {
+  /** The ready repos with a plan link, in registration order. */
+  lanes: () => KitLaneRepo[];
+  sessions: Pick<KitSessions, "prepare" | "runTurn" | "drop">;
+  publish: KitPublish;
+  /** Whether a new job may start now (live, runners usable, no restart held, not stopping). */
+  canStart: () => boolean;
+  recheckMs?: number;
+  log: (line: string) => void;
+  now?: () => number;
+};
+export type KitLane = {
+  tick(): Promise<{ ran: boolean }>;
+  beat(): Promise<void>;
+  /** A turn or a merge runs (or a tick is under way): a restart or a version change waits for it. */
+  active(): boolean;
+  stop(): void;
+};
+
+/** A share whose box a running turn may move to 만들고 확인 (E4): not one already building, nor a final review's turn. */
+const PROGRESS_FROM: readonly KitShareRecord["stage"][] = ["starting", "talking", "plan"];
+/** What the PL reads when a turn could not even start. */
+const PREPARE_FAILED = "담당자 Mac에서 이 레포 몫의 kit 세션을 준비하지 못했습니다. 이유를 확인한 뒤 다시 시도하세요.";
+const SILENT = "kit가 아무 말 없이 차례를 끝냈습니다. 다시 시도하세요.";
+const NO_COMMIT = "kit 작업 사본의 커밋을 읽지 못해 수락을 알리지 못했습니다. 다시 시도하세요.";
+const MERGE_FAILED = "이 레포 몫을 머지하지 못했습니다. 이유를 확인한 뒤 다시 하기를 누르세요.";
+const HUB_REFUSED =
+  "Hub가 이 Office의 kit 차례 결과를 받지 않았습니다(Hub와 Office 버전이 다를 수 있습니다). Office를 업데이트한 뒤 다시 시도하세요.";
+/** A first line the PL reads, then what went wrong in detail (the page folds the rest), within the Hub's bound. */
+const reasonOf = (plain: string, detail: string | null): string =>
+  (detail?.trim() ? `${plain}\n${detail.trim()}` : plain).slice(0, KIT_PLAN_LIMITS.failureMax - 40);
+/** A Hub call that did not get an answer it could act on (network, timeout, a Hub restarting). */
+function transient(error: unknown): boolean {
+  if (error instanceof OfficeError) return false;
+  const { status, code, message } = (typeof error === "object" && error !== null ? error : {}) as Record<string, unknown>;
+  if (typeof status === "number") return status >= 500;
+  const word = typeof code === "string" ? code : typeof message === "string" ? message : "";
+  return /^(?:HUB_|E[A-Z]{3,}$)/.test(word);
+}
+const detailOf = (error: unknown): string => {
+  const code = error instanceof OfficeError ? error.code : (error as { code?: unknown } | null)?.code;
+  const message = error instanceof Error ? error.message : String(error);
+  return typeof code === "string" && !message.includes(code) ? `${code}: ${message}` : message;
+};
+
+/**
+ * What the Office sends the kit when a turn did not start from a PL message: after the PL's retry, or a share the
+ * Office takes up again (a restart cut its turn). The PL's message of the turn that did not finish goes with it, so
+ * the kit has it even when it never reached claude. A session that never started gets its first request instead
+ * (kitFirstRequest).
+ */
+export function kitNudge(share: KitShareRecord): string {
+  const last = share.messages.filter((m) => m.author === "pl" && m.turn === share.turn - 1).at(-1);
+  const head = "Office: 앞 차례가 끝나지 못해 이어서 합니다. 멈춘 곳부터 이어서 하세요.";
+  return last ? `${head}\n\nPL이 앞 차례에 보낸 말:\n${last.text}` : head;
+}
+
+/**
+ * The Hub's report of one turn, from what the runner read (D5, F6). Only in the turn the PL's 수락 started does a
+ * share become `accepted`: when the kit marked its review file Accepted, or when its final review was its report (no
+ * review file, F6). The kit's own Accepted in any other turn is reported as `review`: the PL's call decides (D16).
+ */
+export function kitReport(share: KitShareRecord, r: KitTurnResult, nudge: string | null): KitShareReport {
+  const reached = r.ended || r.message.trim() !== "";
+  const request = reached ? (r.request ?? nudge ?? undefined) : undefined;
+  const asked = request === undefined ? {} : { request };
+  if (!r.ended)
+    return { stage: "failed", reason: reasonOf(r.reason ?? "kit 차례를 마치지 못했습니다. 다시 시도하세요.", r.code), ...(r.message.trim() ? { message: r.message } : {}), ...asked };
+  if (!r.message.trim() || r.stage === "failed") return { stage: "failed", reason: SILENT, ...asked };
+  const accepting = share.stage === "review" && share.cause === "pl" && share.input?.kind === "accept";
+  const reported = r.review?.path === KIT_REPORT_DOC_PATH;
+  const plan = r.plan ? { plan: r.plan } : {};
+  if (accepting && (r.stage === "accepted" || (r.stage === "review" && reported))) {
+    if (!r.commit) return { stage: "failed", reason: NO_COMMIT, message: r.message, ...asked };
+    // A review the kit reported in words stays as the PL accepted it: this turn's words are not a review.
+    return { stage: "accepted", message: r.message, commit: r.commit, ...plan, ...(r.review && !reported ? { review: r.review } : {}), ...asked };
+  }
+  return { stage: r.stage === "accepted" ? "review" : r.stage, message: r.message, ...plan, ...(r.review ? { review: r.review } : {}), ...asked };
+}
+
+type Held = { lane: KitLaneRepo; shareId: string; leaseId: string; turn: number; work: KitShareRecord["work"] };
+type Job = { shareId: string; abort: AbortController; done: Promise<void> };
+
+export function createKitLane(c: KitLaneConfig): KitLane {
+  const now = c.now ?? Date.now;
+  const recheckMs = c.recheckMs ?? RECHECK_MS;
+  const log = (line: string) => {
+    try {
+      c.log(line);
+    } catch {
+      // nowhere left to say it
+    }
+  };
+  /** The leases this Office instance holds, by repo id (the Hub gives one share per link at a time). */
+  const held = new Map<string, Held>();
+  let job: Job | null = null;
+  let ticking = false;
+  let stopped = false;
+  let quietUntil: number | null = null;
+  let hubTooOldSaid = false;
+  /** A turn's report that could not be sent: sent again, with no second turn, for the same lease and turn. */
+  let pending: { shareId: string; leaseId: string; turn: number; report: KitShareReport; sends: number } | null = null;
+  const name = (s: { shareId: string; repo?: { name: string } }) => `kit share ${s.shareId}${s.repo ? ` (${s.repo.name})` : ""}`;
+
+  function hubTooOld(): void {
+    quietUntil = now() + recheckMs;
+    if (!hubTooOldSaid) log(`team: the Hub has no kit share routes yet (an older Hub); asking it for kit shares again every ${recheckMs / 1000} s`);
+    hubTooOldSaid = true;
+  }
+
+  /** Drops a share this Office no longer holds; a cancelled plan's session folder goes once its job has stopped. */
+  function letGo(h: Held, error: unknown): void {
+    if (held.get(h.lane.repoId)?.shareId === h.shareId) held.delete(h.lane.repoId);
+    if (pending?.shareId === h.shareId) pending = null;
+    const running = job?.shareId === h.shareId ? job : null;
+    running?.abort.abort();
+    const state = planStateOf(error);
+    log(`team: ${name(h)}: the Hub no longer gives it to this Office (${describe(error)}${state ? `, ${state}` : ""})${running ? "; its job is stopped" : ""}`);
+    if (state === "cancelled")
+      void (running?.done ?? Promise.resolve())
+        .then(() => c.sessions.drop(h.shareId))
+        .catch((e) => log(`team: ${name(h)}: its folder could not be removed (${describe(e)})`));
+  }
+
+  /** Sends a turn's report for the lease and turn it was made under; whether the Hub took it. */
+  async function post(lane: KitLaneRepo, lease: KitShareLease, report: KitShareReport, sends = 1): Promise<boolean> {
+    const s = lease.share;
+    try {
+      await lane.link.kitShareReport(s.shareId, lease.leaseId, s.turn, report);
+      pending = null;
+      const h = held.get(lane.repoId);
+      if (report.stage === "failed") {
+        if (h?.shareId === s.shareId) held.delete(lane.repoId);
+      } else if (h?.shareId === s.shareId) h.work = report.stage === "accepted" ? "merge" : "wait";
+      log(`team: ${name(s)}: turn ${s.turn} reported ${report.stage}${report.stage === "failed" ? ` (${String(report.reason).split("\n")[0]})` : ""}`);
+      return true;
+    } catch (error) {
+      const { status } = (typeof error === "object" && error !== null ? error : {}) as Record<string, unknown>;
+      if (status === 400) {
+        pending = null;
+        if (report.stage !== "failed") return post(lane, lease, { stage: "failed", reason: reasonOf(HUB_REFUSED, detailOf(error)) });
+        log(`team: ${name(s)}: the Hub refused its failed report too (${describe(error)}); dropped`);
+        return false;
+      }
+      const kind = planFailure(error);
+      if (CUT.includes(kind) || kind === "hub-too-old") {
+        pending = null;
+        const h = held.get(lane.repoId);
+        if (h?.shareId === s.shareId) letGo(h, error);
+        if (kind === "hub-too-old") hubTooOld();
+        return false;
+      }
+      if (sends > MAX_RESENDS) {
+        pending = null;
+        log(`team: ${name(s)}: its ${report.stage} report could not be sent ${sends} times (${describe(error)}); dropped, and its lease is left to run out`);
+        held.delete(lane.repoId);
+        return false;
+      }
+      pending = { shareId: s.shareId, leaseId: lease.leaseId, turn: s.turn, report, sends };
+      log(`team: ${name(s)}: its ${report.stage} report could not be sent (${describe(error)}); sending it again on a later tick`);
+      return false;
+    }
+  }
+
+  /** The merge of an accepted share (D7): its push (again: the same commit is nothing to do), its PR, its merge. */
+  async function merge(lane: KitLaneRepo, leaseId: string, share: KitShareRecord, signal: AbortSignal, pushed?: { branch: string; commit: string }) {
+    let result: KitMergeResult;
+    try {
+      if (!share.commit) fail("KIT_COMMIT_MISSING", "허브가 이 레포 몫의 수락 커밋을 알려 주지 않았습니다.");
+      const at = pushed ?? (await c.publish.push(share, lane, share.commit, signal));
+      if (signal.aborted) return;
+      const m = await c.publish.merge(share, lane, at, signal);
+      result = { kind: "merged", prUrl: m.prUrl, mergeCommit: m.mergeCommit };
+    } catch (error) {
+      if (signal.aborted) return;
+      result = { kind: "failed", reason: reasonOf(MERGE_FAILED, detailOf(error)) };
+    }
+    if (signal.aborted) return;
+    try {
+      await lane.link.kitShareMerged(share.shareId, leaseId, result);
+    } catch (error) {
+      // Still `merge` work on the Hub: the next tick leases it again and the push, PR and merge find what is done.
+      const kind = planFailure(error);
+      const h = held.get(lane.repoId);
+      if (CUT.includes(kind) && h?.shareId === share.shareId) letGo(h, error);
+      else log(`team: ${name(share)}: its merge result could not be sent (${describe(error)}); the merge is looked at again on a later tick`);
+      return;
+    }
+    if (held.get(lane.repoId)?.shareId === share.shareId) held.delete(lane.repoId);
+    if (result.kind === "merged") {
+      log(`team: ${name(share)}: merged into ${share.repo.baseBranch} (${result.prUrl})`);
+      await c.sessions.drop(share.shareId).catch((e) => log(`team: ${name(share)}: its folder could not be removed (${describe(e)})`));
+    } else log(`team: ${name(share)}: the merge failed (${result.reason.split("\n")[1] ?? result.reason}); it waits for the PL's retry`);
+  }
+
+  /** One turn of the share: its session made ready, the kit run, the outcome reported; after 수락, the merge. */
+  async function turn(lane: KitLaneRepo, lease: KitShareLease, signal: AbortSignal): Promise<void> {
+    const s = lease.share;
+    try {
+      await c.sessions.prepare(s);
+    } catch (error) {
+      if (signal.aborted) return;
+      // The Hub or the network not answering (the kit's files come from the Hub): not now, the next tick tries again.
+      if (transient(error)) {
+        log(`team: ${name(s)}: its session could not be made ready yet (${describe(error)}); trying again on a later tick`);
+        return;
+      }
+      await post(lane, lease, { stage: "failed", reason: reasonOf(error instanceof OfficeError ? error.message : PREPARE_FAILED, error instanceof OfficeError ? error.code : detailOf(error)) });
+      return;
+    }
+    if (signal.aborted) return;
+    const fromPl = s.cause === "pl" && s.input !== null;
+    const nudge = fromPl ? null : kitNudge(s);
+    log(`team: ${name(s)}: turn ${s.turn} starts (${s.cause ?? "?"})`);
+    // Best effort: a Hub that did not take it still gets the turn's report, which sets the stage.
+    let progressed: Promise<void> = Promise.resolve();
+    const onProgress = PROGRESS_FROM.includes(s.stage)
+      ? (stage: KitProgressStage) => {
+          if (signal.aborted) return;
+          progressed = lane.link
+            .kitShareProgress(s.shareId, lease.leaseId, s.turn, stage)
+            .then(() => log(`team: ${name(s)}: turn ${s.turn} is ${stage}`))
+            .catch((error) => log(`team: ${name(s)}: turn ${s.turn}'s ${stage} could not be told to the Hub (${describe(error)})`));
+        }
+      : undefined;
+    const r = await c.sessions.runTurn(s, fromPl ? s.input!.text : nudge, signal, onProgress);
+    // The report goes after the progress, never before it.
+    await progressed;
+    // A cut turn (cancel, another Office, a stop) sends nothing.
+    if (signal.aborted) return;
+    const report = kitReport(s, r, nudge);
+    let pushed: { branch: string; commit: string } | undefined;
+    if (report.stage === "accepted") {
+      // The branch goes up before the Hub hears of the acceptance: the next share's Office fetches this commit (F5).
+      try {
+        pushed = await c.publish.push(s, lane, report.commit!, signal);
+      } catch (error) {
+        if (signal.aborted) return;
+        log(`team: ${name(s)}: the accepted branch could not be pushed yet (${detailOf(error).slice(0, 200)}); the merge tries again`);
+      }
+    }
+    if (!(await post(lane, lease, report)) || report.stage !== "accepted") return;
+    await merge(lane, lease.leaseId, { ...s, stage: "accepted", commit: report.commit! }, signal, pushed);
+  }
+
+  function start(lane: KitLaneRepo, lease: KitShareLease): void {
+    const abort = new AbortController();
+    const s = lease.share;
+    const run = s.work === "merge" ? merge(lane, lease.leaseId, s, abort.signal) : turn(lane, lease, abort.signal);
+    const done = run
+      .catch((error) => log(`team: ${name(s)}: its ${s.work} stopped (${describe(error)}); trying again on a later tick`))
+      .finally(() => {
+        if (job?.abort === abort) job = null;
+      });
+    job = { shareId: s.shareId, abort, done };
+  }
+
+  /** The share's lease, kept; whether it has Office work now. A lease the Hub no longer gives this Office is let go. */
+  async function keep(h: Held): Promise<boolean> {
+    try {
+      const r = await h.lane.link.kitShareHeartbeat(h.shareId, h.leaseId);
+      h.turn = r.turn;
+      h.work = r.work;
+      return r.work !== "wait";
+    } catch (error) {
+      if (CUT.includes(planFailure(error))) letGo(h, error);
+      else log(`team: ${name(h)}: its heartbeat failed (${describe(error)}); trying again`);
+      return false;
+    }
+  }
+
+  async function tick(): Promise<{ ran: boolean }> {
+    if (stopped || ticking || job) return { ran: false };
+    if (quietUntil !== null && now() < quietUntil) return { ran: false };
+    if (!c.canStart()) return { ran: false };
+    ticking = true;
+    try {
+      for (const lane of c.lanes()) {
+        if (stopped) return { ran: false };
+        const h = held.get(lane.repoId);
+        // The PL has the turn: the heartbeat says when it comes back.
+        if (h && h.work === "wait" && !(await keep(h))) continue;
+        let lease: KitShareLease | null;
+        try {
+          lease = await lane.link.kitShareNext();
+        } catch (error) {
+          const kind = planFailure(error);
+          if (kind === "hub-too-old") {
+            hubTooOld();
+            return { ran: false };
+          }
+          log(`team: ${lane.project}: asking the Hub for kit shares failed (${describe(error)}); ${kind === "relink" ? "the repo link needs attention" : "trying again on a later tick"}`);
+          continue;
+        }
+        quietUntil = null;
+        hubTooOldSaid = false;
+        if (stopped) return { ran: false };
+        if (!lease) {
+          if (h) held.delete(lane.repoId);
+          continue;
+        }
+        const s = lease.share;
+        if (!h || h.shareId !== s.shareId || h.leaseId !== lease.leaseId) log(`team: ${name(s)}: leased (${s.work}, turn ${s.turn})`);
+        held.set(lane.repoId, { lane, shareId: s.shareId, leaseId: lease.leaseId, turn: s.turn, work: s.work });
+        if (s.work === "wait") continue;
+        if (pending?.shareId === s.shareId) {
+          if (pending.leaseId === lease.leaseId && pending.turn === s.turn && s.work === "turn") {
+            await post(lane, lease, pending.report, pending.sends + 1);
+            return { ran: true };
+          }
+          pending = null;
+        }
+        start(lane, lease);
+        return { ran: true };
+      }
+      return { ran: false };
+    } finally {
+      ticking = false;
+    }
+  }
+
+  let beating = false;
+  async function beat(): Promise<void> {
+    if (stopped || beating) return;
+    beating = true;
+    try {
+      for (const h of [...held.values()]) if (!stopped) await keep(h);
+    } finally {
+      beating = false;
+    }
+  }
+
+  return {
+    tick,
+    beat,
+    active: () => job !== null || ticking,
+    stop() {
+      stopped = true;
+      pending = null;
+      job?.abort.abort();
+    },
+  };
+}
+
+// ---------- The push and merge (D7)
+
+/** The https address of a `normalizeRemote` value, or null for one the Hub could not have stored. */
+export function kitRepoUrl(remote: string): string | null {
+  try {
+    return normalizeRemote(`https://${remote}`) === remote ? `https://${remote}.git` : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The branch an accepted share goes up on: the kit's own branch with the share's id after it, so two plans whose kits
+ * name the same `story/<slug>` never meet on the origin; `kit/<id>` when the kit left no branch of its own.
+ */
+export function kitBranchName(kitBranch: string | null, share: Pick<KitShareRecord, "shareId" | "repo">): string {
+  const id = share.shareId.replace(/[^A-Za-z0-9]/g, "").slice(0, 8).toLowerCase() || "share";
+  const plain =
+    kitBranch !== null &&
+    /^[A-Za-z0-9][A-Za-z0-9._/-]{0,80}$/.test(kitBranch) &&
+    !/\.\.|\/\/|\/$|\.$|\.lock(\/|$)/.test(kitBranch) &&
+    !kitBranch.startsWith("feature/story-") &&
+    kitBranch !== share.repo.baseBranch;
+  return plain ? `${kitBranch}-${id}` : `kit/${id}`;
+}
+
+export type KitPublishGit = {
+  fetchKitBundle(target: string, bundle: string): Promise<string>;
+  isAncestor(dir: string, ancestor: string, descendant: string): Promise<boolean>;
+  pushKitBranch(dir: string, url: string, sha: string, branch: string): Promise<void>;
+};
+export type KitPublishPr = {
+  ensure(remote: string, p: { base: string; head: string; headSha: string; title: string; body: string }): Promise<PullRequest>;
+  merge(remote: string, pr: { number: number; headSha: string; base: string; head: string }): Promise<{ mergeCommit: string }>;
+};
+
+/**
+ * D7 for one accepted share, with the person's own git login and gh, never in a kit container: the work copy's
+ * history comes out as a bundle (`exportHead`, git in a container with no network), goes into a repo of the Office's
+ * own beside it, and the accepted commit is pushed to the share's branch; then the PR of that branch into the base
+ * branch is opened (or found) and merged with a merge commit at exactly that commit, as the Story finisher merges.
+ */
+export function createKitPublish(d: { sessions: Pick<KitSessions, "exportHead">; git: KitPublishGit; pr: KitPublishPr }): KitPublish {
+  return {
+    async push(share, lane, commit, signal) {
+      if (!/^[0-9a-f]{40}$/.test(commit)) fail("KIT_COMMIT_MISSING", "수락한 커밋이 40자리 커밋이 아닙니다.");
+      const url = kitRepoUrl(lane.remote) ?? fail("KIT_REPO_UNKNOWN", `레포 ${share.repo.name}의 주소를 읽지 못했습니다.`);
+      const exported = await d.sessions.exportHead(share.shareId, signal);
+      const dir = join(exported.dir, "push");
+      try {
+        const tip = await d.git.fetchKitBundle(dir, exported.bundle);
+        if (!(await d.git.isAncestor(dir, commit, tip)))
+          fail("KIT_COMMIT_MISSING", `kit 작업 사본에 수락한 커밋 ${commit.slice(0, 7)}이 없습니다.`);
+        const branch = kitBranchName(exported.branch, share);
+        await d.git.pushKitBranch(dir, url, commit, branch);
+        return { branch, commit };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+        rmSync(join(exported.dir, "out"), { recursive: true, force: true });
+      }
+    },
+    async merge(share, lane, pushed) {
+      const base = share.repo.baseBranch;
+      const docs = [share.planDoc ? `- 계획: ${share.planDoc.path}` : null, share.reviewDoc ? `- 최종 리뷰: ${share.reviewDoc.path}` : null].filter(Boolean);
+      const pr = await d.pr.ensure(lane.remote, {
+        base,
+        head: pushed.branch,
+        headSha: pushed.commit,
+        title: `${share.plan.title} · ${share.repo.name}`.slice(0, 200),
+        body: [
+          `PL이 허브에서 수락한 kit 레포 몫을 ${base}에 머지합니다(Pazmo Office).`,
+          "",
+          `- Story: ${share.plan.title}`,
+          `- 이 레포 몫(${share.position}번째): ${share.text}`,
+          ...docs,
+        ].join("\n"),
+      });
+      try {
+        const { mergeCommit } = await d.pr.merge(lane.remote, { number: pr.number, headSha: pushed.commit, base, head: pushed.branch });
+        return { prUrl: pr.url, mergeCommit };
+      } catch (error) {
+        // A protection rule or a required review or check: the PR stays open for a person, and the PL's retry merges
+        // it once it may be merged.
+        throw new OfficeError(
+          error instanceof OfficeError ? error.code : "GH_FAILED",
+          `PR ${pr.url}을 머지하지 못했습니다: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    },
+  };
+}

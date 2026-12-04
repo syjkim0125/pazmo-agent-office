@@ -33,10 +33,10 @@ import type { PlanTreeGit, PlanTreeRepo } from "./plan-tree.ts";
 import { StoryBaseError, openWithBases } from "./story-bases.ts";
 
 /** How often a leased step's heartbeat goes out: well inside the Hub's 600000 ms lease. */
-const BEAT_MS = 60000;
+export const BEAT_MS = 60000;
 /** How long an older Hub without plan routes is left alone before it is asked again. */
-const RECHECK_MS = 300000;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const RECHECK_MS = 300000;
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** A registered repo that is ready (Hub link and gh login) with its plan link: the Office's own checkout of it. */
 export type PlanLane = { project: string; checkout: string; repoId: string; link: PlanLink };
@@ -93,12 +93,12 @@ type StepInput = {
 };
 type Step = (s: StepInput) => Promise<PlanResult>;
 
-const failed = (reason: string): PlanResult => ({
+export const failed = (reason: string): PlanResult => ({
   kind: "failed",
   reason: reason.length <= PLAN_LIMITS.failureMax ? reason : reason.slice(0, PLAN_LIMITS.failureMax),
 });
 /** A plain first line for the PL, then the detail from the second line on. */
-const withDetail = (plain: string, detail: string) => failed(detail.trim() ? `${plain}\n${detail.trim()}` : plain);
+export const withDetail = (plain: string, detail: string) => failed(detail.trim() ? `${plain}\n${detail.trim()}` : plain);
 
 const SIXTH_ROUND = "AI가 다섯 번 물었는데도 정할 것이 남았습니다. 하고 싶은 일을 더 자세히 적어 새 Story로 시작하세요.";
 const DRAFT_TOO_LONG = "Story 초안이 너무 깁니다(32KB 넘음). 하고 싶은 일을 줄이거나 나눠 새 Story로 시작하세요.";
@@ -117,7 +117,7 @@ const PLAIN: Record<string, string> = {
   UNSAFE_PATH: "레포에 기획 입력으로 옮길 수 없는 경로가 있습니다.",
   BASES_CHANGED: "PL Mac에 적어 둔 Story 시작 커밋 기록을 읽을 수 없습니다. 취소하고 새 Story로 시작하세요.",
 };
-const UNKNOWN = "PL Mac에서 기획 단계를 마치지 못했습니다. 다시 시도하세요.";
+export const UNKNOWN = "PL Mac에서 기획 단계를 마치지 못했습니다. 다시 시도하세요.";
 /** UNSAFE_PATH of the plan's own folder (it holds the bases record), not a repo path of the planning tree. */
 const RECORDS = "PL Mac에 기획 기록을 쓸 수 없습니다(기획 폴더가 안전하지 않습니다). Office 데이터 폴더를 확인한 뒤 다시 시도하세요.";
 const TWICE = "AI가 Task를 두 번 나눴지만 검사를 통과하지 못했습니다.";
@@ -132,29 +132,32 @@ const STORY_CANCELLED = "이 기획으로 올린 Story가 취소됐습니다. �
 const baseExists = (repo: string, base: string) =>
   `레포 ${repo}에 ${base} 브랜치가 이미 다른 커밋으로 있어 Story를 열 수 없습니다. 다시 시도해도 같습니다. ` +
   `그 브랜치에 팀의 작업이 없을 때만 개발자가 레포 ${repo}에서 ${base}를 지운 뒤 다시 시도하거나, 이 기획을 취소하고 새 Story로 시작하세요.`;
-const HUB_UNSURE = "Hub가 답하지 않아 Story를 올리거나 열지 못했습니다. 잠시 뒤 다시 시도하세요.";
+/** Repos of the plan the PL's Mac has no ready lane for (no link, or gh needs a login). */
+export const unusableRepos = (names: string[]): PlanResult =>
+  failed(`레포 ${names.join(", ")}을(를) PL의 Mac에서 쓸 수 없습니다(연결 없음 또는 gh 로그인 필요). 내 Mac 화면에서 확인한 뒤 다시 시도하세요.`);
+export const HUB_UNSURE = "Hub가 답하지 않아 Story를 올리거나 열지 못했습니다. 잠시 뒤 다시 시도하세요.";
 /** The Story states that count as opened: the Hub's own list for an `open` result. */
 const OPENED: readonly StoryState[] = ["open", "verifying", "awaiting_g4", "done"];
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** `bases.json` is a few repo ids and commit ids. */
 const BASES_BYTES = 65536;
 /** What the PL sees when the Hub refused a result of this Office for good (a 400: the two disagree on a rule). */
-const HUB_REFUSED =
+export const HUB_REFUSED =
   "Hub가 이 Office의 결과를 받지 않았습니다(Hub와 Office 버전이 다를 수 있습니다). Office를 업데이트한 뒤 다시 시도하세요.";
 /** How often a result the Hub did not take is sent again before it is dropped. */
-const MAX_RESENDS = 3;
+export const MAX_RESENDS = 3;
 /** "Not now": another run, an engine locked or stopping, or the turn was cancelled. No result; the lease is asked for
  * again on a later tick. */
-const WAITS = new Set(["BUSY", "EXECUTION_LOCKED", "STOPPING", "CANCELLED"]);
+export const WAITS = new Set(["BUSY", "EXECUTION_LOCKED", "STOPPING", "CANCELLED"]);
 /** Answers that mean the step is no longer this Office's to finish: stop it and send nothing. */
-const CUT: PlanFailure[] = ["stale", "not-yours", "state", "gone"];
+export const CUT: PlanFailure[] = ["stale", "not-yours", "state", "gone"];
 
-const codeOf = (error: unknown): string | null => {
+export const codeOf = (error: unknown): string | null => {
   const code = (error as { code?: unknown } | null)?.code;
   return typeof code === "string" ? code : null;
 };
 /** Status and code of a failed Hub call, for a log line: never the whole error. */
-function describe(error: unknown): string {
+export function describe(error: unknown): string {
   if (typeof error !== "object" || error === null) return "unknown error";
   const { status, code, message } = error as Record<string, unknown>;
   const parts = [status, code].filter((part) => typeof part === "string" || typeof part === "number");
@@ -213,7 +216,7 @@ class DesignTooLong extends OfficeError {
 }
 
 /** A model turn's runner the PL's Mac cannot use (not ready, a limit, billing, login) as the PL's failure, else null. */
-function runnerProblem(observation: Awaited<ReturnType<LeanOffice["planTurn"]>>): PlanResult | null {
+export function runnerProblem(observation: Awaited<ReturnType<LeanOffice["planTurn"]>>): PlanResult | null {
   const problem = runnerNotReady(observation.result.error) ?? runnerAccountProblem(observation.result.stdout ?? "");
   return problem
     ? withDetail(
@@ -285,7 +288,7 @@ function writeBases(dir: string, file: string, bases: Record<string, string>): v
 }
 
 /** The failure the PL sees for an error a step ended on. */
-function reasonOf(error: unknown): PlanResult {
+export function reasonOf(error: unknown): PlanResult {
   const code = codeOf(error);
   if (error instanceof StepEnd) return error.result;
   if (error instanceof PlanGateError) return failed(error.message);
@@ -746,9 +749,7 @@ export function createPlanner(c: PlannerConfig): { tick(): Promise<PlannerTick>;
       const folders = repoFolders(plan.repos);
       const missing = folders.filter((f) => !byRepo.has(f.repoId));
       result = missing.length
-        ? failed(
-            `레포 ${missing.map((m) => m.name).join(", ")}을(를) PL의 Mac에서 쓸 수 없습니다(연결 없음 또는 gh 로그인 필요). 내 Mac 화면에서 확인한 뒤 다시 시도하세요.`,
-          )
+        ? unusableRepos(missing.map((m) => m.name))
         : await step({
             plan,
             leaseId: lease.leaseId,

@@ -21,7 +21,9 @@ export const FIXTURE_PASSWORD = "fixture-pass-1";
 /** The form body a link page takes: a fresh mail (used only where the link names none) and FIXTURE_PASSWORD. */
 export const linkForm = (label = "test") =>
   new URLSearchParams({ label, email: `${randomUUID()}@example.com`, password: FIXTURE_PASSWORD, password2: FIXTURE_PASSWORD }).toString();
-export async function startTestHub(t, { now, storeNow, plans: withPlans = true, officeCommit } = {}) {
+/** `kit(db)` makes the Hub's kit (a `HubKit` on the hub's database), for the new Story page and the kit link routes.
+ * `kitPlans(db, board, now)` makes its kit plan board (a `KitPlanBoard`), for the kit plan link routes and pages. */
+export async function startTestHub(t, { now, storeNow, plans: withPlans = true, officeCommit, kit: makeKit, kitPlans: makeKitPlans } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "hub-server-"));
   const tls = ensureHubTls(join(dir, "tls"), { ip: "127.0.0.1" });
   const db = new DatabaseSync(":memory:");
@@ -29,9 +31,11 @@ export async function startTestHub(t, { now, storeNow, plans: withPlans = true, 
   const board = new StoryBoard(db, now);
   // After the Story board, on the same database: a plan's Story is one of the board's.
   const plans = withPlans ? new PlanBoard(db, board, now) : undefined;
+  const kit = makeKit ? makeKit(db) : undefined;
+  const kitPlans = makeKitPlans ? makeKitPlans(db, board, now ?? Date.now) : undefined;
   const hub = await startHubServer(
-    { store, board, plans, ...(officeCommit !== undefined ? { officeCommit } : {}), listen: { kind: "tls", tls, host: "127.0.0.1", port: 0, names: ["127.0.0.1"] } },
-    linkApi(store, board, plans),
+    { store, board, plans, ...(kit ? { kit } : {}), ...(kitPlans ? { kitPlans } : {}), ...(officeCommit !== undefined ? { officeCommit } : {}), listen: { kind: "tls", tls, host: "127.0.0.1", port: 0, names: ["127.0.0.1"] } },
+    linkApi(store, board, plans, kit, kitPlans),
   );
   t.after(async () => {
     await hub.close();
@@ -76,5 +80,5 @@ export async function startTestHub(t, { now, storeNow, plans: withPlans = true, 
         ...(token ? { authorization: `Bearer ${token}` } : {}),
       },
     }).then((r) => ({ ...r, json: r.text ? JSON.parse(r.text) : null }));
-  return { store, board, plans, tls, hub, call, enter, api };
+  return { store, board, plans, kit, kitPlans, tls, hub, call, enter, api };
 }

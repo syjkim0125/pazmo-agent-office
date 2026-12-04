@@ -8,6 +8,8 @@ import { startTestHub } from "./hub-fixture.mjs";
 import { startHub } from "../src/hub/run.ts";
 import { planLink, planFailure } from "../src/team/plan-link.ts";
 import { planStoryKey } from "../src/hub/plan-protocol.ts";
+// The hubs these tests start never look for the kit on the network (hub-story-runs-on-kit D10).
+process.env.PAZMO_HUB_KIT_SOURCE = "off";
 
 const REMOTE = (name) => `https://github.example.com/team/${name}`;
 const check = { id: "V1", argv: ["npm", "test"], timeoutMs: 60000 };

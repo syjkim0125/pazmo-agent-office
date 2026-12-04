@@ -1,0 +1,971 @@
+import { createHash, randomUUID } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import { transaction } from "../core/approvals.ts";
+import {
+  KIT_APPROVE_TEXT,
+  KIT_HOLDER,
+  KIT_PLAN_LIMITS as L,
+  kitVerdictText,
+  type KitDoc,
+  type KitEarlierShare,
+  type KitMerge,
+  type KitMergeResult,
+  type KitMessage,
+  type KitMessageKind,
+  type KitPlanState,
+  type KitProgressStage,
+  type KitShareLease,
+  type KitShareRecord,
+  type KitShareReport,
+  type KitShareStage,
+  type KitSplitLease,
+  type KitSplitResult,
+  type KitSplitShare,
+  type KitTurnCause,
+  type KitVerdict,
+  type KitWaitingOn,
+} from "./kit-plan-protocol.ts";
+import { HubError, type Link, type Member } from "./store.ts";
+import type { Actor, StoryBoard } from "./story-store.ts";
+import { isObject } from "./story-protocol.ts";
+
+/** The kit new plans start on: `HubKit` in the Hub, a fake in tests. */
+export type KitSource = { current(): { version: string; commit: string } | null };
+export type KitRepo = { id: string; name: string; baseBranch: string };
+/** Who runs a share's kit session. `pl`: the PL's own Office (직접 수행, or the PL is the repo's only owner). */
+export type KitExecutor = { id: string; name: string; pl: boolean };
+export type KitPlanActions = { confirm: boolean; retry: boolean; cancel: boolean };
+/**
+ * The PL's buttons on a share, by the same rules the actions check: `send` the answer box (보내기), `approve` 계획 승인,
+ * `review` 수락 / 고쳐서 수락 / 방향이 다름, `retry` 다시 하기 on a failed turn or a failed merge.
+ */
+export type KitShareActions = { send: boolean; approve: boolean; review: boolean; retry: boolean };
+/**
+ * A share as the plan page shows it. `executor.id` is the member whose Mac runs it: the page reads that Mac's state
+ * (`HubStore.macBadge(executor.id)`, off after MAC_OFFLINE_MS) for E9's line. `leased` is a live lease (the Office is
+ * on it), `heartbeatAt` its last sign. `turn` goes with every action form: another turn is a stale page.
+ */
+export type KitShareView = {
+  id: string;
+  position: number;
+  repo: KitRepo;
+  text: string;
+  executor: KitExecutor;
+  stage: KitShareStage;
+  turn: number;
+  waitingOn: KitWaitingOn | null;
+  messages: KitMessage[];
+  plan: (KitDoc & { hash: string }) | null;
+  review: (KitDoc & { hash: string }) | null;
+  /** The PL's 계획 승인, bound to the sha256 of the plan text shown. */
+  approval: { memberId: string; at: number; textHash: string; turn: number } | null;
+  /** The PL's last final review call. */
+  verdict: { verdict: KitVerdict; note: string | null; memberId: string; at: number; turn: number } | null;
+  /** The kit branch head the Office reported with `accepted`. */
+  commit: string | null;
+  merge: KitMerge | null;
+  failure: { reason: string; from: KitShareStage } | null;
+  leased: boolean;
+  heartbeatAt: number | null;
+  actions: KitShareActions;
+};
+/** A repo the PL may put in the split, with the executor it would get. */
+export type KitChoice = { repo: KitRepo; executor: KitExecutor };
+export type KitPlanView = {
+  id: string;
+  kind: "kit";
+  project: { id: string; name: string };
+  pl: { id: string; name: string };
+  title: string;
+  intent: string;
+  /** 직접 수행: every share runs on the PL's Office (E6). */
+  direct: boolean;
+  /** The kit every share of this plan runs on: the Hub's current kit when the plan started (E7). */
+  kit: { version: string; commit: string };
+  state: KitPlanState;
+  revision: number;
+  /** The PL Office's proposal, in its order, while the plan is `proposed` (kept after for the record). */
+  proposal: KitSplitShare[] | null;
+  /** The project's repos now, each with the executor it would get: what the split form offers. */
+  choices: KitChoice[];
+  shares: KitShareView[];
+  failure: { reason: string } | null;
+  /** A live lease on the split step: the PL's Office is proposing now. */
+  leased: boolean;
+  createdAt: number;
+  updatedAt: number;
+  isPl: boolean;
+  actions: KitPlanActions;
+};
+export type KitPlanCard = {
+  id: string;
+  kind: "kit";
+  title: string;
+  project: { id: string; name: string };
+  pl: { id: string; name: string };
+  state: KitPlanState;
+  /** A live lease on the split step: the PL's Office is proposing now. */
+  leased: boolean;
+  /** The share running now, if any; `leased`: its executor's Office is on it. */
+  current: { repoName: string; stage: KitShareStage; waitingOn: KitWaitingOn | null; leased: boolean } | null;
+  /** The first accepted share whose merge failed and waits for the PL's 다시 하기 (F7), in a running or done plan. */
+  mergeFailed: { repoName: string } | null;
+  updatedAt: number;
+};
+
+type Arg = string | number | null;
+type PlanRow = {
+  id: string;
+  project_id: string;
+  pl_member_id: string;
+  title: string;
+  intent: string;
+  direct: number;
+  kit_version: string;
+  kit_commit: string;
+  state: KitPlanState;
+  revision: number;
+  proposal: string | null;
+  failure: string | null;
+  lease_id: string | null;
+  leased_at: number | null;
+  heartbeat_at: number | null;
+  holder: string | null;
+  created_at: number;
+  updated_at: number;
+};
+type ShareRow = {
+  id: string;
+  plan_id: string;
+  position: number;
+  repo_id: string;
+  repo_name: string;
+  base_branch: string;
+  text: string;
+  executor_member_id: string;
+  stage: KitShareStage;
+  turn: number;
+  cause: KitTurnCause | null;
+  waiting_on: KitWaitingOn | null;
+  plan_doc: string | null;
+  review_doc: string | null;
+  approval: string | null;
+  verdict: string | null;
+  commit_sha: string | null;
+  merge: string | null;
+  failure: string | null;
+  lease_id: string | null;
+  leased_at: number | null;
+  heartbeat_at: number | null;
+  holder: string | null;
+  started_at: number | null;
+  created_at: number;
+  updated_at: number;
+};
+type ShareColumn = Exclude<keyof ShareRow, "id" | "plan_id" | "created_at" | "updated_at">;
+type PlanColumn = Exclude<keyof PlanRow, "id" | "revision" | "created_at" | "updated_at">;
+
+/**
+ * hub-story-runs-on-kit D13: a kit plan is its own records, beside the old engine's `hub_plans` (kept for reading).
+ * A plan holds the kit commit it started on; its shares are rows in the order the PL confirmed (`position` from 1),
+ * each with its repo, base branch and executor as they were at 이대로 시작. Messages are every word of a share's kit
+ * session (the kit's, the Office's own requests, the PL's), in `seq` order. The split step's lease lives on the plan
+ * row, a share's on the share row; both are held by one Office instance (`holder`) and end after `leaseMs` without a
+ * heartbeat. Events are what the success metrics count (split confirmed, session started, waiting on the PL, the PL's
+ * answers and calls, accepted, merged).
+ */
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS hub_kit_plans(id TEXT PRIMARY KEY,project_id TEXT NOT NULL REFERENCES hub_projects(id),pl_member_id TEXT NOT NULL REFERENCES hub_members(id),title TEXT NOT NULL,intent TEXT NOT NULL,direct INTEGER NOT NULL CHECK(direct IN (0,1)),kit_version TEXT NOT NULL,kit_commit TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('splitting','proposed','running','done','failed','cancelled')),revision INTEGER NOT NULL,proposal TEXT,failure TEXT,lease_id TEXT,leased_at INTEGER,heartbeat_at INTEGER,holder TEXT,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS hub_kit_shares(id TEXT PRIMARY KEY,plan_id TEXT NOT NULL REFERENCES hub_kit_plans(id),position INTEGER NOT NULL,repo_id TEXT NOT NULL REFERENCES hub_repos(id),repo_name TEXT NOT NULL,base_branch TEXT NOT NULL,text TEXT NOT NULL,executor_member_id TEXT NOT NULL REFERENCES hub_members(id),stage TEXT NOT NULL CHECK(stage IN ('waiting','starting','talking','plan','building','review','accepted','failed','cancelled')),turn INTEGER NOT NULL,cause TEXT CHECK(cause IN ('start','pl','retry')),waiting_on TEXT CHECK(waiting_on IN ('office','pl')),plan_doc TEXT,review_doc TEXT,approval TEXT,verdict TEXT,commit_sha TEXT,merge TEXT,failure TEXT,lease_id TEXT,leased_at INTEGER,heartbeat_at INTEGER,holder TEXT,started_at INTEGER,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,UNIQUE(plan_id,position),UNIQUE(plan_id,repo_id));
+CREATE INDEX IF NOT EXISTS hub_kit_shares_executor ON hub_kit_shares(executor_member_id,repo_id,stage);
+CREATE TABLE IF NOT EXISTS hub_kit_messages(share_id TEXT NOT NULL REFERENCES hub_kit_shares(id),seq INTEGER NOT NULL,turn INTEGER NOT NULL,author TEXT NOT NULL CHECK(author IN ('kit','office','pl')),kind TEXT NOT NULL,text TEXT NOT NULL,member_id TEXT REFERENCES hub_members(id),at INTEGER NOT NULL,PRIMARY KEY(share_id,seq));
+CREATE TABLE IF NOT EXISTS hub_kit_plan_events(id INTEGER PRIMARY KEY AUTOINCREMENT,plan_id TEXT NOT NULL REFERENCES hub_kit_plans(id),share_id TEXT REFERENCES hub_kit_shares(id),member_id TEXT REFERENCES hub_members(id),kind TEXT NOT NULL,detail TEXT,at INTEGER NOT NULL);
+`;
+
+const FINISHED: readonly KitPlanState[] = ["done", "cancelled"];
+/** Stages of a share whose kit session is under way. */
+const ACTIVE: readonly KitShareStage[] = ["starting", "talking", "plan", "building", "review"];
+/** Stages in which the PL answers with 보내기. The final review is answered only with its three calls. */
+const SEND_STAGES: readonly KitShareStage[] = ["talking", "plan", "building"];
+const REPORT_STAGES: readonly string[] = ["talking", "plan", "building", "review", "accepted", "failed"];
+/** Stages a running turn's progress moves to `building` (E4). Not `review`: a 수락 turn must end in `review` to be accepted. */
+const PROGRESS_FROM: readonly KitShareStage[] = ["starting", "talking", "plan"];
+const VERDICTS: readonly string[] = ["accept", "fix", "redirect"];
+const SHA = /^[0-9a-f]{40}$/;
+const LEASE_CLEARED = { lease_id: null, leased_at: null, heartbeat_at: null, holder: null } as const;
+const MY_PLANS_MAX = 20;
+const PLAN_SELECT = `SELECT p.*,j.name project_name,m.name pl_name FROM hub_kit_plans p
+  JOIN hub_projects j ON j.id=p.project_id JOIN hub_members m ON m.id=p.pl_member_id`;
+type NamedPlanRow = PlanRow & { project_name: string; pl_name: string };
+/** The accepted shares of plan `plan` (an SQL term) whose merge failed (F7): the PL retries them from the plan page, even after the plan is done. */
+const mergeFailedIn = (plan: string) =>
+  `SELECT s.repo_name FROM hub_kit_shares s WHERE s.plan_id=${plan} AND s.stage='accepted' AND json_extract(s.merge,'$.state')='failed'`;
+/** The plans the board and /me show: unfinished ones, and done ones with a failed merge to do again (F7). */
+const ON_BOARD = `(p.state NOT IN ('done','cancelled') OR (p.state='done' AND EXISTS(${mergeFailedIn("p.id")})))`;
+
+const MESSAGES = {
+  createForbidden: "프로젝트의 모든 레포 담당자만 새 Story를 만들 수 있습니다.",
+  notPl: "이 Story를 쓰는 PL만 할 수 있습니다.",
+  notPlOrAdmin: "이 Story를 쓰는 PL이나 허브 관리자만 취소할 수 있습니다.",
+  notOwner: "PL이 담당자가 아닌 레포는 넣을 수 없습니다. 관리자에게 담당자 등록을 요청하세요.",
+  noKit: "아직 kit를 받지 못했습니다. 허브가 kit 저장소를 확인하면 새 Story를 시작할 수 있습니다.",
+  stale: "그사이 기획이 바뀌었습니다. 화면을 새로 고쳐 확인하세요.",
+  state: "지금 할 수 있는 일이 아닙니다. 화면을 새로 고쳐 확인하세요.",
+  intentBytes: "하고 싶은 일은 64KB(한글 약 2만 자)까지 적을 수 있습니다.",
+  holder: "holder는 Office 인스턴스 id(소문자 16진수 32자)여야 합니다.",
+  plText: `답은 1~${L.plTextMax}자로 적어 주세요.`,
+  note: `고칠 점이나 다른 방향을 1~${L.plTextMax}자로 적어 주세요.`,
+} as const;
+
+function fail(code: string, status: number, message: string): never {
+  throw new HubError(code, status, message);
+}
+const invalid = (message: string): never => fail("INVALID", 400, message);
+const stale = (): never => fail("STALE", 409, MESSAGES.stale);
+const wrongState = (): never => fail("STATE", 409, MESSAGES.state);
+const notYours = (): never => fail("NOT_YOURS", 409, "이제 이 Office의 kit 일이 아닙니다.");
+/** On the Office's lease routes: the plan, the share or its lease is no longer there. */
+const gone = (): never => fail("KIT_GONE", 404, "이 kit 일은 이제 없습니다.");
+
+/**
+ * A heartbeat's STATE: the plan or share has no Office work now. `state` is the share's stage (or the plan's state on
+ * the split step), so the Office can tell a cancel (drop the session) from a failure (keep the work copy for a retry).
+ */
+export class KitStateError extends HubError {
+  state: string;
+  constructor(state: string) {
+    super("STATE", 409, "이 kit 일은 지금 Office가 할 일이 없습니다.");
+    this.state = state;
+  }
+}
+
+const lf = (value: string) => value.replace(/\r\n?/g, "\n");
+const bytes = (value: string) => Buffer.byteLength(value, "utf8");
+const parsed = <T>(json: string | null): T | null => (json === null ? null : (JSON.parse(json) as T));
+const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
+function holderOf(value: unknown): string {
+  return typeof value === "string" && KIT_HOLDER.test(value) ? value : invalid(MESSAGES.holder);
+}
+/** The PL's words: CRLF to LF, trimmed, 1..max characters. */
+function plText(value: unknown, max: number, message: string): string {
+  const clean = typeof value === "string" ? lf(value).trim() : "";
+  if (clean.length < 1 || clean.length > max || clean.includes("\u0000")) invalid(message);
+  return clean;
+}
+/** Nonblank text of at most `max` UTF-8 bytes, kept exactly: the page shows the kit's words verbatim. */
+function exactText(value: unknown, max: number, what: string): string {
+  if (typeof value !== "string" || value.trim().length < 1 || bytes(value) > max || value.includes("\u0000"))
+    invalid(`${what}은(는) 비어 있지 않고 ${max}바이트 이하여야 합니다.`);
+  return value as string;
+}
+/** A kit file: a repo-relative path without `..`, and its exact text. */
+function docOf(value: unknown, what: string): KitDoc {
+  if (!isObject(value)) return invalid(`${what}는 {path, text} 객체여야 합니다.`);
+  const path = value.path;
+  if (typeof path !== "string" || path.length < 1 || path.length > L.docPathMax || path.startsWith("/") || path.split("/").includes("..") || /[\u0000-\u001f]/.test(path))
+    invalid(`${what}의 path는 레포 안 상대 경로(${L.docPathMax}자 이하)여야 합니다.`);
+  return { path: path as string, text: exactText(value.text, L.docBytes, `${what} 글`) };
+}
+/** One line about what the repo does: whitespace runs read as one space, 1..shareTextMax characters. */
+function shareText(value: unknown): string {
+  const clean = typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+  if (clean.length < 1 || clean.length > L.shareTextMax) invalid(`레포마다 할 몫을 1~${L.shareTextMax}자 한 줄로 적어 주세요.`);
+  return clean;
+}
+
+/** Every permission and state rule of a kit plan lives here; the old engine's plans stay in `PlanBoard`. */
+export class KitPlanBoard {
+  #db: DatabaseSync;
+  #board: StoryBoard;
+  #kit: KitSource;
+  #now: () => number;
+  constructor(db: DatabaseSync, board: StoryBoard, kit: KitSource, now: () => number = Date.now) {
+    this.#db = db;
+    this.#board = board;
+    this.#kit = kit;
+    this.#now = now;
+    db.exec(SCHEMA);
+  }
+  #get<T>(sql: string, ...args: Arg[]) {
+    const row = this.#db.prepare(sql).get(...args);
+    return row ? ({ ...row } as T) : undefined;
+  }
+  #all<T>(sql: string, ...args: Arg[]) {
+    return this.#db.prepare(sql).all(...args).map((row) => ({ ...row }) as T);
+  }
+  #run(sql: string, ...args: Arg[]) {
+    this.#db.prepare(sql).run(...args);
+  }
+  #event(planId: string, shareId: string | null, memberId: string | null, kind: string, detail: string | null = null) {
+    this.#run(
+      "INSERT INTO hub_kit_plan_events(plan_id,share_id,member_id,kind,detail,at) VALUES (?,?,?,?,?,?)",
+      planId, shareId, memberId, kind, detail, this.#now(),
+    );
+  }
+  #plan(id: unknown): PlanRow | undefined {
+    return typeof id === "string" ? this.#get<PlanRow>("SELECT * FROM hub_kit_plans WHERE id=?", id) : undefined;
+  }
+  #share(id: unknown): ShareRow | undefined {
+    return typeof id === "string" ? this.#get<ShareRow>("SELECT * FROM hub_kit_shares WHERE id=?", id) : undefined;
+  }
+  #shares(planId: string): ShareRow[] {
+    return this.#all<ShareRow>("SELECT * FROM hub_kit_shares WHERE plan_id=? ORDER BY position", planId);
+  }
+  #live(row: { lease_id: string | null; heartbeat_at: number | null }): boolean {
+    return row.lease_id !== null && row.heartbeat_at !== null && this.#now() - row.heartbeat_at < L.leaseMs;
+  }
+  /** A plan change: one revision up, one event. */
+  #advancePlan(row: PlanRow, memberId: string | null, kind: string, set: Partial<Record<PlanColumn, Arg>>, detail: string | null = null): number {
+    const columns = Object.keys(set) as PlanColumn[];
+    const revision = row.revision + 1;
+    this.#run(
+      `UPDATE hub_kit_plans SET ${columns.map((c) => `${c}=?,`).join("")}revision=?,updated_at=? WHERE id=?`,
+      ...columns.map((c) => set[c] as Arg), revision, this.#now(), row.id,
+    );
+    this.#event(row.id, null, memberId, kind, detail);
+    return revision;
+  }
+  /** A share change; the plan's `updated_at` follows so lists order by the latest word. */
+  #setShare(row: ShareRow, set: Partial<Record<ShareColumn, Arg>>) {
+    const columns = Object.keys(set) as ShareColumn[];
+    const now = this.#now();
+    this.#run(
+      `UPDATE hub_kit_shares SET ${columns.map((c) => `${c}=?,`).join("")}updated_at=? WHERE id=?`,
+      ...columns.map((c) => set[c] as Arg), now, row.id,
+    );
+    this.#run("UPDATE hub_kit_plans SET updated_at=? WHERE id=?", now, row.plan_id);
+  }
+  #message(share: ShareRow, turn: number, author: KitMessage["author"], kind: KitMessageKind, text: string, memberId: string | null) {
+    const next = this.#get<{ n: number }>("SELECT COALESCE(MAX(seq),0)+1 n FROM hub_kit_messages WHERE share_id=?", share.id)!.n;
+    this.#run(
+      "INSERT INTO hub_kit_messages(share_id,seq,turn,author,kind,text,member_id,at) VALUES (?,?,?,?,?,?,?,?)",
+      share.id, next, turn, author, kind, text, memberId, this.#now(),
+    );
+  }
+  #messages(shareId: string): KitMessage[] {
+    return this.#all<KitMessage>("SELECT seq,turn,author,kind,text,at FROM hub_kit_messages WHERE share_id=? ORDER BY seq", shareId);
+  }
+  #projectRepos(projectId: string): KitRepo[] {
+    return this.#all<KitRepo>(
+      `SELECT r.id,r.name,pr.base_branch baseBranch FROM hub_project_repos pr JOIN hub_repos r ON r.id=pr.repo_id
+       WHERE pr.project_id=? ORDER BY r.name,r.id`,
+      projectId,
+    );
+  }
+  #member(id: string): { id: string; name: string } {
+    return this.#get<{ id: string; name: string }>("SELECT id,name FROM hub_members WHERE id=?", id)!;
+  }
+  #ownsRepo(memberId: string, repoId: string): boolean {
+    return !!this.#get("SELECT 1 FROM hub_repo_owners WHERE repo_id=? AND member_id=?", repoId, memberId);
+  }
+  /**
+   * D14: who runs the repo's share. 직접 수행: the PL. Otherwise the repo's owner other than the PL, the first by
+   * name when there are several, and the PL when no one else owns it.
+   */
+  #executor(plan: Pick<PlanRow, "pl_member_id" | "direct">, repoId: string): KitExecutor {
+    const pl = this.#member(plan.pl_member_id);
+    if (plan.direct === 1) return { ...pl, pl: true };
+    const owner = this.#get<{ id: string; name: string }>(
+      `SELECT m.id,m.name FROM hub_repo_owners o JOIN hub_members m ON m.id=o.member_id
+       WHERE o.repo_id=? AND m.id<>? AND m.revoked_at IS NULL ORDER BY m.name,m.id LIMIT 1`,
+      repoId, plan.pl_member_id,
+    );
+    return owner ? { ...owner, pl: false } : { ...pl, pl: true };
+  }
+
+  // ---- The web: the PL (and, to cancel, a hub admin).
+
+  #assertRevision(row: PlanRow, revision: unknown) {
+    if (typeof revision !== "number" || !Number.isSafeInteger(revision)) invalid("화면을 새로 고친 뒤 다시 누르세요.");
+    if (revision !== row.revision) stale();
+  }
+  #plOf(member: Member, planId: string): PlanRow {
+    const row = this.#plan(planId) ?? fail("NOT_FOUND", 404, "기획을 찾을 수 없습니다.");
+    if (row.pl_member_id !== member.id) fail("FORBIDDEN", 403, MESSAGES.notPl);
+    return row;
+  }
+
+  /**
+   * The PL's new Story (E1, E2). Only a member who owns every repo of the project may start one, as before. The plan
+   * keeps the kit the Hub runs now for all its shares (D15); with no accepted kit yet it cannot start. `direct` is
+   * 직접 수행 (E6). The PL's Office then proposes the split.
+   */
+  createPlan(member: Member, input: { projectId: string; title: string; intent: string; direct: boolean }): { planId: string } {
+    return transaction(this.#db, () => {
+      const project =
+        typeof input?.projectId === "string" ? this.#get<{ id: string }>("SELECT id FROM hub_projects WHERE id=?", input.projectId) : undefined;
+      if (!project) fail("NOT_FOUND", 404, "프로젝트를 찾을 수 없습니다.");
+      if (!this.#board.ownsProject(member.id, project.id)) fail("FORBIDDEN", 403, MESSAGES.createForbidden);
+      // A pasted tab or line break is a space: the split's packet takes no control characters in a title.
+      const title = typeof input.title === "string" ? input.title.replace(/[\x00-\x1f\x7f]/g, " ").trim() : "";
+      if (title.length < 1 || title.length > L.titleMax) invalid(`제목은 1~${L.titleMax}자로 적어 주세요.`);
+      const intent = typeof input.intent === "string" ? lf(input.intent).trim() : "";
+      if (intent.length < 1) invalid("하고 싶은 일을 적어 주세요.");
+      if (intent.includes("\u0000")) invalid("하고 싶은 일에 쓸 수 없는 글자가 들어 있습니다.");
+      if (bytes(intent) > L.intentBytes) invalid(MESSAGES.intentBytes);
+      if (typeof input.direct !== "boolean") invalid("직접 수행을 켜거나 끄세요.");
+      const kit = this.#kit.current();
+      if (!kit) fail("NO_KIT", 409, MESSAGES.noKit);
+      const id = randomUUID();
+      const now = this.#now();
+      this.#run(
+        `INSERT INTO hub_kit_plans(id,project_id,pl_member_id,title,intent,direct,kit_version,kit_commit,state,revision,created_at,updated_at)
+         VALUES (?,?,?,?,?,?,?,?,'splitting',1,?,?)`,
+        id, project.id, member.id, title, intent, input.direct ? 1 : 0, kit.version, kit.commit, now, now,
+      );
+      this.#event(id, null, member.id, "created", JSON.stringify({ direct: input.direct, kitVersion: kit.version, kitCommit: kit.commit }));
+      return { planId: id };
+    });
+  }
+
+  /**
+   * 이대로 시작 (E2): the PL's split, in order: the proposal as it came or with repos removed, added and moved. Each
+   * repo must be the project's and the PL's; its base branch and executor are fixed here. The first share starts.
+   */
+  confirmSplit(member: Member, planId: string, revision: number, shares: KitSplitShare[]): { ok: true } {
+    return transaction(this.#db, () => {
+      const row = this.#plOf(member, planId);
+      this.#assertRevision(row, revision);
+      if (row.state !== "proposed") wrongState();
+      const split = this.#splitOf(row.project_id, shares);
+      for (const s of split) if (!this.#ownsRepo(member.id, s.repo.id)) fail("FORBIDDEN", 403, `레포 ${s.repo.name}: ${MESSAGES.notOwner}`);
+      const now = this.#now();
+      split.forEach((s, i) => {
+        const executor = this.#executor(row, s.repo.id);
+        const first = i === 0;
+        this.#run(
+          `INSERT INTO hub_kit_shares(id,plan_id,position,repo_id,repo_name,base_branch,text,executor_member_id,stage,turn,cause,waiting_on,created_at,updated_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          randomUUID(), row.id, i + 1, s.repo.id, s.repo.name, s.repo.baseBranch, s.text, executor.id,
+          first ? "starting" : "waiting", first ? 1 : 0, first ? "start" : null, first ? "office" : null, now, now,
+        );
+      });
+      this.#advancePlan(row, member.id, "split_confirmed", { state: "running" }, split.map((s) => s.repo.name).join(","));
+      return { ok: true as const };
+    });
+  }
+  /** A split as the project has it now: 1..sharesMax distinct repos of the project, each with one line. */
+  #splitOf(projectId: string, shares: unknown): { repo: KitRepo; text: string }[] {
+    if (!Array.isArray(shares) || shares.length < 1 || shares.length > L.sharesMax)
+      invalid(`레포를 1~${L.sharesMax}개 골라 주세요.`);
+    const repos = new Map(this.#projectRepos(projectId).map((r) => [r.id, r]));
+    const seen = new Set<string>();
+    return (shares as unknown[]).map((s) => {
+      if (!isObject(s) || typeof s.repoId !== "string") return invalid("레포를 골라 주세요.");
+      const repo = repos.get(s.repoId) ?? invalid("이 프로젝트의 레포가 아닙니다. 화면을 새로 고쳐 확인하세요.");
+      if (seen.has(repo.id)) invalid(`레포 ${repo.name}이(가) 두 번 들어 있습니다.`);
+      seen.add(repo.id);
+      return { repo, text: shareText(s.text) };
+    });
+  }
+
+  /** The PL sends a failed split back to the PL's Office. */
+  retrySplit(member: Member, planId: string, revision: number): { ok: true } {
+    return transaction(this.#db, () => {
+      const row = this.#plOf(member, planId);
+      this.#assertRevision(row, revision);
+      if (row.state !== "failed") wrongState();
+      this.#advancePlan(row, member.id, "retry", { state: "splitting", failure: null });
+      return { ok: true as const };
+    });
+  }
+
+  /**
+   * The PL or a hub admin stops an unfinished plan: every share not accepted is cancelled, and every lease ends (a
+   * merge still to do is not done). Accepted shares and their merges stay as they are.
+   */
+  cancel(a: Actor, planId: string, revision: number): { ok: true } {
+    return transaction(this.#db, () => {
+      const row = this.#plan(planId) ?? fail("NOT_FOUND", 404, "기획을 찾을 수 없습니다.");
+      if (row.pl_member_id !== a.member.id && !a.member.admin) fail("FORBIDDEN", 403, MESSAGES.notPlOrAdmin);
+      this.#assertRevision(row, revision);
+      if (FINISHED.includes(row.state)) wrongState();
+      for (const share of this.#shares(row.id)) {
+        if (share.stage === "accepted") {
+          if (share.lease_id !== null) this.#setShare(share, { ...LEASE_CLEARED });
+        } else this.#setShare(share, { stage: "cancelled", waiting_on: null, ...LEASE_CLEARED });
+      }
+      this.#advancePlan(row, a.member.id, "cancelled", { state: "cancelled", ...LEASE_CLEARED }, row.state);
+      return { ok: true as const };
+    });
+  }
+
+  /** The share, if it is the member's plan's and the plan is in one of `states`, for the turn the page showed. */
+  #plShare(member: Member, shareId: string, turn: number, states: readonly KitPlanState[] = ["running"]): { share: ShareRow; plan: PlanRow } {
+    const share = this.#share(shareId) ?? fail("NOT_FOUND", 404, "레포 몫을 찾을 수 없습니다.");
+    const plan = this.#plOf(member, share.plan_id);
+    if (typeof turn !== "number" || !Number.isSafeInteger(turn)) invalid("화면을 새로 고친 뒤 다시 누르세요.");
+    if (turn !== share.turn) stale();
+    if (!states.includes(plan.state)) wrongState();
+    return { share, plan };
+  }
+  /** The PL's word passes the turn to the executor's Office. */
+  #toOffice(share: ShareRow, member: Member, kind: KitMessageKind, text: string, set: Partial<Record<ShareColumn, Arg>> = {}) {
+    const turn = share.turn + 1;
+    this.#message(share, turn, "pl", kind, text, member.id);
+    this.#setShare(share, { ...set, turn, cause: "pl", waiting_on: "office" });
+    this.#event(share.plan_id, share.id, member.id, "pl_answer", kind);
+  }
+
+  /** 보내기 (E3, E4): the PL's answer while the kit waits on the PL, outside the final review. */
+  send(member: Member, shareId: string, turn: number, text: string): { ok: true } {
+    return transaction(this.#db, () => {
+      const { share } = this.#plShare(member, shareId, turn);
+      if (share.waiting_on !== "pl" || !SEND_STAGES.includes(share.stage)) wrongState();
+      this.#toOffice(share, member, "answer", plText(text, L.plTextMax, MESSAGES.plText));
+      return { ok: true as const };
+    });
+  }
+
+  /**
+   * 계획 승인 (E4): for exactly the plan text the page showed; the kit gets "승인" and the share is `building` from
+   * here (만들고 확인), while the kit builds, checks and writes its final review in the turn that follows. The turn's
+   * report then sets the stage the kit's files show.
+   */
+  approvePlan(member: Member, shareId: string, turn: number, textHash: string): { ok: true } {
+    return transaction(this.#db, () => {
+      const { share } = this.#plShare(member, shareId, turn);
+      const doc = parsed<KitDoc>(share.plan_doc);
+      if (share.waiting_on !== "pl" || share.stage !== "plan" || !doc) wrongState();
+      if (textHash !== sha256(doc!.text)) stale();
+      const approval = { memberId: member.id, at: this.#now(), textHash, turn: share.turn + 1 };
+      this.#toOffice(share, member, "approve", KIT_APPROVE_TEXT, { approval: JSON.stringify(approval), stage: "building" });
+      return { ok: true as const };
+    });
+  }
+
+  /**
+   * The final review call (E5): 수락, 고쳐서 수락 with what to fix, or 방향이 다름 with the example or scope item. The kit
+   * gets the call in its own words; only after 수락 does the Hub take the Office's `accepted`.
+   */
+  review(member: Member, shareId: string, turn: number, verdict: KitVerdict, note: string | null): { ok: true } {
+    return transaction(this.#db, () => {
+      const { share } = this.#plShare(member, shareId, turn);
+      if (share.waiting_on !== "pl" || share.stage !== "review") wrongState();
+      if (!VERDICTS.includes(verdict)) invalid("수락, 고쳐서 수락, 방향이 다름 중에서 골라 주세요.");
+      const clean = verdict === "accept" ? null : plText(note, L.plTextMax, MESSAGES.note);
+      const recorded = { verdict, note: clean, memberId: member.id, at: this.#now(), turn: share.turn + 1 };
+      this.#toOffice(share, member, verdict, kitVerdictText(verdict, clean ?? ""), { verdict: JSON.stringify(recorded) });
+      this.#event(share.plan_id, share.id, member.id, "review_verdict", verdict);
+      return { ok: true as const };
+    });
+  }
+
+  /**
+   * 다시 하기: a failed turn goes back to the stage it failed in, with the turn on the Office (the answers written stay
+   * in the messages); a failed merge is to do again.
+   */
+  retryShare(member: Member, shareId: string, turn: number): { ok: true } {
+    return transaction(this.#db, () => {
+      // The last share's merge can fail after the plan is done.
+      const { share } = this.#plShare(member, shareId, turn, ["running", "done"]);
+      const merge = parsed<KitMerge>(share.merge);
+      if (share.stage === "failed") {
+        const failure = parsed<{ from: KitShareStage }>(share.failure)!;
+        this.#setShare(share, { stage: failure.from, failure: null, turn: share.turn + 1, cause: "retry", waiting_on: "office" });
+      } else if (share.stage === "accepted" && merge?.state === "failed") {
+        this.#setShare(share, { merge: null });
+      } else wrongState();
+      this.#event(share.plan_id, share.id, member.id, "retry", share.stage);
+      return { ok: true as const };
+    });
+  }
+
+  // ---- Reading, for every member.
+
+  #shareActions(member: Member, plan: PlanRow, s: ShareRow): KitShareActions {
+    const isPl = plan.pl_member_id === member.id;
+    const pl = isPl && plan.state === "running";
+    const asks = pl && s.waiting_on === "pl";
+    const mergeFailed = s.stage === "accepted" && parsed<KitMerge>(s.merge)?.state === "failed";
+    return {
+      send: asks && SEND_STAGES.includes(s.stage),
+      approve: asks && s.stage === "plan" && s.plan_doc !== null,
+      review: asks && s.stage === "review",
+      retry: (pl && s.stage === "failed") || (isPl && (plan.state === "running" || plan.state === "done") && mergeFailed),
+    };
+  }
+  #shareView(member: Member, plan: PlanRow, s: ShareRow): KitShareView {
+    const doc = (json: string | null) => {
+      const d = parsed<KitDoc>(json);
+      return d ? { ...d, hash: sha256(d.text) } : null;
+    };
+    const executor = this.#member(s.executor_member_id);
+    return {
+      id: s.id,
+      position: s.position,
+      repo: { id: s.repo_id, name: s.repo_name, baseBranch: s.base_branch },
+      text: s.text,
+      executor: { ...executor, pl: executor.id === plan.pl_member_id },
+      stage: s.stage,
+      turn: s.turn,
+      waitingOn: s.waiting_on,
+      messages: this.#messages(s.id),
+      plan: doc(s.plan_doc),
+      review: doc(s.review_doc),
+      approval: parsed(s.approval),
+      verdict: parsed(s.verdict),
+      commit: s.commit_sha,
+      merge: parsed<KitMerge>(s.merge),
+      failure: parsed(s.failure),
+      leased: this.#live(s),
+      heartbeatAt: s.lease_id === null ? null : s.heartbeat_at,
+      actions: this.#shareActions(member, plan, s),
+    };
+  }
+  /** Whether `planId` is a kit plan: `/plans/<id>` serves both kinds. */
+  has(planId: string): boolean {
+    return this.#plan(planId) !== undefined;
+  }
+  /** Whether `shareId` is a share of `planId`: a page's share button acts only on its own plan's shares. */
+  hasShare(planId: string, shareId: string): boolean {
+    return this.#share(shareId)?.plan_id === planId;
+  }
+  plan(a: Actor, planId: string): KitPlanView {
+    const row = (typeof planId === "string" ? this.#get<NamedPlanRow>(`${PLAN_SELECT} WHERE p.id=?`, planId) : undefined) ??
+      fail("NOT_FOUND", 404, "기획을 찾을 수 없습니다.");
+    const pl = row.pl_member_id === a.member.id;
+    return {
+      id: row.id,
+      kind: "kit",
+      project: { id: row.project_id, name: row.project_name },
+      pl: { id: row.pl_member_id, name: row.pl_name },
+      title: row.title,
+      intent: row.intent,
+      direct: row.direct === 1,
+      kit: { version: row.kit_version, commit: row.kit_commit },
+      state: row.state,
+      revision: row.revision,
+      proposal: parsed<KitSplitShare[]>(row.proposal),
+      choices: this.#projectRepos(row.project_id).map((repo) => ({ repo, executor: this.#executor(row, repo.id) })),
+      shares: this.#shares(row.id).map((s) => this.#shareView(a.member, row, s)),
+      failure: parsed<{ reason: string }>(row.failure),
+      leased: this.#live(row),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      isPl: pl,
+      actions: {
+        confirm: pl && row.state === "proposed",
+        retry: pl && row.state === "failed",
+        cancel: (pl || a.member.admin) && !FINISHED.includes(row.state),
+      },
+    };
+  }
+  #card(row: NamedPlanRow): KitPlanCard {
+    const current = this.#get<ShareRow>(
+      `SELECT * FROM hub_kit_shares WHERE plan_id=? AND stage NOT IN ('waiting','cancelled')
+       ORDER BY (stage='accepted'),position DESC LIMIT 1`,
+      row.id,
+    );
+    const mergeFailed =
+      row.state === "running" || row.state === "done"
+        ? this.#get<{ repo_name: string }>(`${mergeFailedIn("?")} ORDER BY s.position LIMIT 1`, row.id)
+        : undefined;
+    return {
+      id: row.id,
+      kind: "kit",
+      title: row.title,
+      project: { id: row.project_id, name: row.project_name },
+      pl: { id: row.pl_member_id, name: row.pl_name },
+      state: row.state,
+      leased: this.#live(row),
+      current: current ? { repoName: current.repo_name, stage: current.stage, waitingOn: current.waiting_on, leased: this.#live(current) } : null,
+      mergeFailed: mergeFailed ? { repoName: mergeFailed.repo_name } : null,
+      updatedAt: row.updated_at,
+    };
+  }
+  /** The member's unfinished kit plans and done ones with a failed merge (F7), the one that changed last first. */
+  myPlans(memberId: string): KitPlanCard[] {
+    return this.#all<NamedPlanRow>(
+      `${PLAN_SELECT} WHERE p.pl_member_id=? AND ${ON_BOARD} ORDER BY p.updated_at DESC,p.id LIMIT ${MY_PLANS_MAX}`,
+      memberId,
+    ).map((row) => this.#card(row));
+  }
+  /** A project's unfinished kit plans and done ones with a failed merge (F7), oldest first. */
+  projectPlans(projectId: string): KitPlanCard[] {
+    return this.#all<NamedPlanRow>(
+      `${PLAN_SELECT} WHERE p.project_id=? AND ${ON_BOARD} ORDER BY p.created_at,p.id`,
+      projectId,
+    ).map((row) => this.#card(row));
+  }
+
+  // ---- The PL's Office: the repo-split step (D4).
+
+  #splitLease(row: PlanRow): KitSplitLease {
+    return {
+      leaseId: row.lease_id as string,
+      revision: row.revision,
+      plan: {
+        id: row.id,
+        projectId: row.project_id,
+        plMemberId: row.pl_member_id,
+        title: row.title,
+        intent: row.intent,
+        direct: row.direct === 1,
+        repos: this.#projectRepos(row.project_id),
+      },
+    };
+  }
+  /**
+   * The Office instance `holder`'s split work for the link's member (the PL, on any of the PL's links). A live lease
+   * it holds comes back (a heartbeat); otherwise the PL's oldest `splitting` plan with no live lease is leased to it.
+   */
+  splitNext(l: Link, holder: string): KitSplitLease | null {
+    const h = holderOf(holder);
+    return transaction(this.#db, () => {
+      const now = this.#now();
+      const mine = this.#all<PlanRow>(
+        "SELECT * FROM hub_kit_plans WHERE pl_member_id=? AND state='splitting' ORDER BY created_at,id",
+        l.member.id,
+      );
+      const held = mine.find((p) => p.holder === h && this.#live(p));
+      if (held) {
+        this.#run("UPDATE hub_kit_plans SET heartbeat_at=? WHERE id=?", now, held.id);
+        return this.#splitLease({ ...held, heartbeat_at: now });
+      }
+      const free = mine.find((p) => !this.#live(p));
+      if (!free) return null;
+      const leased = { ...free, lease_id: randomUUID(), leased_at: now, heartbeat_at: now, holder: h };
+      this.#run("UPDATE hub_kit_plans SET lease_id=?,leased_at=?,heartbeat_at=?,holder=? WHERE id=?", leased.lease_id, now, now, h, free.id);
+      this.#event(free.id, null, l.member.id, "split_leased", h);
+      return this.#splitLease(leased);
+    });
+  }
+  /** The plan's split lease, held by `holder` and alive; else STATE (no split work), gone or NOT_YOURS. */
+  #heldSplit(l: Link, holder: string, planId: string, leaseId: string): PlanRow {
+    const h = holderOf(holder);
+    const row = this.#plan(planId) ?? gone();
+    if (row.pl_member_id !== l.member.id) notYours();
+    if (row.state !== "splitting") throw new KitStateError(row.state);
+    if (row.lease_id !== leaseId) return row.lease_id === null ? gone() : notYours();
+    if (!this.#live(row)) gone();
+    if (row.holder !== h) notYours();
+    return row;
+  }
+  splitHeartbeat(l: Link, holder: string, planId: string, leaseId: string): { ok: true } {
+    return transaction(this.#db, () => {
+      const row = this.#heldSplit(l, holder, planId, leaseId);
+      this.#run("UPDATE hub_kit_plans SET heartbeat_at=? WHERE id=?", this.#now(), row.id);
+      return { ok: true as const };
+    });
+  }
+  /** The proposal (repos of the project, in order, one line each) or the failure; the lease ends with it. */
+  splitResult(l: Link, holder: string, planId: string, leaseId: string, revision: number, r: KitSplitResult): { ok: true; revision: number } {
+    return transaction(this.#db, () => {
+      const row = this.#heldSplit(l, holder, planId, leaseId);
+      if (revision !== row.revision) stale();
+      if (isObject(r) && r.kind === "proposal") {
+        const shares = this.#splitOf(row.project_id, r.shares).map((s) => ({ repoId: s.repo.id, text: s.text }));
+        return { ok: true as const, revision: this.#advancePlan(row, l.member.id, "proposal", { state: "proposed", proposal: JSON.stringify(shares), ...LEASE_CLEARED }) };
+      }
+      if (isObject(r) && r.kind === "failed") {
+        const reason = plText(r.reason, L.failureMax, `실패 이유는 1~${L.failureMax}자여야 합니다.`);
+        return { ok: true as const, revision: this.#advancePlan(row, l.member.id, "split_failed", { state: "failed", failure: JSON.stringify({ reason }), ...LEASE_CLEARED }) };
+      }
+      return invalid("결과 종류는 proposal 또는 failed여야 합니다.");
+    });
+  }
+
+  // ---- The executor's Office: a share's kit session.
+
+  /** Office work on a share: a session under way in a running plan, or an accepted share's merge still to do. */
+  #hasWork(share: ShareRow, plan: PlanRow): boolean {
+    if (ACTIVE.includes(share.stage)) return plan.state === "running";
+    return share.stage === "accepted" && share.merge === null && (plan.state === "running" || plan.state === "done");
+  }
+  #record(share: ShareRow): KitShareRecord {
+    const plan = this.#plan(share.plan_id)!;
+    const pl = this.#member(plan.pl_member_id);
+    const messages = this.#messages(share.id);
+    const input = share.cause === "pl" ? messages.filter((m) => m.author === "pl" && m.turn === share.turn).at(-1) : undefined;
+    const earlier: KitEarlierShare[] = this.#all<ShareRow>(
+      "SELECT * FROM hub_kit_shares WHERE plan_id=? AND position<? AND stage='accepted' ORDER BY position",
+      plan.id, share.position,
+    ).map((s) => ({
+      position: s.position,
+      repo: {
+        id: s.repo_id,
+        name: s.repo_name,
+        baseBranch: s.base_branch,
+        remote: this.#get<{ remote: string }>("SELECT remote FROM hub_repos WHERE id=?", s.repo_id)!.remote,
+      },
+      text: s.text,
+      commit: s.commit_sha as string,
+      plan: parsed<KitDoc>(s.plan_doc),
+      review: parsed<KitDoc>(s.review_doc),
+    }));
+    return {
+      shareId: share.id,
+      planId: plan.id,
+      position: share.position,
+      repo: { id: share.repo_id, name: share.repo_name, baseBranch: share.base_branch },
+      text: share.text,
+      plan: { title: plan.title, intent: plan.intent, direct: plan.direct === 1, pl },
+      kit: { version: plan.kit_version, commit: plan.kit_commit },
+      stage: share.stage,
+      turn: share.turn,
+      cause: share.cause,
+      waitingOn: share.waiting_on,
+      work: share.stage === "accepted" ? "merge" : share.waiting_on === "office" ? "turn" : "wait",
+      input: input ? { kind: input.kind, text: input.text } : null,
+      messages,
+      planDoc: parsed<KitDoc>(share.plan_doc),
+      reviewDoc: parsed<KitDoc>(share.review_doc),
+      commit: share.commit_sha,
+      earlier,
+    };
+  }
+
+  /**
+   * The Office instance `holder`'s share for this link: the link's member executes it and the link is for its repo.
+   * A live lease the holder has comes back (a heartbeat); a share another Office holds is not offered; otherwise the
+   * oldest share with Office work is leased. The lease lasts the whole session (the Office waits on the PL under it)
+   * and ends with a failure, the merge report, a cancel or `leaseMs` without a heartbeat. The first lease of a share
+   * is its session's start (an event naming the repo, the executor and the kit version).
+   */
+  shareNext(l: Link, holder: string): KitShareLease | null {
+    const h = holderOf(holder);
+    return transaction(this.#db, () => {
+      const now = this.#now();
+      const candidates = this.#all<ShareRow & { plan_state: KitPlanState; plan_created: number }>(
+        `SELECT s.*,p.state plan_state,p.created_at plan_created FROM hub_kit_shares s JOIN hub_kit_plans p ON p.id=s.plan_id
+         WHERE s.executor_member_id=? AND s.repo_id=? AND s.stage IN ('starting','talking','plan','building','review','accepted')
+         ORDER BY p.created_at,p.id,s.position`,
+        l.member.id, l.repoId,
+      ).filter((s) => this.#hasWork(s, { state: s.plan_state } as PlanRow));
+      const held = candidates.find((s) => s.holder === h && this.#live(s));
+      if (held) {
+        this.#run("UPDATE hub_kit_shares SET heartbeat_at=? WHERE id=?", now, held.id);
+        return { leaseId: held.lease_id as string, share: this.#record(held) };
+      }
+      const free = candidates.find((s) => !this.#live(s));
+      if (!free) return null;
+      const leaseId = randomUUID();
+      this.#run(
+        "UPDATE hub_kit_shares SET lease_id=?,leased_at=?,heartbeat_at=?,holder=?,started_at=COALESCE(started_at,?) WHERE id=?",
+        leaseId, now, now, h, now, free.id,
+      );
+      if (free.started_at === null) {
+        const plan = this.#plan(free.plan_id)!;
+        this.#event(free.plan_id, free.id, l.member.id, "session_started", JSON.stringify({ repo: free.repo_name, executor: l.member.id, kitVersion: plan.kit_version }));
+      }
+      return { leaseId, share: this.#record(this.#share(free.id)!) };
+    });
+  }
+  /** The share's lease, held by `holder` and alive, with Office work; else STATE (carrying the stage), gone or NOT_YOURS. */
+  #heldShare(l: Link, holder: string, shareId: string, leaseId: string): { share: ShareRow; plan: PlanRow } {
+    const h = holderOf(holder);
+    const share = this.#share(shareId) ?? gone();
+    if (share.executor_member_id !== l.member.id || share.repo_id !== l.repoId) notYours();
+    const plan = this.#plan(share.plan_id)!;
+    if (!this.#hasWork(share, plan)) throw new KitStateError(plan.state === "cancelled" ? "cancelled" : share.stage);
+    if (share.lease_id !== leaseId) return share.lease_id === null ? gone() : notYours();
+    if (!this.#live(share)) gone();
+    if (share.holder !== h) notYours();
+    return { share, plan };
+  }
+  /** Keeps the lease alive and says whose turn it is, so the Office can poll cheaply for the PL's word. */
+  shareHeartbeat(l: Link, holder: string, shareId: string, leaseId: string): { ok: true; turn: number; waitingOn: KitWaitingOn | null; work: KitShareRecord["work"] } {
+    return transaction(this.#db, () => {
+      const { share } = this.#heldShare(l, holder, shareId, leaseId);
+      this.#run("UPDATE hub_kit_shares SET heartbeat_at=? WHERE id=?", this.#now(), share.id);
+      const work = share.stage === "accepted" ? "merge" : share.waiting_on === "office" ? "turn" : "wait";
+      return { ok: true as const, turn: share.turn, waitingOn: share.waiting_on, work };
+    });
+  }
+
+  /**
+   * One turn's outcome, for the turn the Office ran (another turn is STALE). The kit's message and any request the
+   * Office sent are stored verbatim; the stage is the Office's reading of the kit's files (D5). A turn that ends in
+   * `talking`, `plan`, `building` or `review` passes the turn to the PL. `accepted` is taken only in the turn the
+   * PL's 수락 started, from `review`, with the kit branch head: the next share then starts (E5), or the plan is done.
+   * `failed` ends the lease until the PL retries.
+   */
+  report(l: Link, holder: string, shareId: string, leaseId: string, turn: number, r: KitShareReport): { ok: true } {
+    return transaction(this.#db, () => {
+      const { share, plan } = this.#heldShare(l, holder, shareId, leaseId);
+      if (turn !== share.turn) stale();
+      if (share.waiting_on !== "office" || share.stage === "accepted") wrongState();
+      if (!isObject(r) || typeof r.stage !== "string" || !REPORT_STAGES.includes(r.stage))
+        invalid("stage는 talking, plan, building, review, accepted, failed 중 하나여야 합니다.");
+      const stage = r.stage as KitShareReport["stage"];
+      const request = r.request === undefined ? null : exactText(r.request, L.kitMessageBytes, "Office가 보낸 요청");
+      const message = r.message === undefined && stage === "failed" ? null : exactText(r.message, L.kitMessageBytes, "kit의 말");
+      const planDoc = r.plan === undefined ? null : docOf(r.plan, "계획");
+      const reviewDoc = r.review === undefined ? null : docOf(r.review, "최종 리뷰");
+      if (stage === "plan" && !planDoc) invalid("plan 단계에는 계획 파일(plan)이 있어야 합니다.");
+      if (stage === "review" && !reviewDoc) invalid("review 단계에는 최종 리뷰 파일(review)이 있어야 합니다.");
+      const set: Partial<Record<ShareColumn, Arg>> = {};
+      if (planDoc) set.plan_doc = JSON.stringify(planDoc);
+      if (reviewDoc) set.review_doc = JSON.stringify(reviewDoc);
+      if (request !== null) this.#message(share, share.turn, "office", "request", request, null);
+      if (message !== null) this.#message(share, share.turn, "kit", "kit", message, null);
+      if (stage === "failed") {
+        const reason = plText(r.reason, L.failureMax, `실패 이유는 1~${L.failureMax}자여야 합니다.`);
+        this.#setShare(share, { ...set, stage: "failed", failure: JSON.stringify({ reason, from: share.stage }), waiting_on: null, ...LEASE_CLEARED });
+        this.#event(plan.id, share.id, l.member.id, "failed", share.stage);
+        return { ok: true as const };
+      }
+      if (stage === "accepted") {
+        const verdict = parsed<{ verdict: KitVerdict; turn: number }>(share.verdict);
+        if (share.stage !== "review" || share.cause !== "pl" || verdict?.verdict !== "accept" || verdict.turn !== share.turn)
+          invalid("PL이 최종 리뷰를 수락한 차례에서만 accepted를 보고할 수 있습니다.");
+        if (typeof r.commit !== "string" || !SHA.test(r.commit)) invalid("accepted에는 kit 브랜치의 40자리 커밋(commit)이 있어야 합니다.");
+        this.#setShare(share, { ...set, stage: "accepted", commit_sha: r.commit as string, waiting_on: null });
+        this.#event(plan.id, share.id, l.member.id, "accepted", r.commit as string);
+        this.#startNext(plan, share);
+        return { ok: true as const };
+      }
+      this.#setShare(share, { ...set, stage, waiting_on: "pl" });
+      this.#event(plan.id, share.id, l.member.id, "waiting", stage);
+      return { ok: true as const };
+    });
+  }
+  /** After `share` is accepted: the next share in order starts, or every share is accepted and the plan is done. */
+  #startNext(plan: PlanRow, share: ShareRow) {
+    const next = this.#get<ShareRow>("SELECT * FROM hub_kit_shares WHERE plan_id=? AND position=?", plan.id, share.position + 1);
+    if (next) {
+      this.#setShare(next, { stage: "starting", turn: 1, cause: "start", waiting_on: "office" });
+      this.#event(plan.id, next.id, null, "share_ready", next.repo_name);
+    } else this.#advancePlan(this.#plan(plan.id)!, null, "done", { state: "done" });
+  }
+
+  /**
+   * A running turn's progress (E4): the Office read from the kit's files that the kit is building, before the turn
+   * ends. For the turn the Office runs (another turn is STALE); the turn stays with the Office. A share in `starting`,
+   * `talking` or `plan` becomes `building`; a `building` share stays; any other stage is STATE (a `review` share's turn
+   * must end in `review` for the PL's 수락 to be taken).
+   */
+  progress(l: Link, holder: string, shareId: string, leaseId: string, turn: number, stage: KitProgressStage): { ok: true; stage: KitShareStage } {
+    return transaction(this.#db, () => {
+      const { share } = this.#heldShare(l, holder, shareId, leaseId);
+      if (turn !== share.turn) stale();
+      if (stage !== "building") invalid("진행 중인 차례에는 building만 알릴 수 있습니다.");
+      if (share.waiting_on !== "office") wrongState();
+      if (share.stage === "building") return { ok: true as const, stage: share.stage };
+      if (!PROGRESS_FROM.includes(share.stage)) wrongState();
+      this.#setShare(share, { stage: "building" });
+      return { ok: true as const, stage: "building" as const };
+    });
+  }
+
+  /** The accepted share's merge (D7): merged with its PR and merge commit, or failed until the PL retries. The lease ends. */
+  merged(l: Link, holder: string, shareId: string, leaseId: string, r: KitMergeResult): { ok: true } {
+    return transaction(this.#db, () => {
+      const { share, plan } = this.#heldShare(l, holder, shareId, leaseId);
+      if (share.stage !== "accepted") wrongState();
+      let merge: KitMerge;
+      if (isObject(r) && r.kind === "merged") {
+        const url = typeof r.prUrl === "string" ? r.prUrl : "";
+        if (url.length > L.urlMax || !/^https:\/\/[^\s]+$/.test(url)) invalid(`prUrl은 ${L.urlMax}자 이하 https:// 주소여야 합니다.`);
+        if (typeof r.mergeCommit !== "string" || !SHA.test(r.mergeCommit)) invalid("mergeCommit은 40자리 16진수 커밋이어야 합니다.");
+        merge = { state: "merged", prUrl: url, mergeCommit: r.mergeCommit as string, at: this.#now() };
+      } else if (isObject(r) && r.kind === "failed") {
+        merge = { state: "failed", reason: plText(r.reason, L.failureMax, `실패 이유는 1~${L.failureMax}자여야 합니다.`), at: this.#now() };
+      } else return invalid("결과 종류는 merged 또는 failed여야 합니다.");
+      this.#setShare(share, { merge: JSON.stringify(merge), ...LEASE_CLEARED });
+      this.#event(plan.id, share.id, l.member.id, merge.state === "merged" ? "merged" : "merge_failed", merge.state === "merged" ? merge.prUrl : merge.reason);
+      return { ok: true as const };
+    });
+  }
+}

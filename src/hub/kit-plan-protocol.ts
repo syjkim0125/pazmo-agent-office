@@ -1,0 +1,165 @@
+/**
+ * The shapes a kit plan's Hub and Offices share (hub-story-runs-on-kit T2). Pure code that imports nothing outside
+ * src/hub, so the hub bundle and the Office can both follow it.
+ *
+ * A kit plan is a PL's new Story on the team Hub. Its life:
+ *
+ * 1. `splitting`: the PL's Office leases the plan (`kit-split-next`), proposes the repo split (D4) and posts it
+ *    (`kit-split-result`): one line per repo, in order. A failed proposal is `failed` until the PL retries.
+ * 2. `proposed`: the PL removes, adds and orders repos and confirms (이대로 시작). Each repo becomes a share with its
+ *    executor: the repo's owner other than the PL, or the PL when 직접 수행 was on (E6) or the PL is its only owner.
+ * 3. `running`: shares run one at a time in that order (E5). A share is one kit session in its repo, on the kit commit
+ *    the plan started with (E7). The executor's Office leases it (`kit-share-next`, on its link for the share's repo),
+ *    keeps the lease alive (`kit-share-heartbeat`), runs a turn whenever the share waits on the Office, and reports
+ *    the kit's message and the stage it read from the kit's files (`kit-share-report`, D5). While a turn runs, the
+ *    Office also says when the kit's files show it building (`kit-share-progress`, E4); 계획 승인 itself moves the
+ *    share to `building`. The PL answers on the web
+ *    (보내기, 계획 승인, 수락 / 고쳐서 수락 / 방향이 다름), which passes the turn back to the Office. After the PL's
+ *    수락 and the Office's `accepted` report, the next share starts; the executor's Office merges the accepted share
+ *    and reports it (`kit-share-merged`, D7).
+ * 4. `done` when every share is accepted; `cancelled` when the PL or a hub admin stops it.
+ */
+
+export const KIT_PLAN_LIMITS = {
+  titleMax: 200,
+  intentBytes: 65536,
+  /** A share is one line about what that repo does. */
+  shareTextMax: 500,
+  sharesMax: 20,
+  /** The PL's answer, or the note of 고쳐서 수락 / 방향이 다름. */
+  plTextMax: 4000,
+  /** The kit's message of a turn, and the request the Office itself sent it, kept exactly. */
+  kitMessageBytes: 131072,
+  /** A plan or final review file the kit wrote, kept exactly. */
+  docBytes: 262144,
+  docPathMax: 300,
+  failureMax: 4000,
+  urlMax: 500,
+  /** A lease without a heartbeat for this long has ended. */
+  leaseMs: 600_000,
+} as const;
+
+/** `splitting` is Office work; `proposed` waits for the PL; `running` has shares; `done` and `cancelled` are finished. */
+export type KitPlanState = "splitting" | "proposed" | "running" | "done" | "failed" | "cancelled";
+/**
+ * A share's stage. `waiting`: an earlier share is not accepted yet (대기). `starting`: its turn has come and the kit
+ * has said nothing yet. `talking`, `plan` (a plan waits for 계획 승인), `building`, `review` (the final review waits
+ * for the PL's call), `accepted` and `failed` come from the executor's Office (D5). `cancelled`: the plan was stopped.
+ */
+export type KitShareStage = "waiting" | "starting" | "talking" | "plan" | "building" | "review" | "accepted" | "failed" | "cancelled";
+/** The stages an Office reports. */
+export type KitReportStage = "talking" | "plan" | "building" | "review" | "accepted" | "failed";
+/**
+ * The stage an Office may report while a turn still runs (`kit-share-progress`): the kit's files show it building (a
+ * plan approved, small work's plan, or code changed with no plan, E4). The turn stays with the Office; the Hub moves a
+ * share in `starting`, `talking` or `plan` to `building` and leaves a `building` share as it is.
+ */
+export type KitProgressStage = "building";
+/** Who the share waits on now: the executor's Office runs a turn, or the PL answers. Null when neither (not started, finished). */
+export type KitWaitingOn = "office" | "pl";
+/** The PL's final review call, in the kit's words (REVIEW.md section 7). */
+export type KitVerdict = "accept" | "fix" | "redirect";
+/**
+ * `kit`: the kit's message. `request`: what the Office itself sent the kit (the first request, or a nudge after a
+ * retry). The PL's: `answer` (보내기), `approve` (계획 승인), and the final review calls `accept`, `fix`, `redirect`.
+ */
+export type KitMessageKind = "kit" | "request" | "answer" | "approve" | KitVerdict;
+export type KitMessage = { seq: number; turn: number; author: "kit" | "office" | "pl"; kind: KitMessageKind; text: string; at: number };
+/** A file the kit wrote in the repo work copy, as the Office read it: its repo-relative path and exact text. */
+export type KitDoc = { path: string; text: string };
+/** Why the share's current turn went to the Office: its start, a PL message, or the PL's retry after a failure. */
+export type KitTurnCause = "start" | "pl" | "retry";
+/** A share's merge after acceptance (D7), as its Office reported it; null while it is still to do. */
+export type KitMerge = { state: "merged"; prUrl: string; mergeCommit: string; at: number } | { state: "failed"; reason: string; at: number };
+
+// ---- The repo-split step, for the PL's Office.
+
+export type KitSplitShare = { repoId: string; text: string };
+export type KitSplitResult = { kind: "proposal"; shares: KitSplitShare[] } | { kind: "failed"; reason: string };
+/** Everything the PL's Office needs to propose the split. `repos` is the project's repos now, each with its base branch. */
+export type KitSplitRecord = {
+  id: string;
+  projectId: string;
+  plMemberId: string;
+  title: string;
+  intent: string;
+  direct: boolean;
+  repos: { id: string; name: string; baseBranch: string }[];
+};
+export type KitSplitLease = { leaseId: string; revision: number; plan: KitSplitRecord };
+
+// ---- A share, for its executor's Office.
+
+/**
+ * One turn's outcome from the executor's Office. `message` is the kit's last message, verbatim (required unless the
+ * stage is `failed`); `request` what the Office itself sent the kit this turn, when the turn did not start from a PL
+ * message. `plan` and `review` are the kit's plan and final review files (required with `plan` and `review`; when
+ * given with another stage they replace the stored text). `commit` is the kit branch head (required with `accepted`);
+ * `reason` why the turn failed (required with `failed`).
+ */
+export type KitShareReport = {
+  stage: KitReportStage;
+  message?: string;
+  request?: string;
+  plan?: KitDoc;
+  review?: KitDoc;
+  commit?: string;
+  reason?: string;
+};
+export type KitMergeResult = { kind: "merged"; prUrl: string; mergeCommit: string } | { kind: "failed"; reason: string };
+/**
+ * An earlier share of the same plan, accepted: what the first request of a later share names (E5). `repo.remote` is
+ * the repo's address as the Hub keeps it (`host/path`, lower case): the executor's Office fetches the accepted commit
+ * from there with its own git login, also for a repo it has no link for (F5).
+ */
+export type KitEarlierShare = {
+  position: number;
+  repo: { id: string; name: string; baseBranch: string; remote: string };
+  text: string;
+  commit: string;
+  plan: KitDoc | null;
+  review: KitDoc | null;
+};
+/**
+ * What the executor's Office works from, from the Hub record alone. `work`: `turn` when the share waits on the Office
+ * (run the kit with `input`, or start the session when `cause` is `start`), `merge` when it is accepted and not merged
+ * yet, `wait` while the PL has the turn. `input` is the PL message that passed this turn, or null (start, retry).
+ */
+export type KitShareRecord = {
+  shareId: string;
+  planId: string;
+  position: number;
+  repo: { id: string; name: string; baseBranch: string };
+  text: string;
+  plan: { title: string; intent: string; direct: boolean; pl: { id: string; name: string } };
+  kit: { version: string; commit: string };
+  stage: KitShareStage;
+  turn: number;
+  cause: KitTurnCause | null;
+  waitingOn: KitWaitingOn | null;
+  work: "turn" | "merge" | "wait";
+  input: { kind: KitMessageKind; text: string } | null;
+  messages: KitMessage[];
+  planDoc: KitDoc | null;
+  reviewDoc: KitDoc | null;
+  commit: string | null;
+  earlier: KitEarlierShare[];
+};
+export type KitShareLease = { leaseId: string; share: KitShareRecord };
+
+/** A team Office instance id, one per process start. */
+export const KIT_HOLDER = /^[a-f0-9]{32}$/;
+
+/**
+ * The words the Hub sends the kit for the PL's buttons: the kit's own (story SKILL.md step 1 approval; REVIEW.md
+ * section 7). 계획 승인 is "승인"; the final review calls are "수락", "고쳐서 수락: <note>", "방향이 다름: <note>".
+ */
+export const KIT_APPROVE_TEXT = "승인";
+/**
+ * The `path` of a final review the kit wrote no file for (F6: small work, or the direct lane with no plan file): the
+ * Office reports the kit's own report of that turn as the review text, under this name, which is not a file.
+ */
+export const KIT_REPORT_DOC_PATH = "kit의 보고(최종 리뷰 파일 없음)";
+export function kitVerdictText(verdict: KitVerdict, note: string): string {
+  return verdict === "accept" ? "수락" : `${verdict === "fix" ? "고쳐서 수락" : "방향이 다름"}: ${note}`;
+}
