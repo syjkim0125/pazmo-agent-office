@@ -309,6 +309,14 @@ D37. F7을 이렇게 만든다: 수락한 레포 몫의 머지가 실패하면, 
 - To reverse: cheap
 - Kept true by: tests/hub-kit-plan-pages.test.mjs (F7)
 
+D38. 레포 몫 칸의 "만들고 확인"은 차례가 끝나기 전에 보인다: PL이 **계획 승인**을 누르면 허브가 그 몫을 바로 `building`으로 두고, 차례가 도는 동안 실행 Office가 kit의 파일을 20초마다 읽어 만드는 중이면 한 번 `kit-share-progress`로 알린다. 만드는 중은 승인된 계획(작은 작업의 `Approved (small, not asked)` 포함), 또는 계획 파일 없이(kit의 직접 진행) 기준 커밋 뒤 커밋이나 바뀐 파일(kit 컨테이너 안의 `git --no-optional-locks status`)이 있을 때다. 허브는 시작 대기·kit 대화·계획 승인 대기인 몫만 `building`으로 바꾸고, 차례는 Office에 남으며, 최종 리뷰 차례는 바꾸지 않는다. 차례 끝의 보고가 그 뒤 단계를 정한다.   Status: proposed
+- Chosen: 위와 같다. kit 글은 읽지 않는다(D5). PL이 계획 승인 대기에서 보내기로 답한 차례도 kit 파일이 승인된 계획을 보이면 `building`이 된다.
+- Instead of: 차례 끝에만 단계를 바꾸기(kit 0.5.3은 만들기·확인·최종 리뷰를 한 차례에 해 "만들고 확인"이 보이지 않음, 라이브 QA E4); 계획 승인만 `building`으로(작은 작업과 직접 진행은 여전히 보이지 않음); kit의 "작은 작업(바로 진행)" 줄을 읽기(허브·Office가 kit 글을 해석하게 됨).
+- Because: E4("계획 승인을 눌러야 '만들고 확인'으로 바뀌고", "작은 작업은 … 줄 뒤 바로 '만들고 확인'으로"), D5, D16(수락은 `review` 차례에서만 받으므로 최종 리뷰 차례는 그대로).
+- You would notice it is wrong if: 계획 승인을 누른 뒤나 작은 작업이 만드는 동안 칸이 "계획 승인 대기"·"kit 대화"에 머물거나, 승인 전 계획 차례에 "만들고 확인"이 보인다.
+- To reverse: cheap
+- Kept true by: tests/hub-kit-plan-store.test.mjs (E4 progress, kit session), tests/team-kit-session.test.mjs (E4: while a turn runs), tests/team-kit-lane.test.mjs (E4), tests/hub-kit-plan-pages.test.mjs
+
 ## Flags
 - F1 (T1, blocks nothing). The deployed Hub now needs a `git` binary and outbound access to the kit source (github.com). Whether the company Hub's build image has git and can reach github.com is not checked. Options: confirm at deploy time (O8); or set `PAZMO_HUB_KIT_SOURCE` to a mirror the Hub can reach. If neither holds, that Hub never gets a kit. → final review.
 - F2 (T1, blocks nothing). E1 shows "kit 0.5.1" as an example; the public kit is at 0.5.2 now, so the page will read "kit 0.5.2로 진행합니다". Read the version in E1 as an example; QA may pin or seed a copy.

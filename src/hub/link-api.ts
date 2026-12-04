@@ -8,7 +8,7 @@ import { HUB_STORY_PROTOCOL } from "./story-protocol.ts";
 import { NOT_YOUR_MAC_MESSAGE, type StoryBoard } from "./story-store.ts";
 import type { HubKit } from "./kit.ts";
 import { KitStateError, type KitPlanBoard } from "./kit-plan-store.ts";
-import type { KitMergeResult, KitShareReport, KitSplitResult } from "./kit-plan-protocol.ts";
+import type { KitMergeResult, KitProgressStage, KitShareReport, KitSplitResult } from "./kit-plan-protocol.ts";
 
 const invalid = (message: string): never => {
   throw new HubError("INVALID", 400, message);
@@ -91,6 +91,7 @@ const ROUTES: Record<string, readonly Method[]> = {
   "/api/link/story/kit-share-next": ["POST"],
   "/api/link/story/kit-share-heartbeat": ["POST"],
   "/api/link/story/kit-share-report": ["POST"],
+  "/api/link/story/kit-share-progress": ["POST"],
   "/api/link/story/kit-share-merged": ["POST"],
 };
 const STORY_PREFIX = "/api/link/story/";
@@ -102,7 +103,7 @@ const KIT_ROUTES = new Set(["/api/link/story/kit", "/api/link/story/kit-files"])
 const KIT_PLAN_ROUTES = new Set([
   "/api/link/story/kit-split-next", "/api/link/story/kit-split-heartbeat", "/api/link/story/kit-split-result",
   "/api/link/story/kit-share-next", "/api/link/story/kit-share-heartbeat", "/api/link/story/kit-share-report",
-  "/api/link/story/kit-share-merged",
+  "/api/link/story/kit-share-progress", "/api/link/story/kit-share-merged",
 ]);
 /** Routes that answer a link from a released or replaced Mac with NOT_YOUR_MAC instead of the plain 401. */
 const UPLOAD_ROUTES = new Set(["/api/link/story/upload", "/api/link/story/upload-bases", "/api/link/story/approve"]);
@@ -234,6 +235,8 @@ async function storyRoute(store: HubStore, board: StoryBoard, plans: PlanBoard |
       return (kitPlans ?? noRoute()).shareHeartbeat(link, str(body, "holder"), str(body, "shareId"), str(body, "leaseId"));
     case "POST /api/link/story/kit-share-report":
       return (kitPlans ?? noRoute()).report(link, str(body, "holder"), str(body, "shareId"), str(body, "leaseId"), num(body, "turn"), body.report as KitShareReport);
+    case "POST /api/link/story/kit-share-progress":
+      return (kitPlans ?? noRoute()).progress(link, str(body, "holder"), str(body, "shareId"), str(body, "leaseId"), num(body, "turn"), body.stage as KitProgressStage);
     case "POST /api/link/story/kit-share-merged":
       return (kitPlans ?? noRoute()).merged(link, str(body, "holder"), str(body, "shareId"), str(body, "leaseId"), body.result as KitMergeResult);
   }

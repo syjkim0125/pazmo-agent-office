@@ -3,7 +3,7 @@ import { rmSync } from "node:fs";
 import { OfficeError, fail } from "../cli/project.ts";
 import { normalizeRemote } from "../hub/remote.ts";
 import { KIT_PLAN_LIMITS, KIT_REPORT_DOC_PATH } from "../hub/kit-plan-protocol.ts";
-import type { KitMergeResult, KitShareLease, KitShareRecord, KitShareReport } from "../hub/kit-plan-protocol.ts";
+import type { KitMergeResult, KitProgressStage, KitShareLease, KitShareRecord, KitShareReport } from "../hub/kit-plan-protocol.ts";
 import type { KitSessions, KitTurnResult } from "./kit-session.ts";
 import { planFailure, planStateOf } from "./plan-link.ts";
 import type { PlanLink } from "./plan-link.ts";
@@ -14,7 +14,8 @@ import type { PullRequest } from "./pr.ts";
  * hub-story-runs-on-kit T7: the executor Office's kit lane. A share of a kit plan is one kit session in one repo
  * (kit-session.ts runs its turns); this lane is what leases it from the Hub, keeps the lease, runs a turn whenever the
  * share waits on the Office, reports the kit's message and stage, and after the PL's 수락 pushes the kit branch and
- * merges it into the repo's base branch (D7).
+ * merges it into the repo's base branch (D7). While a turn runs, it tells the Hub once when the kit's files show it
+ * building (E4), so the share's box says 만들고 확인 before the turn ends.
  *
  * A kit turn may take two hours (D28), so it never runs inside the claim tick: `tick` only asks the Hub (cheap calls)
  * and starts at most one job (a turn, or a merge) in the background; the next ticks see it running and return at once,
@@ -28,7 +29,7 @@ export type KitLaneRepo = {
   repoId: string;
   /** `host/path` of the registered repo (`normalizeRemote`), where its PRs are. */
   remote: string;
-  link: Pick<PlanLink, "kitShareNext" | "kitShareHeartbeat" | "kitShareReport" | "kitShareMerged">;
+  link: Pick<PlanLink, "kitShareNext" | "kitShareHeartbeat" | "kitShareReport" | "kitShareProgress" | "kitShareMerged">;
 };
 /** The push and merge of an accepted share (D7), outside every kit container. */
 export type KitPublish = {
@@ -56,6 +57,8 @@ export type KitLane = {
   stop(): void;
 };
 
+/** A share whose box a running turn may move to 만들고 확인 (E4): not one already building, nor a final review's turn. */
+const PROGRESS_FROM: readonly KitShareRecord["stage"][] = ["starting", "talking", "plan"];
 /** What the PL reads when a turn could not even start. */
 const PREPARE_FAILED = "담당자 Mac에서 이 레포 몫의 kit 세션을 준비하지 못했습니다. 이유를 확인한 뒤 다시 시도하세요.";
 const SILENT = "kit가 아무 말 없이 차례를 끝냈습니다. 다시 시도하세요.";
@@ -249,7 +252,20 @@ export function createKitLane(c: KitLaneConfig): KitLane {
     const fromPl = s.cause === "pl" && s.input !== null;
     const nudge = fromPl ? null : kitNudge(s);
     log(`team: ${name(s)}: turn ${s.turn} starts (${s.cause ?? "?"})`);
-    const r = await c.sessions.runTurn(s, fromPl ? s.input!.text : nudge, signal);
+    // Best effort: a Hub that did not take it still gets the turn's report, which sets the stage.
+    let progressed: Promise<void> = Promise.resolve();
+    const onProgress = PROGRESS_FROM.includes(s.stage)
+      ? (stage: KitProgressStage) => {
+          if (signal.aborted) return;
+          progressed = lane.link
+            .kitShareProgress(s.shareId, lease.leaseId, s.turn, stage)
+            .then(() => log(`team: ${name(s)}: turn ${s.turn} is ${stage}`))
+            .catch((error) => log(`team: ${name(s)}: turn ${s.turn}'s ${stage} could not be told to the Hub (${describe(error)})`));
+        }
+      : undefined;
+    const r = await c.sessions.runTurn(s, fromPl ? s.input!.text : nudge, signal, onProgress);
+    // The report goes after the progress, never before it.
+    await progressed;
     // A cut turn (cancel, another Office, a stop) sends nothing.
     if (signal.aborted) return;
     const report = kitReport(s, r, nudge);

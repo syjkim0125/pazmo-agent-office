@@ -70,6 +70,10 @@ function world({ turns = [], canStart = () => true, mergeFails = null } = {}) {
       }
       kitPlans.report(bFe, H, shareId, leaseId, turn, r);
     },
+    async kitShareProgress(shareId, leaseId, turn, stage) {
+      hubCalls.push(`progress:${stage}`);
+      kitPlans.progress(bFe, H, shareId, leaseId, turn, stage);
+    },
     async kitShareMerged(shareId, leaseId, r) {
       hubCalls.push(`merged:${r.kind}`);
       kitPlans.merged(bFe, H, shareId, leaseId, r);
@@ -97,11 +101,11 @@ function world({ turns = [], canStart = () => true, mergeFails = null } = {}) {
       if (w.prepareError) throw w.prepareError;
       return {};
     },
-    async runTurn(share, message, signal) {
-      w.ran.push({ turn: share.turn, cause: share.cause, message });
+    async runTurn(share, message, signal, onProgress) {
+      w.ran.push({ turn: share.turn, cause: share.cause, message, progress: typeof onProgress === "function" });
       const next = w.turns.shift();
       assert.ok(next, `a scripted turn for turn ${share.turn}`);
-      return typeof next === "function" ? next(share, message, signal) : next;
+      return typeof next === "function" ? next(share, message, signal, onProgress) : next;
     },
     async drop(shareId) {
       w.dropped.push(shareId);
@@ -140,7 +144,7 @@ test("E3/E4: a tick leases the share and starts its turn in the background; the 
   assert.deepEqual(await w.lane.tick(), { ran: true });
   await until(() => w.ran.length === 1, "the first turn");
   assert.equal(w.lane.active(), true);
-  assert.deepEqual(w.ran[0], { turn: 1, cause: "start", message: kitNudge({ turn: 1, messages: [] }) }, "the runner sends its first request instead");
+  assert.deepEqual(w.ran[0], { turn: 1, cause: "start", message: kitNudge({ turn: 1, messages: [] }), progress: true }, "the runner sends its first request instead");
   assert.deepEqual(await w.lane.tick(), { ran: false }, "one job at a time; the tick does not wait for it");
   // The lease stays alive while the turn runs.
   await w.lane.beat();
@@ -162,11 +166,65 @@ test("E3/E4: a tick leases the share and starts its turn in the background; the 
   w.kitPlans.send(w.pl, s.id, 1, "한 번만 씁니다.");
   assert.deepEqual(await w.lane.tick(), { ran: true });
   await until(() => !w.lane.active() && w.fe().stage === "plan", "the plan");
-  assert.deepEqual(w.ran[1], { turn: 2, cause: "pl", message: "한 번만 씁니다." });
+  assert.deepEqual(w.ran[1], { turn: 2, cause: "pl", message: "한 번만 씁니다.", progress: true });
   s = w.fe();
   assert.deepEqual(s.plan.text, PLAN_DOC.text);
   assert.deepEqual(s.actions.approve, true);
   assert.equal(w.prepared.length, 2, "the session is made ready (or found) before each turn");
+});
+
+test("E4: 계획 승인 is 만들고 확인 at once; small work's turn says so while it builds, before its report", async () => {
+  const building = deferred();
+  const w = world({
+    turns: [
+      ended("plan", "계획을 썼습니다. 승인해 주세요.", { plan: PLAN_DOC }),
+      // The approved plan's turn: the share is already building, so the runner is given nothing to tell.
+      ended("review", "최종 리뷰입니다.", { plan: PLAN_DOC, review: REVIEW_DOC }),
+    ],
+  });
+  await w.lane.tick();
+  await until(() => w.fe().stage === "plan" && !w.lane.active(), "the plan");
+  w.kitPlans.approvePlan(w.pl, w.fe().id, 1, w.fe().plan.hash);
+  assert.deepEqual([w.fe().stage, w.fe().waitingOn], ["building", "office"], "만들고 확인 from 계획 승인, before the Office runs anything");
+  await w.lane.tick();
+  await until(() => w.fe().stage === "review" && !w.lane.active(), "the review");
+  assert.equal(w.ran[1].progress, false, "a building share's turn has nothing to tell");
+  assert.ok(!w.hubCalls.some((c) => c.startsWith("progress")));
+
+  // Small work in a share of its own: the runner tells building mid-turn; the box shows it while the turn still runs.
+  const v = world({
+    turns: [
+      async (share, message, signal, onProgress) => {
+        onProgress("building");
+        return building.promise;
+      },
+    ],
+  });
+  await v.lane.tick();
+  await until(() => v.fe().stage === "building", "building while the turn runs");
+  assert.deepEqual([v.fe().waitingOn, v.lane.active()], ["office", true]);
+  building.resolve(ended("review", "작은 작업을 마쳤습니다.", { review: { path: KIT_REPORT_DOC_PATH, text: "작은 작업을 마쳤습니다." }, commit: SHA1 }));
+  await until(() => !v.lane.active(), "the turn's report");
+  assert.deepEqual([v.fe().stage, v.fe().waitingOn], ["review", "pl"]);
+  assert.deepEqual(v.hubCalls.filter((c) => /^(progress|report)/.test(c)), ["progress:building", "report:review"], "the progress first, then the report");
+  assert.ok(v.logs.some((l) => l.includes("turn 1 is building")));
+});
+
+test("E4: a Hub that does not take the progress still gets the turn's report", async () => {
+  const w = world({
+    turns: [
+      async (share, message, signal, onProgress) => {
+        onProgress("building");
+        return ended("talking", "질문이 있습니다.");
+      },
+    ],
+  });
+  w.kitPlans.progress = () => {
+    throw Object.assign(new Error("NOT_FOUND"), { status: 404, code: "NOT_FOUND" });
+  };
+  await w.lane.tick();
+  await until(() => !w.lane.active() && w.fe().stage === "talking", "the report");
+  assert.ok(w.logs.some((l) => l.includes("turn 1's building could not be told to the Hub")));
 });
 
 test("E5: after the PL's 수락 the turn reports accepted with the kit branch head, pushes it first, then opens and merges the PR (D7)", async () => {

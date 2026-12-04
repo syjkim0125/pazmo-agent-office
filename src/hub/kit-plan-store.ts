@@ -13,6 +13,7 @@ import {
   type KitMessage,
   type KitMessageKind,
   type KitPlanState,
+  type KitProgressStage,
   type KitShareLease,
   type KitShareRecord,
   type KitShareReport,
@@ -187,6 +188,8 @@ const ACTIVE: readonly KitShareStage[] = ["starting", "talking", "plan", "buildi
 /** Stages in which the PL answers with 보내기. The final review is answered only with its three calls. */
 const SEND_STAGES: readonly KitShareStage[] = ["talking", "plan", "building"];
 const REPORT_STAGES: readonly string[] = ["talking", "plan", "building", "review", "accepted", "failed"];
+/** Stages a running turn's progress moves to `building` (E4). Not `review`: a 수락 turn must end in `review` to be accepted. */
+const PROGRESS_FROM: readonly KitShareStage[] = ["starting", "talking", "plan"];
 const VERDICTS: readonly string[] = ["accept", "fix", "redirect"];
 const SHA = /^[0-9a-f]{40}$/;
 const LEASE_CLEARED = { lease_id: null, leased_at: null, heartbeat_at: null, holder: null } as const;
@@ -514,7 +517,11 @@ export class KitPlanBoard {
     });
   }
 
-  /** 계획 승인 (E4): for exactly the plan text the page showed; the kit gets "승인". */
+  /**
+   * 계획 승인 (E4): for exactly the plan text the page showed; the kit gets "승인" and the share is `building` from
+   * here (만들고 확인), while the kit builds, checks and writes its final review in the turn that follows. The turn's
+   * report then sets the stage the kit's files show.
+   */
   approvePlan(member: Member, shareId: string, turn: number, textHash: string): { ok: true } {
     return transaction(this.#db, () => {
       const { share } = this.#plShare(member, shareId, turn);
@@ -522,7 +529,7 @@ export class KitPlanBoard {
       if (share.waiting_on !== "pl" || share.stage !== "plan" || !doc) wrongState();
       if (textHash !== sha256(doc!.text)) stale();
       const approval = { memberId: member.id, at: this.#now(), textHash, turn: share.turn + 1 };
-      this.#toOffice(share, member, "approve", KIT_APPROVE_TEXT, { approval: JSON.stringify(approval) });
+      this.#toOffice(share, member, "approve", KIT_APPROVE_TEXT, { approval: JSON.stringify(approval), stage: "building" });
       return { ok: true as const };
     });
   }
@@ -921,6 +928,25 @@ export class KitPlanBoard {
       this.#setShare(next, { stage: "starting", turn: 1, cause: "start", waiting_on: "office" });
       this.#event(plan.id, next.id, null, "share_ready", next.repo_name);
     } else this.#advancePlan(this.#plan(plan.id)!, null, "done", { state: "done" });
+  }
+
+  /**
+   * A running turn's progress (E4): the Office read from the kit's files that the kit is building, before the turn
+   * ends. For the turn the Office runs (another turn is STALE); the turn stays with the Office. A share in `starting`,
+   * `talking` or `plan` becomes `building`; a `building` share stays; any other stage is STATE (a `review` share's turn
+   * must end in `review` for the PL's 수락 to be taken).
+   */
+  progress(l: Link, holder: string, shareId: string, leaseId: string, turn: number, stage: KitProgressStage): { ok: true; stage: KitShareStage } {
+    return transaction(this.#db, () => {
+      const { share } = this.#heldShare(l, holder, shareId, leaseId);
+      if (turn !== share.turn) stale();
+      if (stage !== "building") invalid("진행 중인 차례에는 building만 알릴 수 있습니다.");
+      if (share.waiting_on !== "office") wrongState();
+      if (share.stage === "building") return { ok: true as const, stage: share.stage };
+      if (!PROGRESS_FROM.includes(share.stage)) wrongState();
+      this.#setShare(share, { stage: "building" });
+      return { ok: true as const, stage: "building" as const };
+    });
   }
 
   /** The accepted share's merge (D7): merged with its PR and merge commit, or failed until the PL retries. The lease ends. */

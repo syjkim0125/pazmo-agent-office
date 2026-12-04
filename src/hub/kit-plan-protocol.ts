@@ -11,7 +11,9 @@
  * 3. `running`: shares run one at a time in that order (E5). A share is one kit session in its repo, on the kit commit
  *    the plan started with (E7). The executor's Office leases it (`kit-share-next`, on its link for the share's repo),
  *    keeps the lease alive (`kit-share-heartbeat`), runs a turn whenever the share waits on the Office, and reports
- *    the kit's message and the stage it read from the kit's files (`kit-share-report`, D5). The PL answers on the web
+ *    the kit's message and the stage it read from the kit's files (`kit-share-report`, D5). While a turn runs, the
+ *    Office also says when the kit's files show it building (`kit-share-progress`, E4); 계획 승인 itself moves the
+ *    share to `building`. The PL answers on the web
  *    (보내기, 계획 승인, 수락 / 고쳐서 수락 / 방향이 다름), which passes the turn back to the Office. After the PL's
  *    수락 and the Office's `accepted` report, the next share starts; the executor's Office merges the accepted share
  *    and reports it (`kit-share-merged`, D7).
@@ -47,6 +49,12 @@ export type KitPlanState = "splitting" | "proposed" | "running" | "done" | "fail
 export type KitShareStage = "waiting" | "starting" | "talking" | "plan" | "building" | "review" | "accepted" | "failed" | "cancelled";
 /** The stages an Office reports. */
 export type KitReportStage = "talking" | "plan" | "building" | "review" | "accepted" | "failed";
+/**
+ * The stage an Office may report while a turn still runs (`kit-share-progress`): the kit's files show it building (a
+ * plan approved, small work's plan, or code changed with no plan, E4). The turn stays with the Office; the Hub moves a
+ * share in `starting`, `talking` or `plan` to `building` and leaves a `building` share as it is.
+ */
+export type KitProgressStage = "building";
 /** Who the share waits on now: the executor's Office runs a turn, or the PL answers. Null when neither (not started, finished). */
 export type KitWaitingOn = "office" | "pl";
 /** The PL's final review call, in the kit's words (REVIEW.md section 7). */

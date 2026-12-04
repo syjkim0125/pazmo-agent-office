@@ -207,6 +207,11 @@ test("a kit session: the executor's Office runs turns, only the PL answers, appr
   rec = w.kitPlans.shareNext(w.links.bFe, H).share;
   assert.deepEqual(rec.input, { kind: "approve", text: "승인" });
   assert.equal(fe().approval.textHash, s.plan.hash);
+  // 계획 승인 is 만들고 확인 from now, while the kit builds in the turn that follows (E4); the PL waits.
+  s = fe();
+  assert.deepEqual([s.stage, s.waitingOn, rec.stage], ["building", "office", "building"]);
+  assert.deepEqual(s.actions, { send: false, approve: false, review: false, retry: false });
+  assert.throws(() => w.kitPlans.approvePlan(w.pl, s.id, 3, s.plan.hash), code("STATE"), "approved once");
 
   // Turn 3: built; the final review waits for the PL's call. Its answers are the three calls only.
   report(3, { stage: "review", message: "최종 리뷰입니다.", plan: { ...PLAN_DOC, text: PLAN_DOC.text.replace("Draft", "Approved") }, review: REVIEW_DOC });
@@ -231,6 +236,56 @@ test("a kit session: the executor's Office runs turns, only the PL answers, appr
   assert.equal(s.commit, SHA1);
   assert.equal(s.waitingOn, null);
   assert.deepEqual(w.events(id).filter((e) => e.kind === "review_verdict").map((e) => e.detail), ["fix", "accept"]);
+});
+
+test("a running turn's progress: 만들고 확인 while the kit builds, the turn staying with the Office (E4)", () => {
+  const w = world();
+  const id = w.running();
+  const fe = () => w.view(id).shares[0];
+  const lease = w.kitPlans.shareNext(w.links.bFe, H);
+  const progress = (turn, stage = "building", holder = H) =>
+    w.kitPlans.progress(w.links.bFe, holder, lease.share.shareId, lease.leaseId, turn, stage);
+  const report = (turn, r) => w.kitPlans.report(w.links.bFe, H, lease.share.shareId, lease.leaseId, turn, r);
+  assert.throws(() => progress(2), code("STALE"));
+  assert.throws(() => progress(1, "review"), code("INVALID"), "only building, while a turn runs");
+  assert.throws(() => progress(1, "building", H2), code("NOT_YOURS"));
+  assert.equal(fe().stage, "starting");
+
+  // Small work: the first turn builds after the kit's small-work line; the box says 만들고 확인 before the turn ends.
+  assert.deepEqual(progress(1), { ok: true, stage: "building" });
+  let s = fe();
+  assert.deepEqual([s.stage, s.waitingOn, s.turn], ["building", "office", 1]);
+  assert.deepEqual(s.actions, { send: false, approve: false, review: false, retry: false }, "nothing for the PL to do while the kit builds");
+  assert.deepEqual(progress(1), { ok: true, stage: "building" }, "told again: stays");
+  assert.deepEqual(w.kitPlans.shareHeartbeat(w.links.bFe, H, lease.share.shareId, lease.leaseId), { ok: true, turn: 1, waitingOn: "office", work: "turn" });
+  // The turn's end sets what the files show; the PL then has the turn and progress is not taken.
+  report(1, { stage: "review", message: "작은 작업을 마쳤습니다.", review: { path: "kit의 보고(최종 리뷰 파일 없음)", text: "작은 작업을 마쳤습니다." } });
+  assert.deepEqual([fe().stage, fe().waitingOn], ["review", "pl"]);
+  assert.throws(() => progress(1), code("STATE"));
+  // A final review's turn is not moved to building: the PL's 수락 is taken from review only.
+  w.kitPlans.review(w.pl, fe().id, 1, "fix", "글자를 키워 주세요.");
+  assert.throws(() => progress(2), code("STATE"));
+  assert.equal(fe().stage, "review");
+  report(2, { stage: "review", message: "고쳤습니다.", review: REVIEW_DOC });
+  w.kitPlans.review(w.pl, fe().id, 2, "accept", null);
+  assert.throws(() => progress(3), code("STATE"));
+  report(3, { stage: "accepted", message: "수락했습니다.", commit: SHA1 });
+  assert.equal(fe().stage, "accepted");
+});
+
+test("a plan's turn after the PL's answer: building once the kit's files show the plan approved, else the turn's report (E4)", () => {
+  const w = world();
+  const id = w.running();
+  const fe = () => w.view(id).shares[0];
+  const lease = w.kitPlans.shareNext(w.links.bFe, H);
+  const report = (turn, r) => w.kitPlans.report(w.links.bFe, H, lease.share.shareId, lease.leaseId, turn, r);
+  report(1, { stage: "plan", message: "계획입니다.", plan: PLAN_DOC });
+  w.kitPlans.send(w.pl, fe().id, 1, "범위를 줄여 주세요.");
+  assert.equal(fe().stage, "plan", "the PL's answer alone does not approve the plan");
+  w.kitPlans.progress(w.links.bFe, H, lease.share.shareId, lease.leaseId, 2, "building");
+  assert.deepEqual([fe().stage, fe().waitingOn], ["building", "office"]);
+  report(2, { stage: "plan", message: "다시 쓴 계획입니다.", plan: PLAN_DOC });
+  assert.deepEqual([fe().stage, fe().waitingOn, fe().actions.approve], ["plan", "pl", true]);
 });
 
 test("the next share starts after the previous is accepted, with its commit, plan and review, on the plan's kit (E5, E7)", () => {
@@ -386,6 +441,12 @@ test("link API: the kit plan routes over a real Hub, with STATE naming the stage
   });
   assert.equal(rep.status, 200);
   assert.equal(kitPlans.plan({ member: pl }, id).shares[0].messages[0].text, "안녕하세요");
+  const early = await post(b, "kit-share-progress", { holder: H, shareId: share.share.shareId, leaseId: share.leaseId, turn: 1, stage: "building" });
+  assert.deepEqual([early.status, early.json.error], [409, "STATE"], "the PL has the turn");
+  kitPlans.send(pl, share.share.shareId, 1, "진행하세요");
+  const building = await post(b, "kit-share-progress", { holder: H, shareId: share.share.shareId, leaseId: share.leaseId, turn: 2, stage: "building" });
+  assert.deepEqual([building.status, building.json], [200, { ok: true, stage: "building" }]);
+  assert.equal(kitPlans.plan({ member: pl }, id).shares[0].stage, "building");
   kitPlans.cancel({ member: pl }, id, kitPlans.plan({ member: pl }, id).revision);
   const stopped = await post(b, "kit-share-heartbeat", { holder: H, shareId: share.share.shareId, leaseId: share.leaseId });
   assert.equal(stopped.status, 409);

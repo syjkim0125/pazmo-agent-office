@@ -206,6 +206,10 @@ export function fakePlanLink(repoId, calls, name = repoId) {
       link.shareCalls.push(["kitShareReport", shareId, leaseId, turn, r]);
       await link.on.kitShareReport?.(r);
     },
+    async kitShareProgress(shareId, leaseId, turn, stage) {
+      link.shareCalls.push(["kitShareProgress", shareId, leaseId, turn, stage]);
+      await link.on.kitShareProgress?.(stage);
+    },
     async kitShareMerged(shareId, leaseId, r) {
       link.shareCalls.push(["kitShareMerged", shareId, leaseId, r]);
       await link.on.kitShareMerged?.(r);

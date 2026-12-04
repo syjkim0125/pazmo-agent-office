@@ -373,6 +373,7 @@ function setup(t, o = {}) {
     token: () => TOKEN,
     ca: () => ({ companyCa: null, bundle: null }),
     timeoutMs: o.timeoutMs ?? 20000,
+    ...(o.progressMs ? { progressMs: o.progressMs } : {}),
   });
   const calls = () =>
     readFileSync(join(logDir, "calls.jsonl"), "utf8")
@@ -513,6 +514,53 @@ test("F6: small work's committed turn is its final review, the kit's report as i
   ]);
   await sessions.drop("share-1");
   assert.equal(existsSync(join(root, "team", "kit-sessions", "share-1")), false);
+});
+
+test("E4: while a turn runs, small work and the direct lane are told as building once; a plan for approval is not", async (t) => {
+  const { sessions, fake } = setup(t, { progressMs: 50 });
+  const s = share({ position: 1 });
+  await sessions.prepare(s);
+  const heard = [];
+  const turn = (mode, text) => {
+    fake.setMode(mode);
+    return sessions.runTurn(s, text, undefined, (stage) => heard.push([mode, stage]));
+  };
+  // The first turn: talk only, nothing changes, nothing is told.
+  assert.equal((await turn("talk", null)).stage, "talking");
+  assert.deepEqual(heard, []);
+  // A plan written for approval: not building.
+  assert.equal((await turn("plan-slow", "계획을 써 주세요")).stage, "plan");
+  assert.deepEqual(heard, [], "the tree changed by a plan awaiting approval is not building");
+
+  // Small work: its plan approved without asking, building before the turn ends, told once.
+  const small = setup(t, { progressMs: 50 });
+  await small.sessions.prepare(s);
+  small.fake.setMode("small-slow");
+  const heardSmall = [];
+  const r = await small.sessions.runTurn(s, null, undefined, (stage) => heardSmall.push(stage));
+  assert.equal(r.ended, true, r.reason);
+  assert.deepEqual(heardSmall, ["building"], "told once, while the turn ran");
+  assert.equal(r.stage, "review", "the turn's end still reads F6");
+
+  // The direct lane: code changed with no plan file; git status runs in the kit's container without the index lock.
+  const direct = setup(t, { progressMs: 50 });
+  await direct.sessions.prepare(s);
+  direct.fake.setMode("direct-slow");
+  direct.fake.setStatus("?? login.txt\n");
+  const heardDirect = [];
+  const d = await direct.sessions.runTurn(s, null, undefined, (stage) => heardDirect.push(stage));
+  assert.equal(d.ended, true, d.reason);
+  assert.deepEqual(heardDirect, ["building"]);
+  const during = direct.fake.calls.find((c) => c[0] === "exec" && c.includes("--no-optional-locks"));
+  assert.ok(during && during.includes("status"), "git status in the kit container (D25), not taking the kit's index lock");
+
+  // No listener: no reading while the turn runs.
+  const quiet = setup(t, { progressMs: 50 });
+  await quiet.sessions.prepare(s);
+  quiet.fake.setMode("direct-slow");
+  quiet.fake.setStatus("?? login.txt\n");
+  assert.equal((await quiet.sessions.runTurn(s, null)).ended, true);
+  assert.equal(quiet.fake.calls.filter((c) => c[0] === "exec" && c.includes("--no-optional-locks")).length, 0);
 });
 
 test("F6 read from the files: a medium plan approved and building stays building; no plan and a commit is a review", (t) => {

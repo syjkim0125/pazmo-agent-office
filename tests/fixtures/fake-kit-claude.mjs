@@ -99,6 +99,18 @@ if (mode === "plan") {
   writeFileSync(join(work, "login.txt"), "login\n");
   git("add", "-A");
   git("commit", "-q", "-m", "small work");
+} else if (mode === "small-slow" || mode === "direct-slow" || mode === "plan-slow") {
+  // A turn that takes a while, for the Office's reading while it runs (E4): small work (its plan approved, then code),
+  // the direct lane (code with no plan file) or a plan written for approval. Built work is committed at the end.
+  if (mode !== "direct-slow") git("checkout", "-q", "-b", "story/add-login");
+  if (mode === "small-slow") writeDoc("add-login.md", "# 로그인 추가\n\n---\nSize: small\nStatus: Approved (small, not asked)\n");
+  if (mode === "plan-slow") writeDoc("add-login.md", "# 로그인 추가\n\n---\nSize: medium\nStatus: Draft\n");
+  if (mode !== "plan-slow") writeFileSync(join(work, "login.txt"), "login\n");
+  await new Promise((r) => setTimeout(r, Number(process.env.FAKE_KIT_HOLD_MS ?? 700)));
+  if (mode !== "plan-slow") {
+    git("add", "-A");
+    git("commit", "-q", "-m", "built");
+  }
 } else if (mode === "accepted") {
   writeDoc("add-login.review.md", "# 최종 리뷰\n\n7. 수락\n\n---\nStatus: Accepted\n");
   git("add", "-A");

@@ -272,6 +272,12 @@ test("E3–E5, H5: the kit's words verbatim, the answer box and the buttons for 
   text = await w.page(id);
   assert.ok(text.includes('<p class="kitwho">PL PL · 계획 승인<span class="muted"> · 방금</span></p><div class="kittext">승인</div>'));
   assert.match(text, /<li>계획 승인: PL PL · [^<]+<\/li>/);
+  // From 계획 승인 the box says 만들고 확인 while the kit builds (E4); no form until the kit's turn ends.
+  assert.ok(text.includes('<span class="pill run">만들고 확인</span>'));
+  assert.ok(text.includes("kit가 쓰고 있습니다."));
+  assert.equal(count(text, approvePath), 0);
+  assert.equal(count(text, sendPath), 0);
+  assert.ok(text.includes("<summary>kit가 쓴 계획 보기</summary>"), "the approved plan is folded");
 
   // Building: a kit that stops to ask while it builds gets 보내기 again; then the final review (E5) with its three calls.
   run.report(3, { stage: "building", message: "작은 작업(바로 진행): 지금 → 바뀐 뒤\n테스트 이름을 정해 주세요." });

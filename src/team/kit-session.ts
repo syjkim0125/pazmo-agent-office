@@ -41,7 +41,7 @@ import { isAbsolute, join, relative, sep } from "node:path";
 import { OfficeError, fail } from "../cli/project.ts";
 import { KIT_PLUGIN_NAME, checkKitFiles, kitVersionOf } from "../hub/kit.ts";
 import { KIT_PLAN_LIMITS, KIT_REPORT_DOC_PATH } from "../hub/kit-plan-protocol.ts";
-import type { KitDoc, KitEarlierShare, KitReportStage, KitShareRecord } from "../hub/kit-plan-protocol.ts";
+import type { KitDoc, KitEarlierShare, KitProgressStage, KitReportStage, KitShareRecord } from "../hub/kit-plan-protocol.ts";
 import { isHookEvent } from "../runners/claude-profile.ts";
 import type { CommandResult } from "../runners/command.ts";
 import { repoFolders } from "../runners/team-planning.ts";
@@ -75,6 +75,8 @@ const PROXY_PORT = 3128;
 export const KIT_ALLOWED_HOSTS = ["api.anthropic.com", "registry.npmjs.org"] as const;
 /** A turn may plan, build, run QA and a review: two hours, unless the caller says otherwise. */
 export const KIT_TURN_MS = 2 * 60 * 60 * 1000;
+/** How often a running turn's files are read for its progress (E4). */
+export const KIT_PROGRESS_MS = 20_000;
 const LISTING_MS = 60_000;
 /** One stream line (a large tool result) may be this long; a longer one stops the turn. */
 const LINE_MAX = 16 * 1024 * 1024;
@@ -118,6 +120,8 @@ export type KitSessionConfig = {
   model?: string;
   effort?: string;
   timeoutMs?: number;
+  /** How often a running turn's files are read for its progress; default KIT_PROGRESS_MS. */
+  progressMs?: number;
   /** The folder the Office's data volume is mounted at; default the image's home. */
   volumeRoot?: string;
   env?: NodeJS.ProcessEnv;
@@ -532,6 +536,30 @@ export function readKitStage(work: string, baseline: string[], end?: KitTurnEnd)
     return { stage: "review", plan, review: { path: KIT_REPORT_DOC_PATH, text: end.report }, branch, commit };
   return { stage, plan, review, branch, commit };
 }
+/**
+ * E4, while a turn still runs: whether the kit's files show it building, so the share's box says 만들고 확인 before the
+ * turn ends (kit 0.5.x builds, checks and writes its final review in one turn). A plan approved (also small work's
+ * "Approved (small, not asked)") is building; with no plan file (the kit's direct lane), commits beyond the share's base
+ * or changes in the work tree (`dirty`, git in the kit's container) are. A plan awaiting approval, a review file, no
+ * change yet, or files that cannot be read now are not: the turn's end reads them again. The kit's words are not read.
+ */
+export async function readKitProgress(
+  work: string,
+  baseline: string[],
+  base: string,
+  dirty: () => Promise<boolean | null>,
+): Promise<KitProgressStage | null> {
+  let read: ReturnType<typeof readKitStage>;
+  try {
+    read = readKitStage(work, baseline);
+  } catch {
+    return null;
+  }
+  if (read.stage === "building") return "building";
+  if (read.stage !== "talking" || read.plan !== null) return null;
+  if (read.commit !== null && SHA.test(base) && read.commit !== base) return "building";
+  return (await dirty()) === true ? "building" : null;
+}
 /** F6's rule (see readKitStage). */
 function reportedReview(read: { stage: string; plan: KitDoc | null; commit: string | null }, end: KitTurnEnd): boolean {
   const noPlanWaits = read.plan === null || /^Status:\s*Approved\s*\(small\b/.test(statusOf(read.plan.text) ?? "");
@@ -646,7 +674,16 @@ export function createKitSessions(c: KitSessionConfig) {
     return errors;
   }
 
-  async function runTurn(share: KitShareRecord, message: string | null, signal?: AbortSignal): Promise<KitTurnResult> {
+  /**
+   * One turn of the share. `onProgress` hears, at most once, when the kit's files show it building while the turn
+   * still runs (readKitProgress, E4); never after the turn has ended.
+   */
+  async function runTurn(
+    share: KitShareRecord,
+    message: string | null,
+    signal?: AbortSignal,
+    onProgress?: (stage: KitProgressStage) => void,
+  ): Promise<KitTurnResult> {
     const out = (code: string, reason: string, extra: Partial<KitTurnResult> = {}): KitTurnResult => ({
       ended: false,
       message: "",
@@ -825,19 +862,50 @@ export function createKitSessions(c: KitSessionConfig) {
         ["exec", "-i", "--env", "CLAUDE_CODE_OAUTH_TOKEN", "--workdir", workDir, handle, CLAUDE, ...args],
         { CLAUDE_CODE_OAUTH_TOKEN: token },
       );
-      const run = await superviseTurn(child, {
-        prompt,
-        timeoutMs: c.timeoutMs ?? KIT_TURN_MS,
-        signal,
-        kitVersion: state.kit.version,
-        hooks: allowedHooks,
-        sessionId: state.sessionId,
-        // Recorded the moment claude shows the session, so a turn the Office does not live to finish is resumed (D30),
-        // never opened again with the same id.
-        onSession: () => {
-          if (!opened.started) writeState({ ...opened, started: true });
-        },
-      });
+      // E4: the box says 만들고 확인 while the kit builds, not only once the turn has ended.
+      let turnOver = false;
+      let told = false;
+      let reading: Promise<void> | null = null;
+      const poll = onProgress
+        ? setInterval(() => {
+            if (reading || turnOver || told) return;
+            reading = readKitProgress(work, opened.baseline, opened.base, () => workTreeClean(c.docker, handle, true).then((clean) => (clean === null ? null : !clean)))
+              .then((stage) => {
+                if (!stage || turnOver) return;
+                told = true;
+                clearInterval(poll!);
+                try {
+                  onProgress(stage);
+                } catch (error) {
+                  log(`team: kit share ${share.shareId}: turn ${turn} progress could not be passed on (${why(error)})`);
+                }
+              })
+              .catch(() => {})
+              .finally(() => {
+                reading = null;
+              });
+          }, c.progressMs ?? KIT_PROGRESS_MS)
+        : null;
+      let run: Awaited<ReturnType<typeof superviseTurn>>;
+      try {
+        run = await superviseTurn(child, {
+          prompt,
+          timeoutMs: c.timeoutMs ?? KIT_TURN_MS,
+          signal,
+          kitVersion: state.kit.version,
+          hooks: allowedHooks,
+          sessionId: state.sessionId,
+          // Recorded the moment claude shows the session, so a turn the Office does not live to finish is resumed (D30),
+          // never opened again with the same id.
+          onSession: () => {
+            if (!opened.started) writeState({ ...opened, started: true });
+          },
+        });
+      } finally {
+        turnOver = true;
+        if (poll) clearInterval(poll);
+        await (reading ?? Promise.resolve());
+      }
       if (!run.ended) {
         result = out(run.code ?? "KIT_TURN_FAILED", run.reason ?? "kit 세션이 차례를 끝내지 못했습니다.", { message: run.message, request });
       } else {
@@ -938,12 +1006,16 @@ export function createKitSessions(c: KitSessionConfig) {
 export type KitSessions = ReturnType<typeof createKitSessions>;
 
 /** Whether the work tree of the kit container's work copy is clean (`git status --porcelain` says nothing), run in that
- * container after the turn; null when git there could not say. */
-async function workTreeClean(docker: KitDocker, handle: string): Promise<boolean | null> {
+ * container after the turn, or `during` it without taking git's index lock from the kit; null when git there could not
+ * say. */
+async function workTreeClean(docker: KitDocker, handle: string, during = false): Promise<boolean | null> {
   try {
     const r = await docker.run(
-      ["exec", handle, "git", "-c", "core.fsmonitor=false", "-c", "safe.directory=*", "status", "--porcelain=v1", "--untracked-files=normal"],
-      120_000,
+      [
+        "exec", handle, "git", ...(during ? ["--no-optional-locks"] : []), "-c", "core.fsmonitor=false", "-c", "safe.directory=*",
+        "status", "--porcelain=v1", "--untracked-files=normal",
+      ],
+      during ? 30_000 : 120_000,
       1024 * 1024,
     );
     return good(r) ? r.stdout.trim() === "" : null;

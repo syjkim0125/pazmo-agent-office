@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { hubCall, type HubLinkConfig } from "../runtime/hub-link.ts";
 import { KIT_PLAN_LIMITS } from "../hub/kit-plan-protocol.ts";
-import type { KitMergeResult, KitShareLease, KitShareReport, KitShareRecord, KitSplitLease, KitSplitResult, KitWaitingOn } from "../hub/kit-plan-protocol.ts";
+import type { KitMergeResult, KitProgressStage, KitShareLease, KitShareReport, KitShareRecord, KitSplitLease, KitSplitResult, KitWaitingOn } from "../hub/kit-plan-protocol.ts";
 import { PLAN_LIMITS } from "../hub/plan-protocol.ts";
 import type { PlanLease, PlanResult } from "../hub/plan-protocol.ts";
 import { withOfficeLine } from "./office-version.ts";
@@ -51,6 +51,8 @@ export type PlanLink = {
   kitShareHeartbeat(shareId: string, leaseId: string): Promise<{ turn: number; waitingOn: KitWaitingOn | null; work: KitShareRecord["work"] }>;
   /** One kit turn's outcome, for the turn it ran. */
   kitShareReport(shareId: string, leaseId: string, turn: number, r: KitShareReport): Promise<void>;
+  /** While the turn runs: the kit's files show it building (E4). The turn stays with this Office. */
+  kitShareProgress(shareId: string, leaseId: string, turn: number, stage: KitProgressStage): Promise<void>;
   /** The accepted share's merge (D7); the lease ends with it. */
   kitShareMerged(shareId: string, leaseId: string, r: KitMergeResult): Promise<void>;
   /** An accepted kit's files by commit (D12): up to 20 MB of files, base64 in JSON. */
@@ -193,6 +195,9 @@ export function planLink(
     async kitShareReport(shareId, leaseId, turn, r) {
       const report = r.stage === "failed" && typeof r.reason === "string" ? { ...r, reason: withOfficeLine(r.reason, office, KIT_PLAN_LIMITS.failureMax) } : r;
       await send("POST", "kit-share-report", { shareId, leaseId, turn, report, holder });
+    },
+    async kitShareProgress(shareId, leaseId, turn, stage) {
+      await send("POST", "kit-share-progress", { shareId, leaseId, turn, stage, holder });
     },
     async kitShareMerged(shareId, leaseId, r) {
       const result = r.kind === "failed" ? { ...r, reason: withOfficeLine(r.reason, office, KIT_PLAN_LIMITS.failureMax) } : r;
