@@ -67,9 +67,11 @@
         "E3",
         "E8"
       ],
-      "status": "todo",
-      "commits": [],
-      "note": "Follow how deploy/office/Dockerfile pins gh and codex (version + sha256 checked in the build). The scanner's locators: ~/Documents/pazmo scripts/local-scan/gitleaks-locator.ts, opengrep-locator.ts, gitleaks-manifest.ts (read-only reference; the published package is @pazmo/cli@0.1.3)."
+      "status": "built",
+      "commits": [
+        "6c81664"
+      ],
+      "note": "Follow how deploy/office/Dockerfile pins gh and codex (version + sha256 checked in the build). The scanner's locators: ~/Documents/pazmo scripts/local-scan/gitleaks-locator.ts, opengrep-locator.ts, gitleaks-manifest.ts (read-only reference; the published package is @pazmo/cli@0.1.3). Built; image not built locally (no docker daemon) — sha256 checked only by the build; real kit turn needed for E3."
     },
     {
       "id": "T4",
