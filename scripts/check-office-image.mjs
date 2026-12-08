@@ -3,7 +3,8 @@
 // - it holds only the public root certificates (D1): no certificate-redirecting variable in its environment, nothing in
 //   the local certificate folder, the Debian ca-certificates files unmodified, the bundle made of exactly those
 //   certificates, and no other PEM certificate anywhere in its filesystem;
-// - its programs are the versions the Dockerfile names, the sandbox executor is the qualified one, and Office starts;
+// - its programs are the versions the Dockerfile names, the sandbox executor is the qualified one, the kit scanner's
+//   engines are where and as that scanner looks for them, and Office starts;
 // - it says which commit it was built from (version.json and the revision label), matching --commit when given.
 //
 //   node scripts/check-office-image.mjs <image> [--commit <40 hex>]
@@ -38,6 +39,8 @@ export function pinnedVersions(dockerfile = readFileSync(join(ROOT, "deploy/offi
     docker: dockerfile.match(/^FROM docker:(\d+\.\d+\.\d+)-cli@sha256:[0-9a-f]{64} AS docker-cli$/m)?.[1] ?? null,
     gh: arg("GH_VERSION"),
     claude: arg("CLAUDE_CODE_VERSION"),
+    gitleaks: arg("GITLEAKS_VERSION"),
+    opengrep: arg("OPENGREP_VERSION"),
   };
 }
 
@@ -159,6 +162,17 @@ export function checkImage(image, { commit = null, versions = pinnedVersions() }
   const executorSha = readFileSync(join(ROOT, "deploy/office/Dockerfile"), "utf8").match(/^ARG CODEX_EXECUTOR_SHA256=([0-9a-f]{64})$/m)?.[1] ?? null;
   const executor = inImage(image, ["node", "-e", 'process.stdout.write(require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync("/usr/local/lib/pazmo-office/codex-exec-server")).digest("hex"))']);
   check("sandbox executor is the qualified one", executorSha !== null && executor.status === 0 && executor.stdout === executorSha, executor.stdout || executor.stderr.trim());
+  // The kit scanner's engines (kit-flow-followups D3): where and as that scanner looks for them, at the pinned versions.
+  const engines = "/usr/local/lib/pazmo-office/scan-engines/linux-arm64";
+  for (const [name, stamp] of [["gitleaks", "VERSION"], ["opengrep", "opengrep.VERSION"]]) {
+    const r = inImage(image, ["cat", `${engines}/${stamp}`]);
+    check(`${name} engine stamp`, versions[name] !== null && r.status === 0 && r.stdout.trim() === versions[name], (r.stdout || r.stderr).trim());
+  }
+  const gitleaks = version([`${engines}/gitleaks`, "version"], new RegExp(`^v?${escape(versions.gitleaks)}\\s*$`));
+  check("gitleaks engine version", versions.gitleaks !== null && gitleaks.ok, gitleaks.out);
+  const opengrepSha = readFileSync(join(ROOT, "deploy/office/Dockerfile"), "utf8").match(/^ARG OPENGREP_SHA256_ARM64=([0-9a-f]{64})$/m)?.[1] ?? null;
+  const opengrep = inImage(image, ["node", "-e", `process.stdout.write(require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync("${engines}/opengrep")).digest("hex"))`]);
+  check("opengrep engine is the pinned one", opengrepSha !== null && opengrep.status === 0 && opengrep.stdout === opengrepSha, opengrep.stdout || opengrep.stderr.trim());
   const help = inImage(image, ["pazmo-office", "--help"]);
   check("Office starts", help.status === 0 && /^pazmo-office </.test(help.stdout), (help.stdout || help.stderr).trim().split("\n")[0]);
   const versionFile = inImage(image, ["cat", "/opt/pazmo-office/version.json"]);

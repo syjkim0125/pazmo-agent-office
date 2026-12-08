@@ -29,4 +29,32 @@ D2. At most 200 earlier messages and 128 KiB of them per turn reach the Hub; pas
 - To reverse: cheap
 - Kept true by: tests/team-kit-lane.test.mjs "kitReport and kitBefore", tests/hub-kit-plan-store.test.mjs "S1a, E1"
 
+D3. The Office image carries gitleaks 8.30.1 and opengrep 1.31.0 (linux arm64 only) at `/usr/local/lib/pazmo-office/scan-engines/linux-arm64/`, and before each kit turn the Office makes the session home's `.pazmo/bin/linux-arm64` a link to that folder     Status: proposed
+- Chosen: the versions, release files (`gitleaks_8.30.1_linux_arm64.tar.gz`, `opengrep_manylinux_aarch64`) and sha256 that the published @pazmo/cli 0.1.3 pins, downloaded and checked in a build stage as gh is, written with the version stamps that scanner compares (`VERSION`, `opengrep.VERSION`). Published 0.1.3 looks only in `$HOME/.pazmo/bin/<platform>/` (its vendored folder is off for a published version) and has no setting for another folder; the kit container's HOME is the session home, so the link goes there. The Office removes a link or file the kit left in place of `.pazmo` or `.pazmo/bin` instead of following it, and leaves the rest of `.pazmo` (the scanner's config, cache, company rules) to the kit. An image without the folder still runs the turn.
+- Instead of: copying the engines into each share's session home (tens of MB per share on the data volume); a separate read-only mount at `/kit-session/.pazmo/bin` (needs the engines on the data volume first); adding GitHub release hosts to the allow-list (S3a, declined).
+- Because: E3 needs the secret scan and the code weakness check to run, and E8 forbids a download and a new address.
+- You would notice it is wrong if: a kit final review's "확인하지 못한 것" names the secret scan, the code scan or an engine download, or the scanner line says `ran, partial`.
+- To reverse: cheap (the image grows by the two engines; removing the stage and the link puts it back)
+- Kept true by: tests/team-kit-session.test.mjs "S3b, S7, E3, E8", tests/office-image.test.mjs "S3b, S7, E3", scripts/check-office-image.mjs (engine stamps, gitleaks version, opengrep sha256 in the built image)
+
+D4. The kit container's `/tmp` lets programs run (`exec` on its tmpfs; Docker's tmpfs default is `noexec`)     Status: proposed
+- Chosen: `--tmpfs /tmp:rw,exec,nosuid,nodev,...`. @pazmo/cli 0.1.3 copies gitleaks into a folder under the temp folder and runs it from there, and gives opengrep a temp folder under it too.
+- Instead of: pointing the kit's TMPDIR at the session home (claude's and npm's temp files would stay on the data volume between turns).
+- Because: E3; without it gitleaks is found but cannot start, and the secret scan is still "확인하지 못한 것". The kit can already run what it writes in its work copy and session home, so this opens nothing new.
+- You would notice it is wrong if: the scanner line says the secret scan failed while the engines are in the image (scripts/check-office-image.mjs passes).
+- To reverse: cheap
+- Kept true by: tests/team-kit-session.test.mjs "S3b, S7, E3, E8"
+
+D5. A later @pazmo/cli that pins other engine versions finds no engine: its stamps do not match, it tries to download, the allow-list refuses, and the kit's review says the scan was partial; the image's pins move only together with the kit's scanner version     Status: proposed
+- Chosen: no fallback and no allow-list change (E8, H2). The kit names the exact scanner version in its story skill (`npx -y @pazmo/cli@0.1.3`), so a new scanner reaches a kit session only with a new kit version; that change updates `GITLEAKS_*`/`OPENGREP_*` in deploy/office/Dockerfile and the pins asserted in tests/office-image.test.mjs from the new package, and the Hub's image follows (all at once, as the plan's release). Keeping several engine versions side by side is not possible: the scanner reads one stamp per platform folder.
+- Instead of: letting the scanner download from GitHub (S3a, declined); keeping the old engines with a stamp rewritten to the new version (the scanner would run an engine it did not pin).
+- Because: E8; a scan that did not run stays visible in the review rather than being hidden.
+- You would notice it is wrong if: after a kit update, kit final reviews list the secret scan or the code scan under "확인하지 못한 것" again.
+- To reverse: cheap
+- Kept true by: tests/office-image.test.mjs "S3b, S7, E3" (fails when the Dockerfile pins change without the test's 0.1.3 values); nothing checks the kit's scanner version against the image
+
 ## Flags
+
+F1. (T3) The published Office image now ships the opengrep binary (LGPL-2.1) and gitleaks (MIT) unmodified. The image's notices (THIRD_PARTY_NOTICES.md) name none of the programs it already ships either (gh, the codex exec-server, the docker client, Claude Code), so nothing tells an image user their licenses or where opengrep's source is.
+- Options: (a) leave it as the image does for gh and codex today; (b) add a section to THIRD_PARTY_NOTICES.md naming each program the image ships, its version, license and source link (opengrep: its v1.31.0 release source); (c) also copy the license files into the image next to the engines.
+- Blocks: nothing built here; it decides whether the release (merge, then the Hub's image) carries a notice for the new binaries.
