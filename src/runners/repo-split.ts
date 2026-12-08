@@ -65,7 +65,7 @@ export function repoSplitPacket(input: { planId: string; title: string; intent: 
   return seal({ requestId: planId, title, request: intent, repos });
 }
 
-/** Whether the request is written in Korean: the language the lines must be in follows it. */
+/** Whether the request is written in Korean: the language the prompt asks the lines to be in follows it. */
 const korean = (request: string) => HANGUL.test(request);
 
 export function repoSplitPrompt(packet: RepoSplitPacket, context?: Candidate): string {
@@ -85,8 +85,9 @@ export function repoSplitPrompt(packet: RepoSplitPacket, context?: Candidate): s
       'Return {version:1,inputDigest,shares:[{repo:"<folder>",text:"<one line>"}]}.',
       "Output limits (Office rejects the whole response if any limit is exceeded):",
       `- shares: 1-${n} items in the order the repositories run; repo is a folder of packet.repos, each at most once.`,
-      `- text: one line of at most ${SPLIT_LINE_MAX} characters, no line breaks, tabs or other control characters, written in ${korean(packet.request) ? "Korean, the language of the request" : "the language of the request"}.`,
+      `- text: one line of at most ${SPLIT_LINE_MAX} characters, no line breaks, tabs or other control characters.`,
       "- Use exactly the keys of the schema; no extra or missing keys.",
+      `Each text is written in ${korean(packet.request) ? "Korean, the language of the request" : "the language of the request"}.`,
     ].join("\n"),
     "BEGIN REPO SPLIT TASK DATA\n" + JSON.stringify(data) + "\nEND REPO SPLIT TASK DATA",
   ].join("\n\n");
@@ -94,9 +95,10 @@ export function repoSplitPrompt(packet: RepoSplitPacket, context?: Candidate): s
 
 /**
  * A repo split's closed turn: 1..n shares, each a folder of the packet's repos at most once, in the order given (the
- * order the sessions run), with one line of at most SPLIT_LINE_MAX characters in the language of the request (a
- * Korean request has Korean lines; another has none). The folders become the Hub's repo ids. Anything else is
- * PlanningInvalid; a runner that failed before any output is PlanningInvalid of origin `runner`.
+ * order the sessions run), with one line of at most SPLIT_LINE_MAX characters. The line's language is asked for, not
+ * checked (kit-flow-followups D6): a line in another language than the request reaches the PL as written, who may
+ * change it. The folders become the Hub's repo ids. Anything else is PlanningInvalid; a runner that failed before any
+ * output is PlanningInvalid of origin `runner`.
  */
 export function acceptRepoSplit(
   packet: RepoSplitPacket,
@@ -109,7 +111,6 @@ export function acceptRepoSplit(
     object(value, ["version", "inputDigest", "shares"], "report");
     const byFolder = new Map(folders.filter((f) => packet.repos.some((r) => r.folder === f.folder)).map((f) => [f.folder, f]));
     const seen = new Set<string>();
-    const inKorean = korean(packet.request);
     return list(
       value.shares,
       "report.shares",
@@ -118,9 +119,7 @@ export function acceptRepoSplit(
         if (typeof s.repo !== "string" || !byFolder.has(s.repo)) invalid(`${at}.repo: not a folder of packet.repos`);
         if (seen.has(s.repo)) invalid(`${at}.repo: named twice`);
         seen.add(s.repo);
-        const line = text(s.text, `${at}.text`, SPLIT_LINE_MAX);
-        if (HANGUL.test(line) !== inKorean) invalid(`${at}.text: not in the language of the request`);
-        return { repoId: byFolder.get(s.repo)!.repoId, text: line };
+        return { repoId: byFolder.get(s.repo)!.repoId, text: text(s.text, `${at}.text`, SPLIT_LINE_MAX) };
       },
       packet.repos.length,
     );

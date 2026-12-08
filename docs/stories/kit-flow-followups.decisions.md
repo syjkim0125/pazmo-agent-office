@@ -53,6 +53,14 @@ D5. A later @pazmo/cli that pins other engine versions finds no engine: its stam
 - To reverse: cheap
 - Kept true by: tests/office-image.test.mjs "S3b, S7, E3" (fails when the Dockerfile pins change without the test's 0.1.3 values); nothing checks the kit's scanner version against the image
 
+D6. The repo split no longer checks a line's language (changes hub-story-runs-on-kit D24's "Korean request, Korean lines; otherwise no Hangul"): any line, in any language, reaches the PL's split form as the AI wrote it; the prompt and the split role still ask for the request's language     Status: proposed
+- Chosen: `acceptRepoSplit` (src/runners/repo-split.ts) drops the Hangul test; repos outside the plan, a repo twice, no repo, an empty, multi-line or over-long line and extra keys are still refused. The prompt moves "written in the language of the request" out of the "Office rejects the whole response" limits into its own sentence. assets/roles/split.md is unchanged (its pin too).
+- Instead of: refusing only a line with no word in the request's language (a Korean line naming an English API would pass, an all-English one would still stop the split); taking the line but marking it on the split form (a new line on the form the plan does not show).
+- Because: E4; the PL reads and can change every line before 이대로 시작, so a line in the other language costs a word change, while a refusal costs a whole new split turn.
+- You would notice it is wrong if: a Korean request's split stops with "AI의 답을 읽지 못했습니다" and `text: not in the language of the request`, or split proposals often come in English (the prompt's request no longer reaching the AI).
+- To reverse: cheap
+- Kept true by: tests/team-kit-splitter.test.mjs "S4, E4" (both), "the split's output is checked strictly"
+
 ## Flags
 
 F1. (T3) The published Office image now ships the opengrep binary (LGPL-2.1) and gitleaks (MIT) unmodified. The image's notices (THIRD_PARTY_NOTICES.md) name none of the programs it already ships either (gh, the codex exec-server, the docker client, Claude Code), so nothing tells an image user their licenses or where opengrep's source is.
