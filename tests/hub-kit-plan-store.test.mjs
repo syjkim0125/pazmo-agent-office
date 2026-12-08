@@ -431,6 +431,97 @@ test("S5a, E5: a share waiting while the same executor's Office runs another pla
   assert.equal(first(b).behind, null);
 });
 
+test("S6c, E6: a share under way whose executor left the repo starts over on the repo's owner now at its next lease; the words said stay", () => {
+  const w = world();
+  for (const r of [w.be, w.fe]) w.store.removeOwner(w.admin, r, w.admin.id);
+  w.store.addOwner(w.admin, w.fe, w.c.id);
+  const id = w.running();
+  const lease = w.kitPlans.shareNext(w.links.bFe, H);
+  const report = (turn, r) => w.kitPlans.report(w.links.bFe, H, lease.share.shareId, lease.leaseId, turn, r);
+  report(1, { stage: "talking", request: "/story 발급 버튼", message: "Q1. 버튼은 어디에?" });
+  w.kitPlans.send(w.pl, lease.share.shareId, 1, "상단에.");
+  w.kitPlans.shareNext(w.links.bFe, H);
+  report(2, { stage: "plan", message: "계획입니다.", plan: PLAN_DOC });
+  assert.equal(lease.share.restarts, 0);
+
+  // B leaves app-fe: by D14 over the owners now (PL, C) C takes it; until then the PL's answers wait.
+  w.store.removeOwner(w.admin, w.fe, w.b.id);
+  let s = w.view(id).shares[0];
+  assert.deepEqual(s.handover, { to: { id: w.c.id, name: "C", pl: false } });
+  assert.deepEqual([s.executor.id, s.stage, s.waitingOn], [w.c.id, "plan", "pl"]);
+  assert.deepEqual(s.actions, { send: false, approve: false, review: false, retry: false });
+  assert.throws(() => w.kitPlans.approvePlan(w.pl, s.id, 2, s.plan.hash), code("STATE"));
+  assert.throws(() => w.kitPlans.send(w.pl, s.id, 2, "하단에."), code("STATE"));
+  assert.equal(w.kitPlans.myPlans(w.pl.id)[0].current.waitingOn, "office", "the board asks nothing of the PL");
+  assert.equal(w.kitPlans.shareNext(w.links.plFe, H), null, "only the successor's Office takes it");
+  assert.equal(w.view(id).shares[0].turn, 2);
+
+  // C's Office: a fresh session from the request, its first lease (turn 3, start, no plan, restarts 1).
+  const cFe = w.linkOf(w.c, w.fe);
+  const next = w.kitPlans.shareNext(cFe, H2);
+  const r = next.share;
+  assert.deepEqual(
+    [r.shareId, r.turn, r.cause, r.stage, r.work, r.input, r.planDoc, r.reviewDoc, r.restarts],
+    [s.id, 3, "start", "starting", "turn", null, null, null, 1],
+  );
+  s = w.view(id).shares[0];
+  assert.deepEqual([s.executor.id, s.stage, s.waitingOn, s.leased, s.handover, s.plan, s.approval], [w.c.id, "starting", "office", true, null, null, null]);
+  assert.deepEqual(s.messages.map((m) => [m.author, m.kind, m.text, m.turn]), [
+    ["office", "request", "/story 발급 버튼", 1],
+    ["kit", "kit", "Q1. 버튼은 어디에?", 1],
+    ["pl", "answer", "상단에.", 2],
+    ["kit", "kit", "계획입니다.", 2],
+    ["office", "handover", "담당이 바뀌어 C Office에서 처음부터 다시 시작합니다.", 3],
+  ]);
+  // B's Office no longer has it: its heartbeat and report are refused (its lease-lost path).
+  assert.throws(() => w.kitPlans.shareHeartbeat(w.links.bFe, H, s.id, lease.leaseId), code("NOT_YOURS"));
+  assert.throws(() => report(2, { stage: "talking", message: "x" }), code("NOT_YOURS"));
+  assert.deepEqual(w.events(id).filter((e) => e.kind === "restarted").map((e) => JSON.parse(e.detail)), [{ repo: "app-fe", from: w.b.id, to: w.c.id }]);
+  assert.equal(w.events(id).filter((e) => e.kind === "session_started").length, 2, "C's session is a new one");
+  // The new session runs as any other.
+  w.kitPlans.report(cFe, H2, s.id, next.leaseId, 3, { stage: "talking", request: "/story 발급 버튼", message: "Q1?" });
+  assert.deepEqual([w.view(id).shares[0].stage, w.view(id).shares[0].actions.send], ["talking", true]);
+  assert.equal(w.kitPlans.shareNext(cFe, H2).share.restarts, 1);
+});
+
+test("S6c, E7: no one owns the repo: the share says so; an owner set later takes it as in E6; a share not started only changes its executor", () => {
+  const w = world();
+  for (const r of [w.be, w.fe]) w.store.removeOwner(w.admin, r, w.admin.id);
+  const id = w.running();
+  const lease = w.kitPlans.shareNext(w.links.bFe, H);
+  w.kitPlans.report(w.links.bFe, H, lease.share.shareId, lease.leaseId, 1, { stage: "talking", request: "/story", message: "Q1?" });
+  // The PL leaves app-fe, then B leaves the team: no one owns app-fe.
+  w.store.removeOwner(w.admin, w.fe, w.pl.id);
+  w.store.revokeMember(w.admin, w.b.id);
+  let s = w.view(id).shares[0];
+  assert.deepEqual(s.handover, { to: null });
+  assert.equal(s.executor.id, w.b.id, "the box still names who ran it");
+  assert.deepEqual(s.actions, { send: false, approve: false, review: false, retry: false });
+  assert.equal(w.kitPlans.shareNext(w.links.plFe, H), null);
+  // An admin makes C an owner of app-fe: C's Office takes it and starts over.
+  w.store.addOwner(w.admin, w.fe, w.c.id);
+  assert.deepEqual(w.view(id).shares[0].handover, { to: { id: w.c.id, name: "C", pl: false } });
+  const next = w.kitPlans.shareNext(w.linkOf(w.c, w.fe), H2);
+  assert.deepEqual([next.share.turn, next.share.cause, next.share.restarts], [2, "start", 1]);
+  s = w.view(id).shares[0];
+  assert.deepEqual([s.executor.id, s.handover, s.messages.at(-1).text], [w.c.id, null, "담당이 바뀌어 C Office에서 처음부터 다시 시작합니다."]);
+
+  // A share no Office has started (a new plan's first) whose executor left: shown with its new executor, nothing restarts.
+  w.store.addOwner(w.admin, w.fe, w.pl.id);
+  const other = w.running(false, "쿠폰 회수");
+  assert.equal(w.view(other).shares[0].executor.id, w.c.id);
+  w.store.removeOwner(w.admin, w.fe, w.c.id);
+  const o = () => w.view(other).shares[0];
+  assert.deepEqual([o().executor.id, o().handover, o().stage], [w.pl.id, null, "starting"]);
+  const plFe = w.linkOf(w.pl, w.fe);
+  w.kitPlans.shareNext(plFe, H);
+  // The PL's Office also took over the first plan's app-fe (C left it), then holds one share of the repo at a time.
+  assert.equal(w.view(id).shares[0].executor.id, w.pl.id);
+  assert.deepEqual([o().executor.id, o().turn, o().messages.length], [w.pl.id, 1, 0]);
+  assert.ok(w.events(other).some((e) => e.kind === "executor_changed" && JSON.parse(e.detail).to === w.pl.id));
+  assert.ok(!w.events(other).some((e) => e.kind === "restarted"));
+});
+
 test("직접 수행: the PL's Office runs every share on the PL's links (E6)", () => {
   const w = world();
   const id = w.running(true);

@@ -150,6 +150,12 @@ export type KitSessionState = {
   /** `docs/stories/*.md` of the work copy when the share started, by path and size. */
   baseline: string[];
   earlier: { folder: string; name: string; commit: string }[];
+  /**
+   * `KitShareRecord.restarts` when the folder was made (S6c, kit-flow-followups D10); absent in a folder made before:
+   * 0. A share the Hub has since started over on another executor is a new session, so a folder for another count is
+   * not used.
+   */
+  restarts?: number;
 };
 
 /** One turn's outcome. `ended` is a turn claude finished normally; `reason` says in the PL's words why not. */
@@ -627,7 +633,13 @@ export function createKitSessions(c: KitSessionConfig) {
   /** The share's folder, its kit and its repos (D2); a second call for the same share keeps what the first made. */
   async function prepare(share: KitShareRecord): Promise<KitSessionState> {
     const dir = shareDir(share.shareId);
-    const kept = readState(share.shareId);
+    let kept = readState(share.shareId);
+    if (kept && (kept.restarts ?? 0) !== (share.restarts ?? 0)) {
+      // S6c: the share went to another Office and came back here; this folder is a session that has ended.
+      log(`team: kit share ${share.shareId}: its session folder is from before the share started over; made again`);
+      await drop(share.shareId);
+      kept = null;
+    }
     if (kept) {
       if (kept.kit.commit !== share.kit.commit || kept.repo.id !== share.repo.id)
         fail("KIT_SESSION_MISMATCH", "이 레포 몫의 세션 폴더가 다른 kit나 레포로 만들어져 있습니다.");
@@ -657,6 +669,7 @@ export function createKitSessions(c: KitSessionConfig) {
       started: false,
       baseline: storyDocs(work).map((n) => fingerprint(work, n)),
       earlier: share.earlier.map((e) => ({ folder: folders.get(e.repo.id)!, name: e.repo.name, commit: e.commit })),
+      ...(share.restarts ? { restarts: share.restarts } : {}),
     };
     writeState(state);
     log(`team: kit share ${share.shareId}: prepared ${share.repo.name} on ${base.slice(0, 7)} with kit ${share.kit.version}`);

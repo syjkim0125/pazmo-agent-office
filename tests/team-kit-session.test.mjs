@@ -802,6 +802,27 @@ test("the session is recorded as started while the turn still runs, so a turn af
   assert.equal(turns[1].session, turns[0].session);
 });
 
+test("S6c, E6: a share that started over on another executor and came back is a new session: its old folder is made again", async (t) => {
+  const { root, sessions, fake } = setup(t);
+  const dir = join(root, "team", "kit-sessions", "share-1");
+  const old = await sessions.prepare(share());
+  fake.setMode("talk");
+  assert.equal((await sessions.runTurn(share(), null)).ended, true);
+  writeFileSync(join(dir, "work", "left.txt"), "the old session's file\n");
+  assert.equal(sessions.state("share-1").started, true);
+  // Same restart count (an older Hub sends none): the same session goes on.
+  assert.deepEqual(await sessions.prepare({ ...share(), restarts: 0 }), sessions.state("share-1"));
+  // The Hub started the share over (restarts 1): a fresh session from the base branch, the first request again.
+  const fresh = await sessions.prepare({ ...share(), restarts: 1 });
+  assert.notEqual(fresh.sessionId, old.sessionId);
+  assert.deepEqual([fresh.started, fresh.restarts], [false, 1]);
+  assert.equal(existsSync(join(dir, "work", "left.txt")), false);
+  const turn = await sessions.runTurn({ ...share(), restarts: 1 }, "앞 세션의 말");
+  assert.equal(turn.ended, true, turn.reason);
+  assert.ok(turn.request.startsWith(`${KIT_STORY_COMMAND} `), "the first request, not the message");
+  assert.deepEqual(await sessions.prepare({ ...share(), restarts: 1 }), sessions.state("share-1"), "kept from then on");
+});
+
 test("what an earlier turn of the share left running is removed before the next turn makes anything (R3)", async (t) => {
   const { sessions, fake } = setup(t);
   await sessions.prepare(share());

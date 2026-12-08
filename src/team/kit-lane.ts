@@ -77,6 +77,16 @@ function transient(error: unknown): boolean {
   const word = typeof code === "string" ? code : typeof message === "string" ? message : "";
   return /^(?:HUB_|E[A-Z]{3,}$)/.test(word);
 }
+/**
+ * A Hub answer that says this Office no longer has the share: the lease or the share is gone, another Office or
+ * member has it, or the link itself is no longer valid (401: the member left the repo's owners or the team, so the
+ * Hub has given or will give the share to the repo's owner now, S6c). The share's job stops and its kit branch is not
+ * pushed from here (kit-flow-followups D10).
+ */
+function lost(error: unknown): boolean {
+  if (CUT.includes(planFailure(error))) return true;
+  return typeof error === "object" && error !== null && (error as { status?: unknown }).status === 401;
+}
 const detailOf = (error: unknown): string => {
   const code = error instanceof OfficeError ? error.code : (error as { code?: unknown } | null)?.code;
   const message = error instanceof Error ? error.message : String(error);
@@ -204,7 +214,7 @@ export function createKitLane(c: KitLaneConfig): KitLane {
         return false;
       }
       const kind = planFailure(error);
-      if (CUT.includes(kind) || kind === "hub-too-old") {
+      if (lost(error) || kind === "hub-too-old") {
         pending = null;
         const h = held.get(lane.repoId);
         if (h?.shareId === s.shareId) letGo(h, error);
@@ -241,9 +251,8 @@ export function createKitLane(c: KitLaneConfig): KitLane {
       await lane.link.kitShareMerged(share.shareId, leaseId, result);
     } catch (error) {
       // Still `merge` work on the Hub: the next tick leases it again and the push, PR and merge find what is done.
-      const kind = planFailure(error);
       const h = held.get(lane.repoId);
-      if (CUT.includes(kind) && h?.shareId === share.shareId) letGo(h, error);
+      if (lost(error) && h?.shareId === share.shareId) letGo(h, error);
       else log(`team: ${name(share)}: its merge result could not be sent (${describe(error)}); the merge is looked at again on a later tick`);
       return;
     }
@@ -295,6 +304,19 @@ export function createKitLane(c: KitLaneConfig): KitLane {
     log(`team: ${name(s)}: turn ${s.turn} passes ${kept} kit message(s)${all > kept ? `, ${all - kept} left out past the Hub's limits` : ""}`);
     let pushed: { branch: string; commit: string } | undefined;
     if (report.stage === "accepted") {
+      // S6c: the share may have gone to the repo's owner now while the turn ran; a branch pushed from here then would
+      // be the old session's. A Hub that only did not answer is not that: the push goes on.
+      try {
+        await lane.link.kitShareHeartbeat(s.shareId, lease.leaseId);
+      } catch (error) {
+        if (lost(error)) {
+          const h = held.get(lane.repoId);
+          if (h?.shareId === s.shareId) letGo(h, error);
+          else log(`team: ${name(s)}: the Hub no longer gives it to this Office (${describe(error)}); its accepted branch is not pushed`);
+          return;
+        }
+      }
+      if (signal.aborted) return;
       // The branch goes up before the Hub hears of the acceptance: the next share's Office fetches this commit (F5).
       try {
         pushed = await c.publish.push(s, lane, report.commit!, signal);
@@ -327,7 +349,7 @@ export function createKitLane(c: KitLaneConfig): KitLane {
       h.work = r.work;
       return r.work !== "wait";
     } catch (error) {
-      if (CUT.includes(planFailure(error))) letGo(h, error);
+      if (lost(error)) letGo(h, error);
       else log(`team: ${name(h)}: its heartbeat failed (${describe(error)}); trying again`);
       return false;
     }
@@ -419,10 +441,13 @@ export function kitRepoUrl(remote: string): string | null {
 
 /**
  * The branch an accepted share goes up on: the kit's own branch with the share's id after it, so two plans whose kits
- * name the same `story/<slug>` never meet on the origin; `kit/<id>` when the kit left no branch of its own.
+ * name the same `story/<slug>` never meet on the origin; `kit/<id>` when the kit left no branch of its own. A share
+ * that started over on a new executor (S6c) adds `-r<restarts>`, so a branch the previous executor's Office may have
+ * pushed never stops this one's push (kit-flow-followups D10).
  */
-export function kitBranchName(kitBranch: string | null, share: Pick<KitShareRecord, "shareId" | "repo">): string {
-  const id = share.shareId.replace(/[^A-Za-z0-9]/g, "").slice(0, 8).toLowerCase() || "share";
+export function kitBranchName(kitBranch: string | null, share: Pick<KitShareRecord, "shareId" | "repo" | "restarts">): string {
+  const restarts = Number.isSafeInteger(share.restarts) && share.restarts! > 0 ? `-r${share.restarts}` : "";
+  const id = (share.shareId.replace(/[^A-Za-z0-9]/g, "").slice(0, 8).toLowerCase() || "share") + restarts;
   const plain =
     kitBranch !== null &&
     /^[A-Za-z0-9][A-Za-z0-9._/-]{0,80}$/.test(kitBranch) &&

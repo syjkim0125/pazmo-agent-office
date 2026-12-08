@@ -41,6 +41,9 @@ const ended = (stage, message, extra = {}) => ({
  * link for app-fe. The session runner answers each turn from `turns` (a result, or a function of (share, message,
  * signal) returning one); `publish` records its calls.
  */
+/** The Hub's answer to a link it no longer takes (the member left the repo's owners or the team: S6c). */
+const dead = () => Object.assign(new Error("연결이 해제됐습니다. 허브에서 새 연결 명령을 받아주세요."), { status: 401, code: "UNAUTHORIZED" });
+
 function world({ turns = [], canStart = () => true, mergeFails = null } = {}) {
   const ctx = setup();
   const kitPlans = new KitPlanBoard(ctx.db, ctx.board, { current: () => K1 }, () => ctx.tick(0));
@@ -60,10 +63,12 @@ function world({ turns = [], canStart = () => true, mergeFails = null } = {}) {
     },
     async kitShareHeartbeat(shareId, leaseId) {
       hubCalls.push("heartbeat");
+      if (w.linkDead) throw dead();
       return kitPlans.shareHeartbeat(bFe, H, shareId, leaseId);
     },
     async kitShareReport(shareId, leaseId, turn, r) {
       hubCalls.push(`report:${r.stage}`);
+      if (w.linkDead) throw dead();
       if (w.refuseReports > 0) {
         w.refuseReports--;
         throw Object.assign(new Error("HUB_TIMEOUT"), { code: "HUB_TIMEOUT" });
@@ -389,6 +394,55 @@ test("a cancel stops the running turn: nothing is reported and the share's folde
   assert.equal(w.lane.active(), false);
 });
 
+test("S6c: the Hub no longer takes this Office's link (the member left the repo): the turn stops, nothing is reported, the folder stays", async () => {
+  let seen;
+  const w = world({
+    turns: [
+      (share, message, signal) =>
+        new Promise((resolve) => {
+          seen = signal;
+          signal.addEventListener("abort", () => resolve({ ...ended("failed", ""), ended: false, code: "CANCELLED", reason: "취소했습니다." }));
+        }),
+    ],
+  });
+  await w.lane.tick();
+  await until(() => seen, "the turn");
+  w.linkDead = true;
+  await w.lane.beat();
+  await until(() => !w.lane.active(), "the job stops");
+  assert.equal(seen.aborted, true);
+  assert.ok(!w.hubCalls.some((c) => c.startsWith("report")), "a cut turn reports nothing");
+  assert.deepEqual(w.dropped, [], "not a cancel: the folder is not this lane's to drop");
+  assert.ok(w.logs.some((l) => /no longer gives it to this Office \(401 UNAUTHORIZED\); its job is stopped/.test(l)));
+  // The share is no longer held: the next beat asks nothing of it.
+  const calls = w.hubCalls.length;
+  await w.lane.beat();
+  assert.equal(w.hubCalls.length, calls);
+});
+
+test("S6c: an accepted turn of a share the Hub no longer gives this Office pushes no branch and reports nothing", async () => {
+  const w = world({
+    turns: [
+      ended("review", "최종 리뷰입니다.", { review: REVIEW_DOC }),
+      () => {
+        // The member left the repo while the 수락 turn ran.
+        w.linkDead = true;
+        return ended("accepted", "수락을 기록했습니다.", { review: REVIEW_DOC, commit: SHA1, branch: "story/coupon" });
+      },
+    ],
+  });
+  await w.lane.tick();
+  await until(() => w.fe().stage === "review" && !w.lane.active(), "the review");
+  w.kitPlans.review(w.pl, w.fe().id, 1, "accept", null);
+  await w.lane.tick();
+  await until(() => w.ran.length === 2 && !w.lane.active(), "the accepting turn");
+  assert.deepEqual(w.pushes, [], "no branch from the old session");
+  assert.deepEqual(w.merges, []);
+  assert.ok(!w.hubCalls.includes("report:accepted"));
+  assert.equal(w.fe().stage, "review");
+  // A Hub that only did not answer is not that: the push goes on (E5 above).
+});
+
 test("a merge GitHub refuses is a failed merge the PL can retry; nothing starts while the Office may not take work", async () => {
   const { OfficeError } = await import("../src/cli/project.ts");
   const w = world({
@@ -415,6 +469,10 @@ test("kitBranchName: the kit's branch with the share's id; never a base branch o
   const share = { shareId: "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0", repo: { baseBranch: "main" } };
   assert.equal(kitBranchName("story/coupon", share), "story/coupon-0f1e2d3c");
   assert.equal(kitBranchName(null, share), "kit/0f1e2d3c");
+  // S6c, D10: a share that started over on a new executor never meets the branch the previous one may have pushed.
+  assert.equal(kitBranchName("story/coupon", { ...share, restarts: 0 }), "story/coupon-0f1e2d3c");
+  assert.equal(kitBranchName("story/coupon", { ...share, restarts: 2 }), "story/coupon-0f1e2d3c-r2");
+  assert.equal(kitBranchName(null, { ...share, restarts: 1 }), "kit/0f1e2d3c-r1");
   assert.equal(kitBranchName("main", share), "kit/0f1e2d3c");
   assert.equal(kitBranchName("feature/story-3/base", share), "kit/0f1e2d3c");
   assert.equal(kitRepoUrl("github.example.com/team/app-fe"), "https://github.example.com/team/app-fe.git");

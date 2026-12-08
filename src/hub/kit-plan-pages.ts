@@ -7,7 +7,7 @@
  * an older tab changes nothing.
  */
 import { ago, csrfField, esc, info, layout, lns, say, teamShortDay, teamTime, tonePill, type Chrome, type Tone } from "./pages.ts";
-import { KIT_PLAN_LIMITS as L, type KitMessage, type KitMessageKind, type KitPlanState, type KitShareStage } from "./kit-plan-protocol.ts";
+import { KIT_NO_OWNER, KIT_PLAN_LIMITS as L, kitHandoverText, type KitMessage, type KitMessageKind, type KitPlanState, type KitShareStage } from "./kit-plan-protocol.ts";
 import type { KitExecutor, KitPlanCard, KitPlanView, KitShareView } from "./kit-plan-store.ts";
 import type { MacBadge, Member } from "./store.ts";
 import type { ProjectView } from "./story-store.ts";
@@ -50,6 +50,7 @@ const KIND_LABEL: Record<KitMessageKind, string> = {
   accept: "수락",
   fix: "고쳐서 수락",
   redirect: "방향이 다름",
+  handover: "담당 변경",
 };
 const ACTIVE: readonly KitShareStage[] = ["starting", "talking", "plan", "building", "review"];
 
@@ -272,7 +273,8 @@ export function kitPlanPage(
     const when = `<span class="muted"> · ${esc(ago(m.at))}</span>`;
     if (m.kind === "request")
       return `<li class="office"><details><summary>${esc(KIND_LABEL.request)}${when}</summary>${verbatim(m.text)}</details></li>`;
-    const who = m.author === "kit" ? "kit" : m.author === "pl" ? `PL ${v.pl.name} · ${KIND_LABEL[m.kind]}` : `Office · ${KIND_LABEL[m.kind]}`;
+    // The Hub's own line where the share started over (S6c) is stored as the Office's word but is the Hub's.
+    const who = m.author === "kit" ? "kit" : m.author === "pl" ? `PL ${v.pl.name} · ${KIND_LABEL[m.kind]}` : `${m.kind === "handover" ? "허브" : "Office"} · ${KIND_LABEL[m.kind]}`;
     return `<li class="${m.author}"><p class="kitwho">${esc(who)}${when}</p>${verbatim(m.text)}</li>`;
   };
   const doc = (title: string, d: { path: string; text: string }) =>
@@ -286,12 +288,22 @@ export function kitPlanPage(
   const shareNow = (s: KitShareView): string => {
     const mac = macOf(s.executor.id);
     const officeWork = ACTIVE.includes(s.stage) || (s.stage === "accepted" && s.merge === null && v.state !== "cancelled");
-    const off = officeWork && mac.state === "off" ? `<p>${say(executorMacOff(s.executor, mac))}</p>` : "";
+    // With no one owning the repo (E7), the Mac of the member who left is not why it waits.
+    const off = officeWork && !(s.handover && !s.handover.to) && mac.state === "off" ? `<p>${say(executorMacOff(s.executor, mac))}</p>` : "";
     const lines: string[] = [];
     let behind = "";
     if (s.stage === "waiting") lines.push("앞 레포 몫이 수락되면 시작합니다.");
     else if (s.stage === "cancelled") lines.push("기획을 취소해 멈췄습니다.");
-    else if (ACTIVE.includes(s.stage) && s.waitingOn === "office") {
+    else if (s.handover) {
+      // S6c, E6, E7: the executor left the repo; the repo's owner now takes the share at its next lease.
+      if (!s.handover.to) lines.push(KIT_NO_OWNER);
+      else {
+        lines.push(kitHandoverText(s.handover.to.name));
+        if (mac.state === "none") lines.push(executorMacNone(s.executor));
+        else if (mac.state !== "off" && o.unreached.has(s.id))
+          lines.push(`담당 ${s.executor.name}의 Office에 ${s.repo.name}가 연결되지 않았습니다. 그 Mac의 Office에 이 레포를 연결해야 이어집니다.`);
+      }
+    } else if (ACTIVE.includes(s.stage) && s.waitingOn === "office") {
       if (s.leased) lines.push(s.stage === "starting" ? "kit 세션을 시작하고 있습니다." : "kit가 쓰고 있습니다.");
       else if (s.behind) behind = behindLine(s.behind, s.stage === "starting");
       else if (mac.state === "none") lines.push(executorMacNone(s.executor));

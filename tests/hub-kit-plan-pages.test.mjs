@@ -397,6 +397,51 @@ test("a share button acts only on its own plan's shares: another plan's share is
   assert.equal(res.status, 303, "its own plan's page still answers");
 });
 
+test("S6c, E6, E7: the executor left the repo: the box names the new owner's Office and starts over there, the words said kept; with no owner it says so", async (t) => {
+  const w = await world(t);
+  const k = w.kitPlans();
+  const id = w.running();
+  const run = office(w, w.linkOf(w.c, w.be));
+  run.report(1, { stage: "talking", request: "/story 발급 API", message: "Q1. 발급 한도는?" });
+  k.send(w.pl.member, run.lease.share.shareId, 1, `하루 한 번 ${EVIL}`);
+  k.shareNext(w.linkOf(w.c, w.be), H);
+  run.report(2, { stage: "plan", message: "계획입니다.", plan: { path: "docs/stories/coupon.md", text: "# 계획\n" } });
+  // C leaves app-be: the PL, its only owner now, takes it (D14).
+  w.store.removeOwner(w.admin.member, w.be, w.c.member.id);
+  const moving = "<p>담당이 바뀌어 PL Office에서 처음부터 다시 시작합니다.</p>";
+  for (const who of [w.pl, w.b]) {
+    const text = await w.page(id, who);
+    assert.ok(text.includes(moving), "every member reads it");
+    assert.ok(text.includes("실행 Office: PL Office"), "the box names the new executor");
+  }
+  let text = await w.page(id);
+  assert.ok(!text.includes("계획 승인</button>") && !text.includes("보내기</button>"), "the PL's answers wait for the new session");
+  assert.ok(!text.includes("kit가 계획을 썼습니다. 읽고"));
+  // The PL's Office takes it: a fresh session; the words already said stay, then the Hub's line.
+  k.shareNext(w.plBe, H);
+  text = await w.page(id);
+  const said = [
+    `<p class="kitwho">PL PL · 답<span class="muted"> · 방금</span></p><div class="kittext">하루 한 번 ${SAFE}</div>`,
+    `<li class="office"><p class="kitwho">허브 · 담당 변경<span class="muted"> · 방금</span></p><div class="kittext">담당이 바뀌어 PL Office에서 처음부터 다시 시작합니다.</div></li>`,
+  ].map((part) => text.indexOf(part));
+  assert.ok(said.every((i) => i > 0) && said[0] < said[1], "history, then the Hub's line");
+  assert.ok(!text.includes(moving), "no longer waiting to move");
+  assert.ok(text.includes("kit 세션을 시작하고 있습니다."));
+  assert.ok(!text.includes(EVIL));
+
+  // E7: B owns app-be after the PL leaves it, then B leaves the team: no one owns it.
+  w.store.addOwner(w.admin.member, w.be, w.b.member.id);
+  w.store.removeOwner(w.admin.member, w.be, w.pl.member.id);
+  assert.ok((await w.page(id)).includes("<p>담당이 바뀌어 B Office에서 처음부터 다시 시작합니다.</p>"));
+  w.store.revokeMember(w.admin.member, w.b.member.id);
+  text = await w.page(id);
+  assert.ok(text.includes("<p>이 레포를 맡은 사람이 없습니다. 관리자가 담당을 정하면 이어집니다.</p>"));
+  assert.ok(!text.includes("가져가기를 기다립니다") && !text.includes("Mac이 허브에 연결돼 있지 않습니다"));
+  // An owner set: E6 again, with that Office.
+  w.store.addOwner(w.admin.member, w.be, w.c.member.id);
+  assert.ok((await w.page(id)).includes("<p>담당이 바뀌어 C Office에서 처음부터 다시 시작합니다.</p>"));
+});
+
 test("E9: a share's executor with the Mac off says so on that repo's box, with the last beat; on again, it is gone", async (t) => {
   let skew = 0;
   const w = await world(t, { storeNow: () => Date.now() + skew });
