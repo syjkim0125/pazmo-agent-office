@@ -1,0 +1,22 @@
+{
+  "story": "docs/stories/kit-flow-followups.md",
+  "base": "7035ca5",
+  "examples": {
+    "E1": { "status": "todo", "rounds": 0 },
+    "E2": { "status": "todo", "rounds": 0 },
+    "E3": { "status": "todo", "rounds": 0 },
+    "E4": { "status": "todo", "rounds": 0 },
+    "E5": { "status": "todo", "rounds": 0 },
+    "E6": { "status": "todo", "rounds": 0 },
+    "E7": { "status": "todo", "rounds": 0 },
+    "E8": { "status": "todo", "rounds": 0 }
+  },
+  "tasks": [
+    { "id": "T1", "title": "S1a: the executor Office passes every assistant message of a kit turn to the Hub in order (not only the last); the Hub stores and shows them in order in the share box, each as the kit wrote it (escaped); the stage reading and the PL's forms stay as they are", "serves": ["E1"], "status": "todo", "commits": [], "note": "Today: src/team/kit-session.ts keeps only the turn's last assistant message; src/team/kit-lane.ts reports it; src/hub/kit-plan-store.ts report takes one kit message." },
+    { "id": "T2", "title": "S2: `team upload` refusal sentences and `team upload --guide` say a kit 0.5 Story starts from the Hub web's 새 Story and that the command takes only the older story-qa Story shape; no `/story-qa` left in them", "serves": ["E2"], "status": "todo", "commits": [], "note": "src/team/upload.ts:95 and its other refusal sentences; tests/hub-upload-office.test.mjs asserts the guide text." },
+    { "id": "T3", "title": "S3b + S7: the kit session finds the scanner engines (gitleaks and opengrep) without the network: the Office image carries both at the versions and sha256 @pazmo/cli 0.1.3 pins, where the scanner looks first (`~/.pazmo/bin/<platform>/` under the kit container's HOME, or its vendored path); the allow-list (H2) stays unchanged", "serves": ["E3", "E8"], "status": "todo", "commits": [], "note": "Follow how deploy/office/Dockerfile pins gh and codex (version + sha256 checked in the build). The scanner's locators: ~/Documents/pazmo scripts/local-scan/gitleaks-locator.ts, opengrep-locator.ts, gitleaks-manifest.ts (read-only reference; the published package is @pazmo/cli@0.1.3)." },
+    { "id": "T4", "title": "S4: the repo-split check accepts a proposal whose lines are not in the request's language; it still refuses repos outside the plan, duplicates, empty or over-long lines", "serves": ["E4"], "status": "todo", "commits": [], "note": "src/runners/repo-split.ts:21 HANGUL check (D24)." },
+    { "id": "T5", "title": "S5a: a share waiting because the same executor Office is running another plan's share of the same repo shows '같은 담당자의 다른 기획 「<제목>」 레포 몫이 끝나면 시작합니다' in its box", "serves": ["E5"], "status": "todo", "commits": [], "note": "src/hub/kit-plan-store.ts shareNext (one share per Office, D29); src/hub/kit-plan-pages.ts share box." },
+    { "id": "T6", "title": "S6c: when a share's executor no longer owns its repo, the next lease goes to the repo's current owner by the D14 rule; that Office starts the share from the base branch (a fresh kit session) and the box says '담당이 바뀌어 <새 담당> Office에서 처음부터 다시 시작합니다'; with no owner the box says '이 레포를 맡은 사람이 없습니다. 관리자가 담당을 정하면 이어집니다' and it resumes as above once one is set", "serves": ["E6", "E7"], "status": "todo", "commits": [], "note": "src/hub/kit-plan-store.ts #executor (fixed at 이대로 시작 today) and shareNext; the old executor's Office must stop treating the share as its own (lease lost: KIT_GONE path in src/team/kit-lane.ts)." }
+  ]
+}
