@@ -41,6 +41,12 @@ export const CONTAINER_DOCKER_SOCKET = "/run/docker.sock";
 export const CONTAINER_DOCKER = "/usr/local/bin/docker";
 /** The qualified Linux codex exec-server the sandbox runs (EXEC_SERVER_SHA256), put in the image. */
 export const CONTAINER_EXECUTOR = "/usr/local/lib/pazmo-office/codex-exec-server";
+/**
+ * The engines of the kit's scanner (gitleaks and opengrep at the versions @pazmo/cli 0.1.3 pins), put in the image
+ * as `<platform>/{gitleaks,VERSION,opengrep,opengrep.VERSION}`, the layout that scanner reads under `~/.pazmo/bin`.
+ * A kit session's home links to it (src/team/kit-session.ts), so the scanner finds them with no download.
+ */
+export const CONTAINER_SCAN_ENGINES = "/usr/local/lib/pazmo-office/scan-engines";
 /** Where the image's programs are; the only PATH the Office's tools get. */
 export const CONTAINER_PATH = "/usr/local/bin:/usr/bin:/bin";
 

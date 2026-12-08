@@ -171,7 +171,7 @@ async function world(t) {
   }
   writeMacLink(data, { version: 1, hub: h.hub.url, macId: mac.id, macToken: mac.token, memberId: pl.id, memberName: pl.name, name: MAC_NAME });
 
-  // The Story the PL approved with /story-qa in a conversation, and the Task file beside it.
+  // The story-qa Story the PL approved in a conversation, and the Task file beside it.
   const plan = join(root, "plan");
   mkdirSync(join(plan, "docs"), { recursive: true });
   writeFileSync(join(plan, "docs", "pay-story.md"), STORY);
@@ -371,10 +371,11 @@ test("guide prints the file format", () => {
   const text = readFileSync(guide, "utf8");
   assert.equal(r.stdout, text);
   assert.match(text, /^---\nname: pazmo-hub-upload\ndescription: \S/);
-  for (const part of ['"storyChecks"', '"covers"', '"after"', "pazmo-office team upload --story", "/story-qa", "Status: Approved", "UPLOAD_G1", "UPLOAD_STORY", "UPLOAD_TASKS", "UPLOAD_COVERAGE", "UPLOAD_REPO", "UPLOAD_LINK", "NOT_YOUR_MAC", "NOT_OWNER", "UPLOAD_CANCELLED"])
+  for (const part of ['"storyChecks"', '"covers"', '"after"', "pazmo-office team upload --story", "older story-qa shape", "kit 0.5 Story", "새 Story", "Status: Approved", "UPLOAD_G1", "UPLOAD_STORY", "UPLOAD_TASKS", "UPLOAD_COVERAGE", "UPLOAD_REPO", "UPLOAD_LINK", "NOT_YOUR_MAC", "NOT_OWNER", "UPLOAD_CANCELLED"])
     assert.ok(text.includes(part), `the guide names ${part}`);
-  // story-format-story-qa M4.4: the guide points to /story-qa and names nothing of the earlier workflow.
-  assert.doesNotMatch(text, /\/workflow|\bkit\b|\.ai-workflow|UPLOAD_G3/i);
+  // S2, E2: the guide says a kit 0.5 Story starts from the Hub web's 새 Story, names no /story-qa (kit 0.5 has none)
+  // and nothing of the earlier workflow kit (story-format-story-qa M4.4).
+  assert.doesNotMatch(text, /\/story-qa|\/workflow|workflow kit|\.ai-workflow|UPLOAD_G3/i);
   // Without --guide the command needs both files.
   const bare = spawnSync(process.execPath, [cli, "team", "upload", "--story", "story.md"], { encoding: "utf8" });
   assert.equal(bare.status, 1);

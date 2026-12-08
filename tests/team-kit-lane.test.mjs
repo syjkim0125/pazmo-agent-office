@@ -4,9 +4,9 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { KitPlanBoard } from "../src/hub/kit-plan-store.ts";
-import { KIT_REPORT_DOC_PATH } from "../src/hub/kit-plan-protocol.ts";
+import { KIT_PLAN_LIMITS, KIT_REPORT_DOC_PATH } from "../src/hub/kit-plan-protocol.ts";
 import { fetchKitBundle, isAncestor, pushKitBranch } from "../src/team/branch.ts";
-import { createKitLane, createKitPublish, kitBranchName, kitNudge, kitReport, kitRepoUrl } from "../src/team/kit-lane.ts";
+import { createKitLane, createKitPublish, kitBefore, kitBranchName, kitNudge, kitReport, kitRepoUrl } from "../src/team/kit-lane.ts";
 import { gitOrigins } from "./git-fixture.mjs";
 import { setup } from "./hub-story-fixture.mjs";
 
@@ -41,6 +41,9 @@ const ended = (stage, message, extra = {}) => ({
  * link for app-fe. The session runner answers each turn from `turns` (a result, or a function of (share, message,
  * signal) returning one); `publish` records its calls.
  */
+/** The Hub's answer to a link it no longer takes (the member left the repo's owners or the team: S6c). */
+const dead = () => Object.assign(new Error("연결이 해제됐습니다. 허브에서 새 연결 명령을 받아주세요."), { status: 401, code: "UNAUTHORIZED" });
+
 function world({ turns = [], canStart = () => true, mergeFails = null } = {}) {
   const ctx = setup();
   const kitPlans = new KitPlanBoard(ctx.db, ctx.board, { current: () => K1 }, () => ctx.tick(0));
@@ -60,10 +63,12 @@ function world({ turns = [], canStart = () => true, mergeFails = null } = {}) {
     },
     async kitShareHeartbeat(shareId, leaseId) {
       hubCalls.push("heartbeat");
+      if (w.linkDead) throw dead();
       return kitPlans.shareHeartbeat(bFe, H, shareId, leaseId);
     },
     async kitShareReport(shareId, leaseId, turn, r) {
       hubCalls.push(`report:${r.stage}`);
+      if (w.linkDead) throw dead();
       if (w.refuseReports > 0) {
         w.refuseReports--;
         throw Object.assign(new Error("HUB_TIMEOUT"), { code: "HUB_TIMEOUT" });
@@ -292,6 +297,33 @@ test("kitReport: the kit's own Accepted outside the PL's 수락 is a review; a s
   assert.equal(kitReport(share({ cause: "retry", input: null, stage: "talking" }), ended("talking", "이어서 합니다."), "nudge").request, "nudge");
 });
 
+test("S1a, E1: the kit's earlier words of a turn reach the Hub in order before its report, each verbatim", async () => {
+  const line = "작은 작업(바로 진행): 쿠폰 버튼 없음 → 쿠폰 버튼 있음";
+  const w = world({ turns: [ended("talking", "보고: 버튼을 넣었습니다.", { before: [line, "  ", "테스트를 돌립니다."] })] });
+  await w.lane.tick();
+  await until(() => !w.lane.active(), "the turn's report");
+  assert.deepEqual(w.fe().messages.filter((m) => m.author === "kit").map((m) => [m.turn, m.text]), [
+    [1, line], [1, "테스트를 돌립니다."], [1, "보고: 버튼을 넣었습니다."],
+  ]);
+  assert.ok(w.logs.some((l) => /turn 1 passes 3 kit message\(s\)$/.test(l)), w.logs.join("\n"));
+});
+
+test("kitReport and kitBefore: earlier words go only with the last ones, from the first, within the Hub's limits", () => {
+  const share = (over = {}) => ({ stage: "talking", cause: "pl", input: { kind: "answer", text: "a" }, turn: 2, messages: [], ...over });
+  assert.deepEqual(kitReport(share(), ended("talking", "끝", { before: ["하나", "둘"] }), null), { stage: "talking", before: ["하나", "둘"], message: "끝" });
+  assert.deepEqual(kitReport(share(), ended("talking", "끝", { before: [] }), null), { stage: "talking", message: "끝" });
+  // A failed turn keeps what the kit said; a silent one has nothing to show.
+  const cut = kitReport(share(), { ...ended("failed", "멈춘 말", { before: ["앞 말"] }), ended: false, code: "TIMEOUT", reason: "r" }, null);
+  assert.deepEqual([cut.stage, cut.before, cut.message], ["failed", ["앞 말"], "멈춘 말"]);
+  assert.equal(kitReport(share(), ended("talking", " ", { before: ["앞 말"] }), null).before, undefined);
+  // The limits: whole messages from the first; none after the first that does not fit, so there is no gap.
+  const big = "가".repeat(Math.floor(KIT_PLAN_LIMITS.kitBeforeBytes / 3 / 2));
+  assert.deepEqual(kitBefore([big, big, big, "끝"]), [big, big], "past the bytes");
+  assert.deepEqual(kitBefore(["a", "x".repeat(KIT_PLAN_LIMITS.kitMessageBytes + 1), "b"]), ["a"], "one too long for the Hub");
+  assert.equal(kitBefore(Array.from({ length: KIT_PLAN_LIMITS.kitBeforeMax + 5 }, (_, i) => `m${i}`)).length, KIT_PLAN_LIMITS.kitBeforeMax);
+  assert.deepEqual(kitBefore(undefined), []);
+});
+
 test("kitNudge: after a retry the kit gets the PL's words of the turn that did not finish", () => {
   const messages = [
     { author: "kit", turn: 1, text: "Q1?" },
@@ -362,6 +394,55 @@ test("a cancel stops the running turn: nothing is reported and the share's folde
   assert.equal(w.lane.active(), false);
 });
 
+test("S6c: the Hub no longer takes this Office's link (the member left the repo): the turn stops, nothing is reported, the folder stays", async () => {
+  let seen;
+  const w = world({
+    turns: [
+      (share, message, signal) =>
+        new Promise((resolve) => {
+          seen = signal;
+          signal.addEventListener("abort", () => resolve({ ...ended("failed", ""), ended: false, code: "CANCELLED", reason: "취소했습니다." }));
+        }),
+    ],
+  });
+  await w.lane.tick();
+  await until(() => seen, "the turn");
+  w.linkDead = true;
+  await w.lane.beat();
+  await until(() => !w.lane.active(), "the job stops");
+  assert.equal(seen.aborted, true);
+  assert.ok(!w.hubCalls.some((c) => c.startsWith("report")), "a cut turn reports nothing");
+  assert.deepEqual(w.dropped, [], "not a cancel: the folder is not this lane's to drop");
+  assert.ok(w.logs.some((l) => /no longer gives it to this Office \(401 UNAUTHORIZED\); its job is stopped/.test(l)));
+  // The share is no longer held: the next beat asks nothing of it.
+  const calls = w.hubCalls.length;
+  await w.lane.beat();
+  assert.equal(w.hubCalls.length, calls);
+});
+
+test("S6c: an accepted turn of a share the Hub no longer gives this Office pushes no branch and reports nothing", async () => {
+  const w = world({
+    turns: [
+      ended("review", "최종 리뷰입니다.", { review: REVIEW_DOC }),
+      () => {
+        // The member left the repo while the 수락 turn ran.
+        w.linkDead = true;
+        return ended("accepted", "수락을 기록했습니다.", { review: REVIEW_DOC, commit: SHA1, branch: "story/coupon" });
+      },
+    ],
+  });
+  await w.lane.tick();
+  await until(() => w.fe().stage === "review" && !w.lane.active(), "the review");
+  w.kitPlans.review(w.pl, w.fe().id, 1, "accept", null);
+  await w.lane.tick();
+  await until(() => w.ran.length === 2 && !w.lane.active(), "the accepting turn");
+  assert.deepEqual(w.pushes, [], "no branch from the old session");
+  assert.deepEqual(w.merges, []);
+  assert.ok(!w.hubCalls.includes("report:accepted"));
+  assert.equal(w.fe().stage, "review");
+  // A Hub that only did not answer is not that: the push goes on (E5 above).
+});
+
 test("a merge GitHub refuses is a failed merge the PL can retry; nothing starts while the Office may not take work", async () => {
   const { OfficeError } = await import("../src/cli/project.ts");
   const w = world({
@@ -388,6 +469,10 @@ test("kitBranchName: the kit's branch with the share's id; never a base branch o
   const share = { shareId: "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0", repo: { baseBranch: "main" } };
   assert.equal(kitBranchName("story/coupon", share), "story/coupon-0f1e2d3c");
   assert.equal(kitBranchName(null, share), "kit/0f1e2d3c");
+  // S6c, D10: a share that started over on a new executor never meets the branch the previous one may have pushed.
+  assert.equal(kitBranchName("story/coupon", { ...share, restarts: 0 }), "story/coupon-0f1e2d3c");
+  assert.equal(kitBranchName("story/coupon", { ...share, restarts: 2 }), "story/coupon-0f1e2d3c-r2");
+  assert.equal(kitBranchName(null, { ...share, restarts: 1 }), "kit/0f1e2d3c-r1");
   assert.equal(kitBranchName("main", share), "kit/0f1e2d3c");
   assert.equal(kitBranchName("feature/story-3/base", share), "kit/0f1e2d3c");
   assert.equal(kitRepoUrl("github.example.com/team/app-fe"), "https://github.example.com/team/app-fe.git");

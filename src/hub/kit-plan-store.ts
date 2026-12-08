@@ -5,6 +5,7 @@ import {
   KIT_APPROVE_TEXT,
   KIT_HOLDER,
   KIT_PLAN_LIMITS as L,
+  kitHandoverText,
   kitVerdictText,
   type KitDoc,
   type KitEarlierShare,
@@ -67,6 +68,20 @@ export type KitShareView = {
   failure: { reason: string; from: KitShareStage } | null;
   leased: boolean;
   heartbeatAt: number | null;
+  /**
+   * S5a: the other plan whose share of the same repo the same executor's Office holds now. An Office runs one share
+   * of a repo at a time (`shareNext`), so this one waits for that share to end. Set only while this share waits on the
+   * Office without a lease. Every member may see every kit plan (the board lists every project's plans to everyone
+   * and `/plans/<id>` opens for every member), so the other plan's title is not kept from any viewer.
+   */
+  behind: { planId: string; title: string } | null;
+  /**
+   * S6c: an Office has started the share, it is under way and its executor no longer owns its repo (or left the team);
+   * or no one owns the repo. `to` is who takes it at
+   * the next lease (D14 over the repo's owners now, kit-flow-followups D11), and is the view's `executor` already;
+   * null when no one owns the repo (E7). The PL's answers wait until it has started over.
+   */
+  handover: { to: KitExecutor | null } | null;
   actions: KitShareActions;
 };
 /** A repo the PL may put in the split, with the executor it would get. */
@@ -258,6 +273,15 @@ function exactText(value: unknown, max: number, what: string): string {
     invalid(`${what}은(는) 비어 있지 않고 ${max}바이트 이하여야 합니다.`);
   return value as string;
 }
+/** The kit's earlier messages of a turn (`KitShareReport.before`): in order, each exact, within their limits; only
+ * with the turn's last message. */
+function beforeOf(value: unknown, withMessage: boolean): string[] {
+  if (!withMessage) return invalid("before는 kit의 말(message)과 함께만 보낼 수 있습니다.");
+  if (!Array.isArray(value) || value.length > L.kitBeforeMax) return invalid(`before는 ${L.kitBeforeMax}개 이하의 배열이어야 합니다.`);
+  const texts = value.map((v) => exactText(v, L.kitMessageBytes, "kit의 앞선 말"));
+  if (texts.reduce((n, t) => n + bytes(t), 0) > L.kitBeforeBytes) invalid(`before는 모두 합쳐 ${L.kitBeforeBytes}바이트 이하여야 합니다.`);
+  return texts;
+}
 /** A kit file: a repo-relative path without `..`, and its exact text. */
 function docOf(value: unknown, what: string): KitDoc {
   if (!isObject(value)) return invalid(`${what}는 {path, text} 객체여야 합니다.`);
@@ -371,6 +395,66 @@ export class KitPlanBoard {
       repoId, plan.pl_member_id,
     );
     return owner ? { ...owner, pl: false } : { ...pl, pl: true };
+  }
+  /** Whether `memberId` may run a share of `repoId` now: a member still on the team who owns the repo. */
+  #runs(memberId: string, repoId: string): boolean {
+    return !!this.#get(
+      "SELECT 1 FROM hub_repo_owners o JOIN hub_members m ON m.id=o.member_id WHERE o.repo_id=? AND o.member_id=? AND m.revoked_at IS NULL",
+      repoId, memberId,
+    );
+  }
+  /**
+   * S6c (kit-flow-followups D11): who runs a share whose executor left, by D14 over the repo's owners now. 직접
+   * 수행: the PL while the PL owns the repo. Otherwise the repo's owner other than the PL, the first by name, then the
+   * PL if the PL owns it; null when no one on the team owns it (E7).
+   */
+  #successor(plan: Pick<PlanRow, "pl_member_id" | "direct">, repoId: string): KitExecutor | null {
+    const pl = this.#member(plan.pl_member_id);
+    const plRuns = this.#runs(pl.id, repoId);
+    if (plan.direct === 1 && plRuns) return { ...pl, pl: true };
+    const owner = this.#get<{ id: string; name: string }>(
+      `SELECT m.id,m.name FROM hub_repo_owners o JOIN hub_members m ON m.id=o.member_id
+       WHERE o.repo_id=? AND m.id<>? AND m.revoked_at IS NULL ORDER BY m.name,m.id LIMIT 1`,
+      repoId, plan.pl_member_id,
+    );
+    return owner ? { ...owner, pl: false } : plRuns ? { ...pl, pl: true } : null;
+  }
+  /**
+   * S6c: the executor the share will have, when its executor no longer runs its repo and the share still has a
+   * session ahead (waiting, under way, or failed until the PL's 다시 하기) in a running plan; null when it keeps its
+   * executor. `to` null: no one owns the repo (E7). An accepted share keeps its executor for its merge.
+   */
+  #handover(s: ShareRow, plan: Pick<PlanRow, "pl_member_id" | "direct" | "state">): { to: KitExecutor | null } | null {
+    if (plan.state !== "running" || !(s.stage === "waiting" || s.stage === "failed" || ACTIVE.includes(s.stage))) return null;
+    if (this.#runs(s.executor_member_id, s.repo_id)) return null;
+    return { to: this.#successor(plan, s.repo_id) };
+  }
+  /**
+   * S6c, E6: the share goes to `to`, the repo's owner now. A share whose session had started (an Office leased it)
+   * starts over: a fresh kit session from the base branch (turn up, `starting`, the old lease ended, its plan, final
+   * review, 계획 승인 and review call cleared, since they were the old session's), with the Hub's line in its
+   * conversation; the words already said stay there. A share not started yet only changes its executor.
+   */
+  #restart(s: ShareRow, to: { id: string; name: string }) {
+    const from = s.executor_member_id;
+    if (s.started_at === null) {
+      this.#setShare(s, { executor_member_id: to.id });
+      this.#event(s.plan_id, s.id, to.id, "executor_changed", JSON.stringify({ repo: s.repo_name, from, to: to.id }));
+      return;
+    }
+    const turn = s.turn + 1;
+    this.#message(s, turn, "office", "handover", kitHandoverText(to.name), null);
+    this.#setShare(s, {
+      executor_member_id: to.id, stage: "starting", turn, cause: "start", waiting_on: "office",
+      plan_doc: null, review_doc: null, approval: null, verdict: null, failure: null, commit_sha: null, started_at: null,
+      ...LEASE_CLEARED,
+    });
+    // Success after launch: a share started over on a new owner (its repo, the previous and the new executor).
+    this.#event(s.plan_id, s.id, to.id, "restarted", JSON.stringify({ repo: s.repo_name, from, to: to.id }));
+  }
+  /** How many times the share started over on a new executor (`KitShareRecord.restarts`). */
+  #restarts(shareId: string): number {
+    return this.#get<{ n: number }>("SELECT COUNT(*) n FROM hub_kit_plan_events WHERE share_id=? AND kind='restarted'", shareId)!.n;
   }
 
   // ---- The web: the PL (and, to cancel, a hub admin).
@@ -499,6 +583,12 @@ export class KitPlanBoard {
     if (!states.includes(plan.state)) wrongState();
     return { share, plan };
   }
+  /** A share the PL answers: not one whose session is about to start over on another Office (S6c). */
+  #answerable(member: Member, shareId: string, turn: number): ShareRow {
+    const { share, plan } = this.#plShare(member, shareId, turn);
+    if (this.#handover(share, plan)) wrongState();
+    return share;
+  }
   /** The PL's word passes the turn to the executor's Office. */
   #toOffice(share: ShareRow, member: Member, kind: KitMessageKind, text: string, set: Partial<Record<ShareColumn, Arg>> = {}) {
     const turn = share.turn + 1;
@@ -510,7 +600,7 @@ export class KitPlanBoard {
   /** 보내기 (E3, E4): the PL's answer while the kit waits on the PL, outside the final review. */
   send(member: Member, shareId: string, turn: number, text: string): { ok: true } {
     return transaction(this.#db, () => {
-      const { share } = this.#plShare(member, shareId, turn);
+      const share = this.#answerable(member, shareId, turn);
       if (share.waiting_on !== "pl" || !SEND_STAGES.includes(share.stage)) wrongState();
       this.#toOffice(share, member, "answer", plText(text, L.plTextMax, MESSAGES.plText));
       return { ok: true as const };
@@ -524,7 +614,7 @@ export class KitPlanBoard {
    */
   approvePlan(member: Member, shareId: string, turn: number, textHash: string): { ok: true } {
     return transaction(this.#db, () => {
-      const { share } = this.#plShare(member, shareId, turn);
+      const share = this.#answerable(member, shareId, turn);
       const doc = parsed<KitDoc>(share.plan_doc);
       if (share.waiting_on !== "pl" || share.stage !== "plan" || !doc) wrongState();
       if (textHash !== sha256(doc!.text)) stale();
@@ -540,7 +630,7 @@ export class KitPlanBoard {
    */
   review(member: Member, shareId: string, turn: number, verdict: KitVerdict, note: string | null): { ok: true } {
     return transaction(this.#db, () => {
-      const { share } = this.#plShare(member, shareId, turn);
+      const share = this.#answerable(member, shareId, turn);
       if (share.waiting_on !== "pl" || share.stage !== "review") wrongState();
       if (!VERDICTS.includes(verdict)) invalid("수락, 고쳐서 수락, 방향이 다름 중에서 골라 주세요.");
       const clean = verdict === "accept" ? null : plText(note, L.plTextMax, MESSAGES.note);
@@ -573,10 +663,10 @@ export class KitPlanBoard {
 
   // ---- Reading, for every member.
 
-  #shareActions(member: Member, plan: PlanRow, s: ShareRow): KitShareActions {
+  #shareActions(member: Member, plan: PlanRow, s: ShareRow, moving: boolean): KitShareActions {
     const isPl = plan.pl_member_id === member.id;
     const pl = isPl && plan.state === "running";
-    const asks = pl && s.waiting_on === "pl";
+    const asks = pl && s.waiting_on === "pl" && !moving;
     const mergeFailed = s.stage === "accepted" && parsed<KitMerge>(s.merge)?.state === "failed";
     return {
       send: asks && SEND_STAGES.includes(s.stage),
@@ -590,7 +680,8 @@ export class KitPlanBoard {
       const d = parsed<KitDoc>(json);
       return d ? { ...d, hash: sha256(d.text) } : null;
     };
-    const executor = this.#member(s.executor_member_id);
+    const handover = this.#handover(s, plan);
+    const executor = handover?.to ?? this.#member(s.executor_member_id);
     return {
       id: s.id,
       position: s.position,
@@ -599,7 +690,8 @@ export class KitPlanBoard {
       executor: { ...executor, pl: executor.id === plan.pl_member_id },
       stage: s.stage,
       turn: s.turn,
-      waitingOn: s.waiting_on,
+      // A share about to start over on another Office (S6c) waits on that Office, not on the PL, as on the board.
+      waitingOn: handover && ACTIVE.includes(s.stage) ? "office" : s.waiting_on,
       messages: this.#messages(s.id),
       plan: doc(s.plan_doc),
       review: doc(s.review_doc),
@@ -610,8 +702,25 @@ export class KitPlanBoard {
       failure: parsed(s.failure),
       leased: this.#live(s),
       heartbeatAt: s.lease_id === null ? null : s.heartbeat_at,
-      actions: this.#shareActions(member, plan, s),
+      behind: handover ? null : this.#behind(s),
+      // A share no Office has started only shows its new executor: nothing starts over.
+      handover: handover && ACTIVE.includes(s.stage) && (s.started_at !== null || !handover.to) ? handover : null,
+      actions: this.#shareActions(member, plan, s, handover !== null),
     };
+  }
+  /**
+   * S5a: the other plan's share that keeps this one waiting: this share waits on the Office with no live lease, and
+   * the same executor's Office holds a live lease on a share of the same repo with work (the repo's link leases one
+   * share at a time). A repo is in a plan once, so that share is always another plan's.
+   */
+  #behind(s: ShareRow): KitShareView["behind"] {
+    if (!ACTIVE.includes(s.stage) || s.waiting_on !== "office" || this.#live(s)) return null;
+    const held = this.#all<ShareRow & { plan_state: KitPlanState; plan_title: string }>(
+      `SELECT s.*,p.state plan_state,p.title plan_title FROM hub_kit_shares s JOIN hub_kit_plans p ON p.id=s.plan_id
+       WHERE s.executor_member_id=? AND s.repo_id=? AND s.plan_id<>? AND s.lease_id IS NOT NULL ORDER BY s.leased_at,s.id`,
+      s.executor_member_id, s.repo_id, s.plan_id,
+    ).find((t) => this.#live(t) && this.#hasWork(t, { state: t.plan_state } as PlanRow));
+    return held ? { planId: held.plan_id, title: held.plan_title } : null;
   }
   /** Whether `planId` is a kit plan: `/plans/<id>` serves both kinds. */
   has(planId: string): boolean {
@@ -669,7 +778,15 @@ export class KitPlanBoard {
       pl: { id: row.pl_member_id, name: row.pl_name },
       state: row.state,
       leased: this.#live(row),
-      current: current ? { repoName: current.repo_name, stage: current.stage, waitingOn: current.waiting_on, leased: this.#live(current) } : null,
+      current: current
+        ? {
+            repoName: current.repo_name,
+            stage: current.stage,
+            // A share about to start over on another Office (S6c) asks nothing of the PL.
+            waitingOn: this.#handover(current, row) ? "office" : current.waiting_on,
+            leased: this.#live(current),
+          }
+        : null,
       mergeFailed: mergeFailed ? { repoName: mergeFailed.repo_name } : null,
       updatedAt: row.updated_at,
     };
@@ -813,6 +930,7 @@ export class KitPlanBoard {
       reviewDoc: parsed<KitDoc>(share.review_doc),
       commit: share.commit_sha,
       earlier,
+      restarts: this.#restarts(share.id),
     };
   }
 
@@ -826,6 +944,7 @@ export class KitPlanBoard {
   shareNext(l: Link, holder: string): KitShareLease | null {
     const h = holderOf(holder);
     return transaction(this.#db, () => {
+      this.#adopt(l);
       const now = this.#now();
       const candidates = this.#all<ShareRow & { plan_state: KitPlanState; plan_created: number }>(
         `SELECT s.*,p.state plan_state,p.created_at plan_created FROM hub_kit_shares s JOIN hub_kit_plans p ON p.id=s.plan_id
@@ -852,6 +971,24 @@ export class KitPlanBoard {
       return { leaseId, share: this.#record(this.#share(free.id)!) };
     });
   }
+  /**
+   * S6c, E6, E7 (kit-flow-followups D8): the next lease call of the link's member (`shareNext`, or the heartbeat of a
+   * lease it keeps, which may wait on its PL for days) takes every share of the link's repo under way whose executor no
+   * longer runs the repo and whose successor (D14 over the owners now) is this member. A share still waiting for an
+   * earlier repo moves when its turn comes; a failed one after the PL's 다시 하기.
+   */
+  #adopt(l: Link) {
+    const moving = this.#all<ShareRow & { plan_state: KitPlanState; pl_member_id: string; direct: number }>(
+      `SELECT s.*,p.state plan_state,p.pl_member_id,p.direct FROM hub_kit_shares s JOIN hub_kit_plans p ON p.id=s.plan_id
+       WHERE s.repo_id=? AND s.executor_member_id<>? AND p.state='running' AND s.stage IN ('starting','talking','plan','building','review')
+       ORDER BY p.created_at,p.id`,
+      l.repoId, l.member.id,
+    );
+    for (const s of moving) {
+      const handover = this.#handover(s, { state: s.plan_state, pl_member_id: s.pl_member_id, direct: s.direct });
+      if (handover?.to?.id === l.member.id) this.#restart(s, handover.to);
+    }
+  }
   /** The share's lease, held by `holder` and alive, with Office work; else STATE (carrying the stage), gone or NOT_YOURS. */
   #heldShare(l: Link, holder: string, shareId: string, leaseId: string): { share: ShareRow; plan: PlanRow } {
     const h = holderOf(holder);
@@ -868,6 +1005,8 @@ export class KitPlanBoard {
   shareHeartbeat(l: Link, holder: string, shareId: string, leaseId: string): { ok: true; turn: number; waitingOn: KitWaitingOn | null; work: KitShareRecord["work"] } {
     return transaction(this.#db, () => {
       const { share } = this.#heldShare(l, holder, shareId, leaseId);
+      // Not only `shareNext`: an Office whose lease waits on the PL only beats, and a share it took over would never move.
+      this.#adopt(l);
       this.#run("UPDATE hub_kit_shares SET heartbeat_at=? WHERE id=?", this.#now(), share.id);
       const work = share.stage === "accepted" ? "merge" : share.waiting_on === "office" ? "turn" : "wait";
       return { ok: true as const, turn: share.turn, waitingOn: share.waiting_on, work };
@@ -875,8 +1014,9 @@ export class KitPlanBoard {
   }
 
   /**
-   * One turn's outcome, for the turn the Office ran (another turn is STALE). The kit's message and any request the
-   * Office sent are stored verbatim; the stage is the Office's reading of the kit's files (D5). A turn that ends in
+   * One turn's outcome, for the turn the Office ran (another turn is STALE). Any request the Office sent, then the
+   * kit's messages of the turn (its earlier ones in order, then its last), are stored verbatim; the stage is the
+   * Office's reading of the kit's files (D5). A turn that ends in
    * `talking`, `plan`, `building` or `review` passes the turn to the PL. `accepted` is taken only in the turn the
    * PL's 수락 started, from `review`, with the kit branch head: the next share then starts (E5), or the plan is done.
    * `failed` ends the lease until the PL retries.
@@ -891,6 +1031,7 @@ export class KitPlanBoard {
       const stage = r.stage as KitShareReport["stage"];
       const request = r.request === undefined ? null : exactText(r.request, L.kitMessageBytes, "Office가 보낸 요청");
       const message = r.message === undefined && stage === "failed" ? null : exactText(r.message, L.kitMessageBytes, "kit의 말");
+      const before = r.before === undefined ? [] : beforeOf(r.before, message !== null);
       const planDoc = r.plan === undefined ? null : docOf(r.plan, "계획");
       const reviewDoc = r.review === undefined ? null : docOf(r.review, "최종 리뷰");
       if (stage === "plan" && !planDoc) invalid("plan 단계에는 계획 파일(plan)이 있어야 합니다.");
@@ -899,7 +1040,12 @@ export class KitPlanBoard {
       if (planDoc) set.plan_doc = JSON.stringify(planDoc);
       if (reviewDoc) set.review_doc = JSON.stringify(reviewDoc);
       if (request !== null) this.#message(share, share.turn, "office", "request", request, null);
-      if (message !== null) this.#message(share, share.turn, "kit", "kit", message, null);
+      for (const text of before) this.#message(share, share.turn, "kit", "kit", text, null);
+      if (message !== null) {
+        this.#message(share, share.turn, "kit", "kit", message, null);
+        // Success after launch: how many kit messages one turn passed on.
+        this.#event(plan.id, share.id, l.member.id, "kit_messages", JSON.stringify({ turn: share.turn, count: before.length + 1 }));
+      }
       if (stage === "failed") {
         const reason = plText(r.reason, L.failureMax, `실패 이유는 1~${L.failureMax}자여야 합니다.`);
         this.#setShare(share, { ...set, stage: "failed", failure: JSON.stringify({ reason, from: share.stage }), waiting_on: null, ...LEASE_CLEARED });

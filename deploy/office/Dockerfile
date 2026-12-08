@@ -65,6 +65,43 @@ echo "${CODEX_EXECUTOR_SHA256}  /tmp/package/vendor/aarch64-unknown-linux-musl/b
 install -D -m 0555 /tmp/package/vendor/aarch64-unknown-linux-musl/bin/codex /out/codex-exec-server
 EOF
 
+FROM node:24.19.0-bookworm-slim@sha256:a9f5f7c91a432850b2a8a7797adf5eadb6c733ceed61167806cee7ea7fbc29df AS scan-engines
+# The engines of the kit's scanner (@pazmo/cli 0.1.3, which the kit's story skill runs in a kit session), at the
+# versions, release files and sha256 that version pins (its gitleaks and opengrep manifests), in the layout it reads
+# under ~/.pazmo/bin: <platform>/gitleaks with VERSION, <platform>/opengrep with opengrep.VERSION. A kit session's
+# home links there (src/team/kit-session.ts), so the scanner finds them and downloads nothing (kit-flow-followups D3).
+ARG GITLEAKS_VERSION=8.30.1
+ARG GITLEAKS_SHA256_ARM64=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
+ARG OPENGREP_VERSION=1.31.0
+ARG OPENGREP_SHA256_ARM64=2b713a29a00237f85408b83002fc111db5b94c7fa8d263f0a93184a960655d9d
+ARG TARGETARCH
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl \
+ && rm -rf /var/lib/apt/lists/*
+RUN --mount=type=secret,id=extra_ca,required=false <<'EOF'
+set -eu
+if [ "${TARGETARCH:-}" != "arm64" ]; then echo "The Office image is built for arm64 only (D2), not '${TARGETARCH:-unset}'." >&2; exit 1; fi
+ca=/etc/ssl/certs/ca-certificates.crt
+if [ -s /run/secrets/extra_ca ]; then
+  cat /etc/ssl/certs/ca-certificates.crt /run/secrets/extra_ca > /tmp/build-ca.pem
+  ca=/tmp/build-ca.pem
+fi
+curl -fsSL --cacert "$ca" -o /tmp/gitleaks.tar.gz \
+  "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_arm64.tar.gz"
+curl -fsSL --cacert "$ca" -o /tmp/opengrep \
+  "https://github.com/opengrep/opengrep/releases/download/v${OPENGREP_VERSION}/opengrep_manylinux_aarch64"
+rm -f /tmp/build-ca.pem
+echo "${GITLEAKS_SHA256_ARM64}  /tmp/gitleaks.tar.gz" | sha256sum -c -
+echo "${OPENGREP_SHA256_ARM64}  /tmp/opengrep" | sha256sum -c -
+mkdir /tmp/gitleaks
+tar -xzf /tmp/gitleaks.tar.gz -C /tmp/gitleaks gitleaks
+install -D -m 0555 /tmp/gitleaks/gitleaks /out/linux-arm64/gitleaks
+install -D -m 0555 /tmp/opengrep /out/linux-arm64/opengrep
+printf '%s\n' "$GITLEAKS_VERSION" > /out/linux-arm64/VERSION
+printf '%s\n' "$OPENGREP_VERSION" > /out/linux-arm64/opengrep.VERSION
+chmod 0444 /out/linux-arm64/VERSION /out/linux-arm64/opengrep.VERSION
+EOF
+
 FROM node:24.19.0-bookworm-slim@sha256:a9f5f7c91a432850b2a8a7797adf5eadb6c733ceed61167806cee7ea7fbc29df
 ARG CLAUDE_CODE_VERSION=2.1.280
 # The commit this image is built from, 40 hex characters (the workflow passes the merged main commit). Empty for a
@@ -90,6 +127,7 @@ RUN apt-get update \
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=gh /out/gh /usr/local/bin/gh
 COPY --from=executor /out/codex-exec-server /usr/local/lib/pazmo-office/codex-exec-server
+COPY --from=scan-engines /out/ /usr/local/lib/pazmo-office/scan-engines/
 
 RUN --mount=type=secret,id=extra_ca,required=false <<'EOF'
 set -eu

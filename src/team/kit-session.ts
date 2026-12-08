@@ -13,8 +13,12 @@
  *   work copy read-write at /work/<folder>, earlier repos read-only at /prev, the session home read-write, no docker
  *   socket and no GitHub login or token (D2). Before the turn, claude's own hook listing must hold only the kit's hooks;
  *   then claude runs `/pazmo-story-to-dev:story <request>` (first turn) or `--resume` with the PL's message, with
- *   `bypassPermissions` and only the kit plugin and builtins (D9). The turn's last assistant message and the stage read
- *   from the kit's files (D5) come back, with a time limit and a reason the PL can read on failure.
+ *   `bypassPermissions` and only the kit plugin and builtins (D9). The turn's assistant messages (its last, and the ones
+ *   before it in order) and the stage read from the kit's files (D5) come back, with a time limit and a reason the PL can read on failure.
+ * - The kit's scanner (`npx @pazmo/cli scan`, its story skill) looks for its engines under `~/.pazmo/bin/<platform>/`
+ *   and downloads them when they are missing, which the allow-list refuses (H2). Before each turn the session home's
+ *   `.pazmo/bin/<platform>` is a link to the image's own engines (CONTAINER_SCAN_ENGINES, kit-flow-followups D3), and
+ *   the kit's /tmp lets programs run (the scanner copies gitleaks there to run it, kit-flow-followups D4).
  * - Every turn ends by removing its containers and network; the session folder stays. `cleanup` removes what a turn
  *   of the share left behind (an Office stopped mid-turn).
  *
@@ -32,9 +36,11 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
@@ -48,6 +54,7 @@ import { repoFolders } from "../runners/team-planning.ts";
 import {
   CONTAINER_FILES,
   CONTAINER_HOME,
+  CONTAINER_SCAN_ENGINES,
   companyCertificates,
   inOfficeContainer,
   readClaudeToken,
@@ -124,6 +131,8 @@ export type KitSessionConfig = {
   progressMs?: number;
   /** The folder the Office's data volume is mounted at; default the image's home. */
   volumeRoot?: string;
+  /** The image's scanner engines, the same path in the Office's container and in the kit's; default CONTAINER_SCAN_ENGINES. */
+  scanEngines?: string;
   env?: NodeJS.ProcessEnv;
   log?: (line: string) => void;
 };
@@ -141,6 +150,12 @@ export type KitSessionState = {
   /** `docs/stories/*.md` of the work copy when the share started, by path and size. */
   baseline: string[];
   earlier: { folder: string; name: string; commit: string }[];
+  /**
+   * `KitShareRecord.restarts` when the folder was made (S6c, kit-flow-followups D10); absent in a folder made before:
+   * 0. A share the Hub has since started over on another executor is a new session, so a folder for another count is
+   * not used.
+   */
+  restarts?: number;
 };
 
 /** One turn's outcome. `ended` is a turn claude finished normally; `reason` says in the PL's words why not. */
@@ -148,6 +163,8 @@ export type KitTurnResult = {
   ended: boolean;
   /** The kit's last message of the turn, verbatim (empty when it said nothing). */
   message: string;
+  /** The kit's messages of the turn before its last, in order, each verbatim (S1a); absent or empty when none. */
+  before?: string[];
   /** What the Office itself sent the kit this turn (the first request), else null. */
   request: string | null;
   /** D5, read from the kit's files after the turn; `failed` when the turn did not end normally. */
@@ -616,7 +633,13 @@ export function createKitSessions(c: KitSessionConfig) {
   /** The share's folder, its kit and its repos (D2); a second call for the same share keeps what the first made. */
   async function prepare(share: KitShareRecord): Promise<KitSessionState> {
     const dir = shareDir(share.shareId);
-    const kept = readState(share.shareId);
+    let kept = readState(share.shareId);
+    if (kept && (kept.restarts ?? 0) !== (share.restarts ?? 0)) {
+      // S6c: the share went to another Office and came back here; this folder is a session that has ended.
+      log(`team: kit share ${share.shareId}: its session folder is from before the share started over; made again`);
+      await drop(share.shareId);
+      kept = null;
+    }
     if (kept) {
       if (kept.kit.commit !== share.kit.commit || kept.repo.id !== share.repo.id)
         fail("KIT_SESSION_MISMATCH", "이 레포 몫의 세션 폴더가 다른 kit나 레포로 만들어져 있습니다.");
@@ -646,6 +669,7 @@ export function createKitSessions(c: KitSessionConfig) {
       started: false,
       baseline: storyDocs(work).map((n) => fingerprint(work, n)),
       earlier: share.earlier.map((e) => ({ folder: folders.get(e.repo.id)!, name: e.repo.name, commit: e.commit })),
+      ...(share.restarts ? { restarts: share.restarts } : {}),
     };
     writeState(state);
     log(`team: kit share ${share.shareId}: prepared ${share.repo.name} on ${base.slice(0, 7)} with kit ${share.kit.version}`);
@@ -748,6 +772,14 @@ export function createKitSessions(c: KitSessionConfig) {
         throw new KitStop("KIT_CLEANUP_FAILED", `앞 차례의 kit 컨테이너를 지우지 못했습니다: ${left.join("; ").slice(0, 500)}`);
       const image = await call(["inspect", officeNames(env).container, "--format", "{{.Image}}"]);
       if (!/^sha256:[a-f0-9]{64}$/.test(image)) throw new KitStop("INVALID_IMAGE_ID", "Office 이미지를 찾지 못했습니다.");
+      // The scanner's engines from the image (kit-flow-followups D3); no kit container of the share runs now (cleanup
+      // above). Without them the turn still runs and the kit's review says what its scan could not check.
+      try {
+        const linked = linkScanEngines(join(dir, "home"), c.scanEngines ?? CONTAINER_SCAN_ENGINES);
+        if (!linked.length) log(`team: kit share ${share.shareId}: turn ${turn} has no scanner engines in the image`);
+      } catch (error) {
+        log(`team: kit share ${share.shareId}: turn ${turn} could not link the scanner engines (${why(error)})`);
+      }
       // The company certificate, for the kit's TLS through the tunnel (the proxy does not open it).
       const ca = (c.ca ?? defaultCa)();
       rmSync(join(dir, "ca"), { recursive: true, force: true });
@@ -811,7 +843,7 @@ export function createKitSessions(c: KitSessionConfig) {
         "create", "--name", name, ...labels, "--pull", "never", "--network", net, "--read-only", "--user", "1000:1000",
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true", "--pids-limit", "1024", "--memory", "4g",
         "--memory-swap", "4g", "--cpus", "2", "--log-driver", "none",
-        "--tmpfs", "/tmp:rw,nosuid,nodev,size=2g,uid=1000,gid=1000,mode=700",
+        "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=2g,uid=1000,gid=1000,mode=700",
         ...Object.entries(envs).flatMap(([k, v]) => ["--env", `${k}=${v}`]),
         "--workdir", workDir,
         ...mounts.flatMap((m) => ["--mount", `type=volume,src=${volume},dst=${m.dst},${m.ro ? "readonly," : ""}volume-subpath=${m.sub}`]),
@@ -907,13 +939,13 @@ export function createKitSessions(c: KitSessionConfig) {
         await (reading ?? Promise.resolve());
       }
       if (!run.ended) {
-        result = out(run.code ?? "KIT_TURN_FAILED", run.reason ?? "kit 세션이 차례를 끝내지 못했습니다.", { message: run.message, request });
+        result = out(run.code ?? "KIT_TURN_FAILED", run.reason ?? "kit 세션이 차례를 끝내지 못했습니다.", { message: run.message, before: run.before, request });
       } else {
         // F6 needs to know whether the kit left its work committed: git runs in the kit's own container, never in
         // the Office's (D25).
         const clean = await workTreeClean(c.docker, handle);
         const read = readKitStage(work, state.baseline, { base: state.base, clean, report: run.message });
-        result = { ended: true, message: run.message, request, ...read, code: null, reason: null };
+        result = { ended: true, message: run.message, before: run.before, request, ...read, code: null, reason: null };
         if (Buffer.byteLength(run.message) > KIT_PLAN_LIMITS.kitMessageBytes)
           result = out("KIT_MESSAGE_TOO_LARGE", "kit의 마지막 말이 허브가 받는 크기(128 KiB)를 넘습니다.", { request, ...read, stage: "failed" });
       }
@@ -1004,6 +1036,45 @@ export function createKitSessions(c: KitSessionConfig) {
 }
 
 export type KitSessions = ReturnType<typeof createKitSessions>;
+
+/**
+ * Links `<home>/.pazmo/bin/<platform>` to `<engines>/<platform>` for each platform the image carries
+ * (kit-flow-followups D3); returns the platforms linked. The home is the kit's to write in: a link or a file it left
+ * where a folder belongs is removed, never followed, so the Office writes nothing outside the home. Everything else
+ * under `.pazmo` stays the kit's.
+ */
+export function linkScanEngines(home: string, engines: string): string[] {
+  if (!existsSync(engines)) return [];
+  const platforms = readdirSync(engines, { withFileTypes: true })
+    .filter((e) => e.isDirectory() && /^[a-z0-9]+(?:-[a-z0-9]+){1,2}$/.test(e.name))
+    .map((e) => e.name)
+    .sort();
+  if (!platforms.length) return [];
+  const at = (path: string) => {
+    try {
+      return lstatSync(path);
+    } catch {
+      return null;
+    }
+  };
+  let bin = home;
+  for (const part of [".pazmo", "bin"]) {
+    bin = join(bin, part);
+    const s = at(bin);
+    if (s?.isDirectory()) continue;
+    if (s) rmSync(bin, { recursive: true, force: true });
+    mkdirSync(bin, { mode: 0o700 });
+  }
+  for (const platform of platforms) {
+    const link = join(bin, platform);
+    const target = join(engines, platform);
+    const s = at(link);
+    if (s?.isSymbolicLink() && readlinkSync(link) === target) continue;
+    if (s) rmSync(link, { recursive: true, force: true });
+    symlinkSync(target, link);
+  }
+  return platforms;
+}
 
 /** Whether the work tree of the kit container's work copy is clean (`git status --porcelain` says nothing), run in that
  * container after the turn, or `during` it without taking git's index lock from the kit; null when git there could not
@@ -1115,11 +1186,12 @@ const STOP_WORDS: Record<string, string> = {
 };
 
 /** One kit turn's claude, watched like a role run (claude-controller.ts): the init first, hooks the kit's only, a
- * time limit; the main thread's last message and claude's result. */
+ * time limit; the main thread's last message (claude's result when it gives one), and its messages before that in
+ * order (S1a: small work's 작은 작업 line comes before its report). */
 function superviseTurn(
   child: ChildProcessWithoutNullStreams,
   o: { prompt: string; timeoutMs: number; signal?: AbortSignal; kitVersion: string; hooks: KitHook[]; sessionId: string; onSession?: () => void },
-): Promise<{ ended: boolean; message: string; code: string | null; reason: string | null; sawSession: boolean }> {
+): Promise<{ ended: boolean; message: string; before: string[]; code: string | null; reason: string | null; sawSession: boolean }> {
   // `sawSession`: claude opened this session and went on to the prompt (an assistant message or a result after a
   // passed init), so the session exists to resume. A claude stopped at its init has started nothing.
   return new Promise((resolve) => {
@@ -1128,6 +1200,8 @@ function superviseTurn(
     let detail: string | null = null;
     let sawInit = false;
     let sawSession = false;
+    /** The main thread's messages with words, in order; the last stands for the turn's last message. */
+    const said: string[] = [];
     let last = "";
     let result: Record<string, unknown> | null = null;
     let afterResult = false;
@@ -1187,7 +1261,10 @@ function superviseTurn(
             .map((b: { text: string }) => b.text)
             .join("\n");
           refusal = typeof e.error === "string" && /^[a-z_]{1,40}$/.test(e.error) ? { kind: e.error, message: text } : null;
-          if (text.trim()) last = text;
+          if (text.trim()) {
+            last = text;
+            said.push(text);
+          }
         }
         if (e?.type === "result") {
           result = e;
@@ -1204,14 +1281,15 @@ function superviseTurn(
       const r = result as { subtype?: unknown; is_error?: unknown; result?: unknown } | null;
       const ended = !error && exitCode === 0 && !afterResult && r?.subtype === "success" && r.is_error === false;
       const message = ended && typeof r?.result === "string" && r.result.trim() ? r.result : last;
-      if (ended) return resolve({ ended, message, code: null, reason: null, sawSession });
+      const before = said.slice(0, -1);
+      if (ended) return resolve({ ended, message, before, code: null, reason: null, sawSession });
       const code = error ?? (refusal ? `CLAUDE_${refusal.kind.toUpperCase()}` : "KIT_TURN_FAILED");
       const words =
         STOP_WORDS[code] ??
         (refusal
           ? `claude가 차례를 거절했습니다(${refusal.kind}): ${refusal.message.slice(0, 500)}`
           : `kit 세션이 차례를 끝내지 못했습니다(종료 코드 ${exitCode ?? "없음"}).`);
-      resolve({ ended: false, message, code, reason: detail ? `${words} (${detail})` : words, sawSession });
+      resolve({ ended: false, message, before, code, reason: detail ? `${words} (${detail})` : words, sawSession });
     });
     child.stdin.end(o.prompt);
   });

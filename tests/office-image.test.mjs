@@ -39,7 +39,7 @@ const COPIED = FINAL.filter((s) => s.startsWith("COPY ") && !s.includes("--from=
 
 test("every base image is fixed by digest and every program by an exact version (D2)", () => {
   const froms = STEPS.filter((s) => s.startsWith("FROM "));
-  assert.equal(froms.length, 4);
+  assert.equal(froms.length, 5);
   for (const from of froms) assert.match(from, /^FROM \S+:\S+@sha256:[0-9a-f]{64}( AS [\w-]+)?$/, from);
   const versions = pinnedVersions(DOCKERFILE);
   for (const [name, value] of Object.entries(versions)) assert.match(String(value), /^\d+\.\d+\.\d+$/, name);
@@ -102,6 +102,40 @@ test("the sandbox executor in the image is the qualified one, checked by the arc
   assert.match(step, /sha512sum -c -/);
   assert.match(step, /\$\{CODEX_EXECUTOR_SHA256\}[^\n]*sha256sum -c -/);
   assert.ok(FINAL.includes(`COPY --from=executor /out/codex-exec-server ${CONTAINER_EXECUTOR}`));
+});
+
+test("S3b, S7, E3: the kit scanner's engines are in the image as @pazmo/cli 0.1.3 pins and looks for them (D3)", async () => {
+  const { CONTAINER_SCAN_ENGINES } = await import("../src/runtime/container.ts");
+  // What @pazmo/cli 0.1.3 pins (dist: gitleaks-manifest, opengrep-manifest), for linux-arm64, the only platform the
+  // image is built for (D2). A later scanner with other pins needs these changed with it (D5).
+  const arg = (name) => DOCKERFILE.match(new RegExp(`^ARG ${name}=(\\S+)$`, "m"))?.[1];
+  assert.equal(arg("GITLEAKS_VERSION"), "8.30.1");
+  assert.equal(arg("GITLEAKS_SHA256_ARM64"), "e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080");
+  assert.equal(arg("OPENGREP_VERSION"), "1.31.0");
+  assert.equal(arg("OPENGREP_SHA256_ARM64"), "2b713a29a00237f85408b83002fc111db5b94c7fa8d263f0a93184a960655d9d");
+  const step = STEPS.find((s) => s.includes("gitleaks.tar.gz"));
+  assert.ok(step);
+  assert.ok(step.includes("https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_arm64.tar.gz"));
+  assert.ok(step.includes("https://github.com/opengrep/opengrep/releases/download/v${OPENGREP_VERSION}/opengrep_manylinux_aarch64"));
+  // Both downloads are checked before anything is installed.
+  const firstInstall = step.indexOf("install ");
+  for (const check of ['echo "${GITLEAKS_SHA256_ARM64}  /tmp/gitleaks.tar.gz" | sha256sum -c -', 'echo "${OPENGREP_SHA256_ARM64}  /tmp/opengrep" | sha256sum -c -']) {
+    assert.ok(step.includes(check), check);
+    assert.ok(step.indexOf(check) < firstInstall, `${check} before the install`);
+  }
+  assert.match(step, /\$\{TARGETARCH:-\}" != "arm64"/, "arm64 only, as the image");
+  // The layout the scanner reads under ~/.pazmo/bin: the binaries and the version stamps it compares.
+  for (const line of [
+    "install -D -m 0555 /tmp/gitleaks/gitleaks /out/linux-arm64/gitleaks",
+    "install -D -m 0555 /tmp/opengrep /out/linux-arm64/opengrep",
+    `printf '%s\\n' "$GITLEAKS_VERSION" > /out/linux-arm64/VERSION`,
+    `printf '%s\\n' "$OPENGREP_VERSION" > /out/linux-arm64/opengrep.VERSION`,
+  ])
+    assert.ok(step.includes(line), line);
+  assert.ok(FINAL.includes(`COPY --from=scan-engines /out/ ${CONTAINER_SCAN_ENGINES}/`));
+  const versions = pinnedVersions(DOCKERFILE);
+  assert.equal(versions.gitleaks, "8.30.1");
+  assert.equal(versions.opengrep, "1.31.0");
 });
 
 test("the image is marked as the Office image and runs the team Office as its main process (T2)", () => {

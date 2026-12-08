@@ -16,7 +16,9 @@
  *    share to `building`. The PL answers on the web
  *    (보내기, 계획 승인, 수락 / 고쳐서 수락 / 방향이 다름), which passes the turn back to the Office. After the PL's
  *    수락 and the Office's `accepted` report, the next share starts; the executor's Office merges the accepted share
- *    and reports it (`kit-share-merged`, D7).
+ *    and reports it (`kit-share-merged`, D7). A share under way whose executor no longer owns its repo starts over, at
+ *    the next lease, on the repo's owner now by D14 (S6c, kit-flow-followups D8): a fresh kit session from the base
+ *    branch, its earlier words kept on the page.
  * 4. `done` when every share is accepted; `cancelled` when the PL or a hub admin stops it.
  */
 
@@ -30,6 +32,9 @@ export const KIT_PLAN_LIMITS = {
   plTextMax: 4000,
   /** The kit's message of a turn, and the request the Office itself sent it, kept exactly. */
   kitMessageBytes: 131072,
+  /** The kit's messages of a turn before its last (`KitShareReport.before`): at most this many, this many bytes in all. */
+  kitBeforeMax: 200,
+  kitBeforeBytes: 131072,
   /** A plan or final review file the kit wrote, kept exactly. */
   docBytes: 262144,
   docPathMax: 300,
@@ -62,8 +67,10 @@ export type KitVerdict = "accept" | "fix" | "redirect";
 /**
  * `kit`: the kit's message. `request`: what the Office itself sent the kit (the first request, or a nudge after a
  * retry). The PL's: `answer` (보내기), `approve` (계획 승인), and the final review calls `accept`, `fix`, `redirect`.
+ * `handover`: the Hub's own line where the share started over on its repo's owner now (S6c, kit-flow-followups D8);
+ * never sent to the kit.
  */
-export type KitMessageKind = "kit" | "request" | "answer" | "approve" | KitVerdict;
+export type KitMessageKind = "kit" | "request" | "answer" | "approve" | KitVerdict | "handover";
 export type KitMessage = { seq: number; turn: number; author: "kit" | "office" | "pl"; kind: KitMessageKind; text: string; at: number };
 /** A file the kit wrote in the repo work copy, as the Office read it: its repo-relative path and exact text. */
 export type KitDoc = { path: string; text: string };
@@ -92,14 +99,17 @@ export type KitSplitLease = { leaseId: string; revision: number; plan: KitSplitR
 
 /**
  * One turn's outcome from the executor's Office. `message` is the kit's last message, verbatim (required unless the
- * stage is `failed`); `request` what the Office itself sent the kit this turn, when the turn did not start from a PL
- * message. `plan` and `review` are the kit's plan and final review files (required with `plan` and `review`; when
- * given with another stage they replace the stored text). `commit` is the kit branch head (required with `accepted`);
+ * stage is `failed`); `before` the kit's earlier messages of the same turn, in order, each verbatim (only with
+ * `message`; an older Office sends none and an older Hub ignores them: kit-flow-followups D1); `request` what the
+ * Office itself sent the kit this turn, when the turn did not start from a PL message. `plan` and `review` are the
+ * kit's plan and final review files (required with `plan` and `review`; when given with another stage they replace the
+ * stored text). `commit` is the kit branch head (required with `accepted`);
  * `reason` why the turn failed (required with `failed`).
  */
 export type KitShareReport = {
   stage: KitReportStage;
   message?: string;
+  before?: string[];
   request?: string;
   plan?: KitDoc;
   review?: KitDoc;
@@ -144,6 +154,11 @@ export type KitShareRecord = {
   reviewDoc: KitDoc | null;
   commit: string | null;
   earlier: KitEarlierShare[];
+  /**
+   * How many times the share started over on a new executor (S6c, kit-flow-followups D10): a session folder an Office
+   * made for another count is not this session. Absent from an older Hub: 0.
+   */
+  restarts?: number;
 };
 export type KitShareLease = { leaseId: string; share: KitShareRecord };
 
@@ -160,6 +175,10 @@ export const KIT_APPROVE_TEXT = "승인";
  * Office reports the kit's own report of that turn as the review text, under this name, which is not a file.
  */
 export const KIT_REPORT_DOC_PATH = "kit의 보고(최종 리뷰 파일 없음)";
+/** S6c, E6: the share starts over on its repo's owner now (the name: that member's). */
+export const kitHandoverText = (name: string) => `담당이 바뀌어 ${name} Office에서 처음부터 다시 시작합니다.`;
+/** S6c, E7: the share's executor left the repo and no one owns it. */
+export const KIT_NO_OWNER = "이 레포를 맡은 사람이 없습니다. 관리자가 담당을 정하면 이어집니다.";
 export function kitVerdictText(verdict: KitVerdict, note: string): string {
   return verdict === "accept" ? "수락" : `${verdict === "fix" ? "고쳐서 수락" : "방향이 다름"}: ${note}`;
 }

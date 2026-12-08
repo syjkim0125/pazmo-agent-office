@@ -140,7 +140,7 @@ test("the split's output is checked strictly: each refusal posts failed with the
     ["no repo", { shares: [] }, /report\.shares: 0 items/],
     ["two lines", { shares: [{ repo: "app-be", text: "API를 추가합니다.\n그리고 테스트도." }] }, /report\.shares\[0\]\.text: line break/],
     ["a long line", { shares: [{ repo: "app-be", text: "가".repeat(SPLIT_LINE_MAX + 1) }] }, /report\.shares\[0\]\.text: too long/],
-    ["another language", { shares: [{ repo: "app-be", text: "Add the order history API." }] }, /report\.shares\[0\]\.text: not in the language of the request/],
+    ["an empty line", { shares: [{ repo: "app-be", text: "   " }] }, /report\.shares\[0\]\.text: empty/],
     ["an extra key", { shares: [{ repo: "app-be", text: "API를 추가합니다.", order: 1 }] }, /report\.shares\[0\]: unexpected order/],
     ["no shares key", { repos: PROPOSAL.shares }, /report: missing shares/],
   ];
@@ -154,16 +154,29 @@ test("the split's output is checked strictly: each refusal posts failed with the
   }
 });
 
-test("an English request takes English lines and refuses Korean ones", () => {
+test("S4, E4: a line not in the request's language is taken as written; the prompt still asks for the request's language", async (t) => {
+  // A Korean request with one English line: the proposal reaches the Hub with that line verbatim, beside the Korean one.
+  const mixed = { shares: [{ repo: "app-be", text: "Add the order history API." }, PROPOSAL.shares[1]] };
+  const w = world(t, { answers: [mixed] });
+  w.first.link.kitLease = leaseOf();
+  assert.deepEqual(await w.splitter.tick(), { ran: true, planId: PLAN_ID, posted: "proposal" });
+  assert.deepEqual(w.lastResult(), {
+    kind: "proposal",
+    shares: [{ repoId: BE, text: "Add the order history API." }, { repoId: FE, text: "주문 내역 화면에서 그 API를 부릅니다." }],
+  });
+  const prompt = repoSplitPrompt(w.seen[0].packet);
+  assert.match(prompt, /Each text is written in Korean, the language of the request\./);
+  const limits = prompt.split("Output limits")[1].split("\n").filter((l) => l.startsWith("- "));
+  assert.equal(limits.some((l) => /language/.test(l)), false, "the language is asked for, not listed among the limits Office rejects on");
+
+  // An English request: English lines as before, and a Korean line is taken too.
   const packet = repoSplitPacket({ planId: PLAN_ID, title: "Order history", intent: "Add an order history page.", repos: repoFolders(REPOS) });
-  assert.match(repoSplitPrompt(packet), /written in the language of the request/);
+  assert.match(repoSplitPrompt(packet), /Each text is written in the language of the request\./);
   const folders = repoFolders(REPOS);
   assert.deepEqual(acceptRepoSplit(packet, turn(packet, { shares: [{ repo: "app-fe", text: "Show the order history page." }] }), folders), [
     { repoId: FE, text: "Show the order history page." },
   ]);
-  assert.throws(() => acceptRepoSplit(packet, turn(packet, { shares: [{ repo: "app-fe", text: "주문 내역 화면" }] }), folders), (e) =>
-    /not in the language of the request/.test(e.detail),
-  );
+  assert.deepEqual(acceptRepoSplit(packet, turn(packet, { shares: [{ repo: "app-fe", text: "주문 내역 화면" }] }), folders), [{ repoId: FE, text: "주문 내역 화면" }]);
 });
 
 test("a runner the PL's Mac cannot use and a repo without a ready lane fail with the planner's own words", async (t) => {
@@ -309,4 +322,50 @@ test("E2 over a real Hub: the PL Office's split reaches the plan page's proposal
   const failed = kitPlans.plan({ member: pl }, second);
   assert.equal(failed.state, "failed");
   assert.match(JSON.stringify(failed.failure), /레포 app-fe을\(를\) PL의 Mac에서 쓸 수 없습니다.*Office eeeeeee/);
+});
+
+test("S4, E4 over a real Hub: a Korean request's English line reaches the proposal as written, and the PL changes it and starts", async (t) => {
+  const kit = { current: () => ({ version: "0.5.2", commit: "a".repeat(40) }) };
+  let kitPlans;
+  const h = await startTestHub(t, { kitPlans: (db, board, clock) => (kitPlans = new KitPlanBoard(db, board, kit, clock)) });
+  const { store, board } = h;
+  const admin = store.acceptInvite(store.bootstrapAdmin(), "mac").member;
+  const pl = store.acceptInvite(store.createInvite(admin, "PL"), "PL").member;
+  const be = store.addRepo(admin, "app-be", "git@github.example.com:team/app-be.git");
+  const fe = store.addRepo(admin, "app-fe", "git@github.example.com:team/app-fe.git");
+  for (const r of [be, fe]) store.addOwner(admin, r, pl.id);
+  const token = store.pair(store.createLinkCode(pl, be), "https://github.example.com/team/app-be").token;
+  const { projectId } = board.createProject(store.link(token), "주문", [{ repoId: be, baseBranch: "main" }, { repoId: fe, baseBranch: "develop" }]);
+  const { planId } = kitPlans.createPlan(pl, { projectId, title: "주문 내역 화면", intent: "주문 내역 화면을 만들고 싶습니다.", direct: false });
+
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "pazmo-kit-split-hub-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cfg = { hub: h.hub.url, caPem: h.tls.caPem, fingerprint: h.tls.fingerprint, token, memberId: pl.id, memberName: "PL", repoId: be, repoName: "app-be" };
+  const link = planLink(cfg, undefined, "d".repeat(32), "e".repeat(40));
+  const splitter = createKitSplitter({
+    root,
+    lanes: () => [
+      { project: "/repos/app-be", checkout: "/co/app-be", repoId: be, link },
+      { project: "/repos/app-fe", checkout: "/co/app-fe", repoId: fe, link },
+    ],
+    engineOf: () => ({
+      planTurn: scriptedTurns({}, [{ shares: [{ repo: "app-be", text: "Add the order history API." }, { repo: "app-fe", text: "주문 내역 화면을 만듭니다." }] }], []),
+    }),
+    canStart: () => true,
+    git: fakePlanGit(),
+    log: () => {},
+  });
+  t.after(() => splitter.stop());
+  assert.deepEqual(await splitter.tick(), { ran: true, planId, posted: "proposal" });
+  const view = kitPlans.plan({ member: pl }, planId);
+  assert.equal(view.state, "proposed");
+  assert.deepEqual(view.proposal, [{ repoId: be, text: "Add the order history API." }, { repoId: fe, text: "주문 내역 화면을 만듭니다." }], "the English line as the AI wrote it");
+
+  kitPlans.confirmSplit(pl, planId, view.revision, [{ repoId: be, text: "주문 내역 API를 더합니다." }, view.proposal[1]]);
+  const started = kitPlans.plan({ member: pl }, planId);
+  assert.equal(started.state, "running");
+  assert.deepEqual(started.shares.map((s) => [s.repo.name, s.text, s.stage]), [
+    ["app-be", "주문 내역 API를 더합니다.", "starting"],
+    ["app-fe", "주문 내역 화면을 만듭니다.", "waiting"],
+  ]);
 });

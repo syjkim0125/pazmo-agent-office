@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { createServer, connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -374,6 +374,7 @@ function setup(t, o = {}) {
     ca: () => ({ companyCa: null, bundle: null }),
     timeoutMs: o.timeoutMs ?? 20000,
     ...(o.progressMs ? { progressMs: o.progressMs } : {}),
+    ...(o.scanEngines ? { scanEngines: o.scanEngines } : {}),
   });
   const calls = () =>
     readFileSync(join(logDir, "calls.jsonl"), "utf8")
@@ -514,6 +515,110 @@ test("F6: small work's committed turn is its final review, the kit's report as i
   ]);
   await sessions.drop("share-1");
   assert.equal(existsSync(join(root, "team", "kit-sessions", "share-1")), false);
+});
+
+test("S1a, E1: a turn gives every main-thread kit message in order, its report last; the stage reads as before", async (t) => {
+  const { root, w, sessions, fake } = setup(t);
+  const s = share({ position: 1 });
+  await sessions.prepare(s);
+  fake.setMode("talk");
+  const talk = await sessions.runTurn(s, null);
+  assert.deepEqual(talk.before, [], "a turn with one message has nothing before it");
+  fake.setMode("small-said");
+  const small = await sessions.runTurn(s, "진행하세요");
+  assert.equal(small.ended, true, small.reason);
+  assert.deepEqual(
+    small.before,
+    ["작은 작업(바로 진행): 로그인 버튼이 없음 → 로그인 버튼이 있음", "테스트를 돌립니다. <b>&</b>"],
+    "in order, verbatim; no subagent's words, no tool call, no blank message",
+  );
+  assert.equal(small.message, "kit says (small-said)");
+  // F6 as before: the final review is the turn's last message only.
+  assert.equal(small.stage, "review");
+  assert.deepEqual(small.review, { path: KIT_REPORT_DOC_PATH, text: "kit says (small-said)" });
+  assert.equal(small.commit, w.git(join(root, "team", "kit-sessions", "share-1", "work"), "rev-parse", "HEAD").trim());
+  // A turn that fails keeps what the kit said before its last words.
+  fake.setMode("refused");
+  const refused = await sessions.runTurn(s, "계속");
+  assert.equal(refused.ended, false);
+  assert.equal(refused.message, "limit reached");
+  assert.deepEqual(refused.before, ["kit says (refused)"]);
+});
+
+/**
+ * Where @pazmo/cli 0.1.3's scanner looks for its engines before it would download them (its dist: gitleaks-locator,
+ * opengrep-locator; the vendored folder is off for a published version): `<home>/.pazmo/bin/<platform>/` holding the
+ * binary and a stamp equal to the pinned version.
+ */
+function scannerFinds(home, platform = "linux-arm64") {
+  const at = join(home, ".pazmo", "bin", platform);
+  const found = (bin, stamp, version) =>
+    existsSync(join(at, bin)) && existsSync(join(at, stamp)) && readFileSync(join(at, stamp), "utf8").trim() === version ? realpathSync(join(at, bin)) : null;
+  return { gitleaks: found("gitleaks", "VERSION", "8.30.1"), opengrep: found("opengrep", "opengrep.VERSION", "1.31.0") };
+}
+
+test("S3b, S7, E3, E8: the kit container's home points the scanner at the image's engines; no download, no new host (D3, D4)", async (t) => {
+  // The image's engines, as deploy/office/Dockerfile lays them out.
+  const engines = join(temp(t), "scan-engines");
+  mkdirSync(join(engines, "linux-arm64"), { recursive: true });
+  for (const [name, text] of [["gitleaks", "#!/bin/sh\n"], ["VERSION", "8.30.1\n"], ["opengrep", "#!/bin/sh\n"], ["opengrep.VERSION", "1.31.0\n"]])
+    writeFileSync(join(engines, "linux-arm64", name), text, { mode: name.includes("VERSION") ? 0o444 : 0o555 });
+  const { root, sessions, fake } = setup(t, { scanEngines: engines });
+  const s = share({ position: 1 });
+  await sessions.prepare(s);
+  fake.setMode("talk");
+  assert.equal((await sessions.runTurn(s, null)).ended, true);
+
+  // The kit container's HOME is the session home's mount; read from there, the scanner finds both engines.
+  const kitArgs = fake.calls.filter((c) => c[0] === "create")[1];
+  const envs = kitArgs.flatMap((a, i) => (a === "--env" ? [kitArgs[i + 1]] : []));
+  const home = envs.find((e) => e.startsWith("HOME=")).slice(5);
+  const mount = kitArgs.flatMap((a, i) => (a === "--mount" ? [kitArgs[i + 1]] : [])).find((m) => m.includes(`dst=${home},`));
+  const homeOnDisk = join(root, mount.match(/volume-subpath=(\S+)$/)[1]);
+  assert.equal(homeOnDisk, join(root, "team", "kit-sessions", "share-1", "home"));
+  assert.deepEqual(scannerFinds(homeOnDisk), {
+    gitleaks: join(engines, "linux-arm64", "gitleaks"),
+    opengrep: join(engines, "linux-arm64", "opengrep"),
+  });
+  const link = join(homeOnDisk, ".pazmo", "bin", "linux-arm64");
+  assert.ok(lstatSync(link).isSymbolicLink(), "a link to the image, nothing copied into the session");
+  assert.ok(lstatSync(join(homeOnDisk, ".pazmo")).isDirectory() && lstatSync(join(homeOnDisk, ".pazmo", "bin")).isDirectory());
+  // gitleaks is copied to /tmp and run from there by the scanner: the kit's /tmp lets programs run (D4).
+  const tmpfs = kitArgs[kitArgs.indexOf("--tmpfs") + 1];
+  assert.match(tmpfs, /^\/tmp:rw,exec,nosuid,nodev,/);
+  // E8: nothing new to reach, and no mount beyond the share's.
+  const proxyArgs = fake.calls.filter((c) => c[0] === "create")[0];
+  assert.deepEqual(JSON.parse(proxyArgs[proxyArgs.indexOf("-e") + 2]), ["api.anthropic.com", "registry.npmjs.org", "github.example.com"]);
+  assert.equal(kitArgs.filter((a) => a === "--mount").length, 4);
+
+  // The home is the kit's to write in: what it left in the engines' place is replaced, a link it made is never
+  // followed, and the rest of its .pazmo stays.
+  const outside = join(temp(t), "outside");
+  mkdirSync(outside);
+  writeFileSync(join(homeOnDisk, ".pazmo", "stats.json"), "{}");
+  rmSync(link);
+  mkdirSync(link);
+  writeFileSync(join(link, "VERSION"), "0.0.1\n");
+  assert.equal(scannerFinds(homeOnDisk).gitleaks, null);
+  assert.equal((await sessions.runTurn(s, "계속")).ended, true);
+  assert.equal(scannerFinds(homeOnDisk).gitleaks, join(engines, "linux-arm64", "gitleaks"));
+  assert.equal(readFileSync(join(homeOnDisk, ".pazmo", "stats.json"), "utf8"), "{}");
+  rmSync(join(homeOnDisk, ".pazmo"), { recursive: true });
+  symlinkSync(outside, join(homeOnDisk, ".pazmo"));
+  assert.equal((await sessions.runTurn(s, "계속")).ended, true);
+  assert.ok(lstatSync(join(homeOnDisk, ".pazmo")).isDirectory(), "the kit's link is removed, not followed");
+  assert.deepEqual(readdirSync(outside), []);
+  assert.equal(scannerFinds(homeOnDisk).opengrep, join(engines, "linux-arm64", "opengrep"));
+  assert.equal(readlinkSync(link), join(engines, "linux-arm64"));
+});
+
+test("an Office image without scanner engines still runs the turn; the kit's review says what its scan missed", async (t) => {
+  const { root, sessions, fake } = setup(t, { scanEngines: join(temp(t), "none") });
+  const s = share({ position: 1 });
+  await sessions.prepare(s);
+  fake.setMode("talk");
+  assert.equal((await sessions.runTurn(s, null)).ended, true);
+  assert.equal(existsSync(join(root, "team", "kit-sessions", "share-1", "home", ".pazmo")), false);
 });
 
 test("E4: while a turn runs, small work and the direct lane are told as building once; a plan for approval is not", async (t) => {
@@ -695,6 +800,27 @@ test("the session is recorded as started while the turn still runs, so a turn af
   const turns = calls().filter((c) => c.kind === "turn");
   assert.equal(turns[1].resume, true);
   assert.equal(turns[1].session, turns[0].session);
+});
+
+test("S6c, E6: a share that started over on another executor and came back is a new session: its old folder is made again", async (t) => {
+  const { root, sessions, fake } = setup(t);
+  const dir = join(root, "team", "kit-sessions", "share-1");
+  const old = await sessions.prepare(share());
+  fake.setMode("talk");
+  assert.equal((await sessions.runTurn(share(), null)).ended, true);
+  writeFileSync(join(dir, "work", "left.txt"), "the old session's file\n");
+  assert.equal(sessions.state("share-1").started, true);
+  // Same restart count (an older Hub sends none): the same session goes on.
+  assert.deepEqual(await sessions.prepare({ ...share(), restarts: 0 }), sessions.state("share-1"));
+  // The Hub started the share over (restarts 1): a fresh session from the base branch, the first request again.
+  const fresh = await sessions.prepare({ ...share(), restarts: 1 });
+  assert.notEqual(fresh.sessionId, old.sessionId);
+  assert.deepEqual([fresh.started, fresh.restarts], [false, 1]);
+  assert.equal(existsSync(join(dir, "work", "left.txt")), false);
+  const turn = await sessions.runTurn({ ...share(), restarts: 1 }, "앞 세션의 말");
+  assert.equal(turn.ended, true, turn.reason);
+  assert.ok(turn.request.startsWith(`${KIT_STORY_COMMAND} `), "the first request, not the message");
+  assert.deepEqual(await sessions.prepare({ ...share(), restarts: 1 }), sessions.state("share-1"), "kept from then on");
 });
 
 test("what an earlier turn of the share left running is removed before the next turn makes anything (R3)", async (t) => {
