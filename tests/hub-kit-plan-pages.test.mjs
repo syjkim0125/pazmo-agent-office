@@ -23,11 +23,12 @@ const count = (text, part) => text.split(part).length - 1;
  * is a project over both. `kit.now` is the Hub's current kit (null: none yet). The Office side is driven straight
  * through the KitPlanBoard.
  */
-async function world(t, { storeNow } = {}) {
+async function world(t, { storeNow, now } = {}) {
   const kit = { now: K1, current: () => kit.now };
   let kitPlans;
   const h = await startTestHub(t, {
     storeNow,
+    now,
     kit: () => ({ line: () => ({ current: kit.now ? { version: kit.now.version } : null, refusal: null }) }),
     kitPlans: (db, board, clock) => (kitPlans = new KitPlanBoard(db, board, kit, clock)),
   });
@@ -338,6 +339,43 @@ test("S1a, E1: every kit message of a turn shows in the share box in order, each
   assert.deepEqual([...at].sort((a, b) => a - b), at, "in the kit's order");
   assert.ok(!text.includes(EVIL));
   assert.ok(text.includes("kit의 최종 리뷰입니다."), "the stage and the PL's forms as before");
+});
+
+test("S5a, E5: a share waiting behind the same executor's share of another plan names that plan, escaped, for every member", async (t) => {
+  let at = Date.now();
+  const w = await world(t, { now: () => at });
+  const k = w.kitPlans();
+  const start = (title) => {
+    const id = k.createPlan(w.pl.member, { projectId: w.projectId, title, intent: "쿠폰을 한 번에 발급하고 싶어요.", direct: false }).planId;
+    w.propose(id);
+    k.confirmSplit(w.pl.member, id, w.view(id).revision, [{ repoId: w.be, text: "발급 API" }, { repoId: w.fe, text: "발급 버튼" }]);
+    at += 1;
+    return id;
+  };
+  const x = start("쿠폰 만료 알림");
+  const long = `${EVIL} ${"아주긴기획제목".repeat(20)}`;
+  const y = start(long);
+  const cBe = w.linkOf(w.c, w.be);
+  const line = (id, title, word) =>
+    `<p class="wrap"><span class="ln">같은 담당자의 다른 기획 「<a href="/plans/${id}">${title}</a>」 레포 몫이 끝나면 ${word}.</span></p>`;
+  // C's Office takes the older plan's app-be; the newer one's app-be waits behind it, to start.
+  const xs = k.shareNext(cBe, H);
+  assert.equal(xs.share.planId, x);
+  let text = await w.page(y);
+  assert.ok(text.includes(line(x, "쿠폰 만료 알림", "시작합니다")));
+  assert.ok(!text.includes("담당 C의 Office가 가져가기를 기다립니다"), "not the plain wait");
+  assert.ok(!(await w.page(x)).includes("같은 담당자의 다른 기획"), "the running share waits on nothing");
+  for (const who of [w.b, w.c, w.admin]) assert.ok((await w.page(y, who)).includes(line(x, "쿠폰 만료 알림", "시작합니다")), "every member sees it");
+  // The older plan's share stops after a turn; C's Office takes the newer one; the older one, tried again, goes on behind it.
+  const rx = (turn, r) => k.report(cBe, H, xs.share.shareId, xs.leaseId, turn, r);
+  rx(1, { stage: "talking", message: "Q1?", request: "/story 쿠폰" });
+  k.send(w.pl.member, xs.share.shareId, 1, "진행하세요.");
+  rx(2, { stage: "failed", reason: "kit가 멈췄습니다." });
+  assert.equal(k.shareNext(cBe, H).share.planId, y);
+  k.retryShare(w.pl.member, xs.share.shareId, w.view(x).shares[0].turn);
+  text = await w.page(x);
+  assert.ok(text.includes(line(y, long.replace(EVIL, SAFE), "이어서 합니다")), "escaped title, goes on");
+  assert.ok(!text.includes(EVIL));
 });
 
 test("a share button acts only on its own plan's shares: another plan's share is answered as unknown and stays as it was (R6)", async (t) => {

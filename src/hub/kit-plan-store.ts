@@ -67,6 +67,13 @@ export type KitShareView = {
   failure: { reason: string; from: KitShareStage } | null;
   leased: boolean;
   heartbeatAt: number | null;
+  /**
+   * S5a: the other plan whose share of the same repo the same executor's Office holds now. An Office runs one share
+   * of a repo at a time (`shareNext`), so this one waits for that share to end. Set only while this share waits on the
+   * Office without a lease. Every member may see every kit plan (the board lists every project's plans to everyone
+   * and `/plans/<id>` opens for every member), so the other plan's title is not kept from any viewer.
+   */
+  behind: { planId: string; title: string } | null;
   actions: KitShareActions;
 };
 /** A repo the PL may put in the split, with the executor it would get. */
@@ -619,8 +626,23 @@ export class KitPlanBoard {
       failure: parsed(s.failure),
       leased: this.#live(s),
       heartbeatAt: s.lease_id === null ? null : s.heartbeat_at,
+      behind: this.#behind(s),
       actions: this.#shareActions(member, plan, s),
     };
+  }
+  /**
+   * S5a: the other plan's share that keeps this one waiting: this share waits on the Office with no live lease, and
+   * the same executor's Office holds a live lease on a share of the same repo with work (the repo's link leases one
+   * share at a time). A repo is in a plan once, so that share is always another plan's.
+   */
+  #behind(s: ShareRow): KitShareView["behind"] {
+    if (!ACTIVE.includes(s.stage) || s.waiting_on !== "office" || this.#live(s)) return null;
+    const held = this.#all<ShareRow & { plan_state: KitPlanState; plan_title: string }>(
+      `SELECT s.*,p.state plan_state,p.title plan_title FROM hub_kit_shares s JOIN hub_kit_plans p ON p.id=s.plan_id
+       WHERE s.executor_member_id=? AND s.repo_id=? AND s.plan_id<>? AND s.lease_id IS NOT NULL ORDER BY s.leased_at,s.id`,
+      s.executor_member_id, s.repo_id, s.plan_id,
+    ).find((t) => this.#live(t) && this.#hasWork(t, { state: t.plan_state } as PlanRow));
+    return held ? { planId: held.plan_id, title: held.plan_title } : null;
   }
   /** Whether `planId` is a kit plan: `/plans/<id>` serves both kinds. */
   has(planId: string): boolean {

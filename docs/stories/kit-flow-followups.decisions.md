@@ -61,6 +61,14 @@ D6. The repo split no longer checks a line's language (changes hub-story-runs-on
 - To reverse: cheap
 - Kept true by: tests/team-kit-splitter.test.mjs "S4, E4" (both), "the split's output is checked strictly"
 
+D7. A share that waits on the Office while the same executor's Office holds a live lease on another plan's share of the same repo says "같은 담당자의 다른 기획 「<제목>」 레포 몫이 끝나면 시작합니다." to every member, the title linking to that plan's page; a share already started says "…끝나면 이어서 합니다."     Status: proposed
+- Chosen: the line replaces "담당 <이름>의 Office가 가져가기를 기다립니다" while the other share's lease is live (its turn, its wait on the PL, or its merge); the title is that plan's as its PL typed it, escaped. Every viewer sees the title: the board lists every project's kit plans to every member and `/plans/<id>` opens for every member, so no viewer is kept from the other plan. Without a live lease there (the Mac off, the plan cancelled), the box says what it said before.
+- Instead of: the title only to the PL of the other plan (every member can already open it from the board); naming the other plan without a link (the PL has to find it on the board to see why it takes long).
+- Because: E5; a share already started can wait this way too (after the PL's 다시 하기, or once the Office is back and takes the older plan's share first), and "시작합니다" would be wrong for it.
+- You would notice it is wrong if: a box waiting behind another plan still says "가져가기를 기다립니다(보통 1분 안)" for more than a minute, or the line stays after the other plan was cancelled or its Office went off.
+- To reverse: cheap
+- Kept true by: tests/hub-kit-plan-store.test.mjs "S5a, E5", tests/hub-kit-plan-pages.test.mjs "S5a, E5"
+
 ## Flags
 
 F1. (T3) The published Office image now ships the opengrep binary (LGPL-2.1) and gitleaks (MIT) unmodified. The image's notices (THIRD_PARTY_NOTICES.md) name none of the programs it already ships either (gh, the codex exec-server, the docker client, Claude Code), so nothing tells an image user their licenses or where opengrep's source is.

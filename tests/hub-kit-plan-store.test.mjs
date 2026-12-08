@@ -33,12 +33,12 @@ function world() {
   const links = {
     plBe, plFe: ctx.linkOf(ctx.pl, ctx.fe), bFe: ctx.linkOf(ctx.b, ctx.fe), cBe: ctx.linkOf(ctx.c, ctx.be),
   };
-  const create = (direct = false) =>
-    kitPlans.createPlan(ctx.pl, { projectId, title: "쿠폰 발급", intent: "쿠폰을 한 번에 발급하고 싶어요.", direct }).planId;
+  const create = (direct = false, title = "쿠폰 발급") =>
+    kitPlans.createPlan(ctx.pl, { projectId, title, intent: "쿠폰을 한 번에 발급하고 싶어요.", direct }).planId;
   const view = (id, who = ctx.pl) => kitPlans.plan({ member: who }, id);
   /** A plan through the split step and 이대로 시작, fe first then be. */
-  const running = (direct = false) => {
-    const id = create(direct);
+  const running = (direct = false, title) => {
+    const id = create(direct, title);
     const lease = kitPlans.splitNext(links.plBe, H);
     kitPlans.splitResult(links.plBe, H, id, lease.leaseId, lease.revision, {
       kind: "proposal", shares: [{ repoId: ctx.be, text: "발급 API" }, { repoId: ctx.fe, text: "발급 버튼" }],
@@ -400,6 +400,35 @@ test("the executor's Mac off: the lease ends and the Office takes it again when 
   assert.notEqual(back.leaseId, lease.leaseId);
   assert.equal(back.share.turn, 1);
   assert.equal(w.view(id).shares[0].leased, true);
+});
+
+test("S5a, E5: a share waiting while the same executor's Office runs another plan's share of the repo names that plan", () => {
+  const w = world();
+  const a = w.running(false, "쿠폰 발급 <A>");
+  w.tick(1);
+  const b = w.running(false, "쿠폰 만료 알림");
+  const first = (id, who) => w.view(id, who).shares[0];
+  // Before any Office takes a share: nothing to wait behind.
+  assert.equal(first(b).behind, null);
+  // B's Office leases app-fe of the older plan; the newer plan's app-fe waits behind it, for every member.
+  const lease = w.kitPlans.shareNext(w.links.bFe, H);
+  assert.equal(lease.share.planId, a);
+  assert.equal(first(a).behind, null, "the leased share waits on nothing");
+  for (const who of [w.pl, w.b, w.c]) assert.deepEqual(first(b, who).behind, { planId: a, title: "쿠폰 발급 <A>" });
+  assert.equal(w.view(b).shares[1].behind, null, "a share waiting for the plan's previous repo is not behind it");
+  // While the older share waits on the PL the Office still holds it.
+  w.kitPlans.report(w.links.bFe, H, lease.share.shareId, lease.leaseId, 1, { stage: "talking", message: "Q1?", request: "/story 쿠폰" });
+  assert.deepEqual(first(b).behind, { planId: a, title: "쿠폰 발급 <A>" });
+  // The lease ends (the Mac off): the share no longer waits behind it.
+  w.tick(KIT_PLAN_LIMITS.leaseMs);
+  assert.equal(first(b).behind, null);
+  // Held again, then the older plan cancelled: its lease is gone and so is the line.
+  w.kitPlans.shareNext(w.links.bFe, H2);
+  assert.deepEqual(first(b).behind, { planId: a, title: "쿠폰 발급 <A>" });
+  w.kitPlans.cancel({ member: w.pl }, a, w.view(a).revision);
+  assert.equal(first(b).behind, null);
+  assert.equal(w.kitPlans.shareNext(w.links.bFe, H2).share.planId, b, "the waiting share is the Office's next");
+  assert.equal(first(b).behind, null);
 });
 
 test("직접 수행: the PL's Office runs every share on the PL's links (E6)", () => {
