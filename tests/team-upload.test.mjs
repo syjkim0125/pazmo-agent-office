@@ -104,6 +104,9 @@ function refuses(f, code, pattern) {
     return true;
   });
 }
+/** S2, E2: a shape refusal says the command takes only the older story-qa shape and a kit 0.5 Story starts from the
+ * Hub web's 새 Story; it names no /story-qa (kit 0.5 has none). */
+const ONLY_STORY_QA = /^(?!.*\/story-qa)(?=.*옛 story-qa 형식)(?=.*kit 0\.5 Story는 허브 웹의 새 Story에서 시작하세요)/s;
 
 test("builds the Hub upload from the Story and Task files", (t) => {
   const f = files(t);
@@ -149,7 +152,7 @@ test("reads no record file: nothing under .ai-workflow/ changes the result, and 
   refuses(files(t, { tasks: tasksFile({ risk: "medium" }) }), "UPLOAD_TASKS", /risk/);
 });
 
-test("a Story in the earlier format is refused with a pointer to /story-qa (M4.3)", (t) => {
+test("a Story in the earlier format is refused: the command takes only the older story-qa shape (M4.3)", (t) => {
   const old = [
     "# Story: 결제 버튼",
     "Status: Approved",
@@ -166,13 +169,39 @@ test("a Story in the earlier format is refused with a pointer to /story-qa (M4.3
     "- V1 [M1]. API 시험이 통과한다.",
     "",
   ].join("\n");
-  refuses(files(t, { story: old }), "UPLOAD_STORY", /story-qa/);
+  refuses(files(t, { story: old }), "UPLOAD_STORY", ONLY_STORY_QA);
   // Any one mark is enough: a Verify section, a gate line, or no QA section.
-  refuses(files(t, { story: storyText().replace("## QA", "## Verify") }), "UPLOAD_STORY", /story-qa/);
-  refuses(files(t, { story: storyText().replace("## Goal", "Understanding gate (G1): pending\n\n## Goal") }), "UPLOAD_STORY", /story-qa/);
-  refuses(files(t, { story: storyText().replace("## QA", "## Checks") }), "UPLOAD_STORY", /story-qa/);
+  refuses(files(t, { story: storyText().replace("## QA", "## Verify") }), "UPLOAD_STORY", ONLY_STORY_QA);
+  refuses(files(t, { story: storyText().replace("## Goal", "Understanding gate (G1): pending\n\n## Goal") }), "UPLOAD_STORY", ONLY_STORY_QA);
+  refuses(files(t, { story: storyText().replace("## QA", "## Checks") }), "UPLOAD_STORY", ONLY_STORY_QA);
   // Refused for its format before its approval is looked at.
-  refuses(files(t, { story: old.replace("Status: Approved", "Status: Draft") }), "UPLOAD_STORY", /story-qa/);
+  refuses(files(t, { story: old.replace("Status: Approved", "Status: Draft") }), "UPLOAD_STORY", ONLY_STORY_QA);
+});
+
+test("a kit 0.5 Story is refused: start it from the Hub web's 새 Story; no refusal names /story-qa (S2, E2)", (t) => {
+  // The shape kit 0.5's /story writes: no `## MUST` or `## QA`, its examples under What the person will see.
+  const kit = [
+    "# Epic: 결제 버튼",
+    "",
+    "## Why",
+    "- Today: 결제 버튼이 없다.",
+    "",
+    "## What the person will see",
+    "- E1. 주문 화면 · 결제를 누름 → 결제가 끝났다고 보인다.",
+    "",
+    "## Scope",
+    "- Smallest reading: 결제 버튼 하나.",
+    "",
+    "---",
+    "Size: small",
+    "Status: Approved (owner, 2026-12-08)",
+    "Owner: pl",
+    "",
+  ].join("\n");
+  refuses(files(t, { story: kit }), "UPLOAD_STORY", ONLY_STORY_QA);
+  // A Story with the sections but none of the shape's MUST or QA lines gets the same pointer.
+  refuses(files(t, { story: storyText({ must: [] }) }), "UPLOAD_STORY", ONLY_STORY_QA);
+  refuses(files(t, { story: storyText({ qa: [] }) }), "UPLOAD_STORY", ONLY_STORY_QA);
 });
 
 /** The hash the removed workflow runtime's `storyContract` gave for an earlier-format CRLF text (commit f3d975d). */

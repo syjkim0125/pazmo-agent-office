@@ -443,7 +443,7 @@ Hub 웹의 첫 화면(`/`)이 프로젝트별 칸반 보드가 되었고, PL은 
 **PL: 자기 Mac의 claude로 Story 올리기**
 
 - 먼저 이 Mac이 Hub에 연결되어 있어야 한다(`pazmo-office mac connect`). 연결할 때 claude용 안내(`~/.claude/skills/pazmo-hub-upload/SKILL.md`)가 이 Mac의 claude에게 복사된다. 이미 연결된 Mac은 `mac connect`를 한 번 더 하면 안내만 새로 받는다. 안내 파일은 저장소의 `skills/pazmo-hub-upload/SKILL.md`와 바이트까지 같고(claude가 맨 앞의 front matter로 skill을 알아본다), Office가 둔 것인지는 옆의 `.pazmo-managed`(쓴 안내의 sha256)로 안다. PL이 안내를 고쳐 두었거나 `.pazmo-managed`가 없거나 안내·폴더가 링크이면 "고친 안내가 있어 그대로 둡니다"라고 하고 건드리지 않는다. 안내는 `pazmo-office team upload --guide`로도 볼 수 있다.
-- 이 명령은 예전 story-qa 형식(`# Story:` 제목, `## MUST`의 `- M1.` 줄, `## QA`의 `- Q1 [M1] (script).` 줄)의 Story만 받는다. pazmo-story-to-dev의 지금 `/story`가 쓰는 계획은 다른 형식이라 `UPLOAD_STORY`로 거절된다. 그런 일은 위 [PL 기획](#pl-기획새-story)처럼 Hub 웹의 새 Story로 시작한다.
+- 이 명령은 예전 story-qa 형식(`# Story:` 제목, `## MUST`의 `- M1.` 줄, `## QA`의 `- Q1 [M1] (script).` 줄)의 Story만 받는다. kit 0.5 Story(pazmo-story-to-dev의 지금 `/story`가 쓰는 계획)는 다른 형식이라 `UPLOAD_STORY`로 거절되고, 거절 문구가 "kit 0.5 Story는 허브 웹의 새 Story에서 시작하세요"라고 알려 준다. 그런 일은 위 [PL 기획](#pl-기획새-story)처럼 Hub 웹의 새 Story로 시작한다.
 - story-qa 형식 Story를 PL이 승인해 맨 아래 `Status:` 줄이 `Approved`가 된 뒤 claude 대화에서 이렇게 말한다: **"이 Story 허브에 올려줘."**
 - claude가 하는 일: Task 파일(JSON)을 쓰고 `pazmo-office team upload --story <Story.md> --tasks <tasks.json>`을 실행한다. Task 파일은 프로젝트 이름, 위험(`normal`/`high`. PL이 정한 대로 Hub에 보인다), 쓰는 repo와 기준 브랜치, Task 목록(Task마다 id·repo·제목·할 일·만질 파일·덮는 M/Q·앞 Task·확인 명령), Story 전체 확인으로 되어 있다. 자세한 모양과 한도는 안내 파일에 있다.
 - 명령은 이 Mac에서 다음을 확인한 뒤에만 올린다: Story의 마지막 `Status:` 줄이 `Approved`인지, 이 Mac이 PL의 지금 연결된 Mac인지, PL이 프로젝트의 모든 repo 담당자인지, Task 그래프, 모든 M·Q가 Task로 덮였는지, 프로젝트의 repo와 기준 브랜치. 하나라도 어긋나면 아무것도 올리지 않는다. 통과하면 Story와 Task를 올리고, repo마다 `feature/story-<N>/base`를 만들고(PL의 clone을 쓰되 그 clone의 작업 폴더·index·브랜치·HEAD는 바꾸지 않는다. 가져오기와 base 브랜치 push만 한다) Story를 연다. 보드에는 "로컬 승인 · Mac 이름"으로 보인다.
@@ -452,7 +452,7 @@ Hub 웹의 첫 화면(`/`)이 프로젝트별 칸반 보드가 되었고, PL은 
 | 오류 코드 | 뜻 | 고치는 법 |
 |---|---|---|
 | `UPLOAD_G1` | Story의 마지막 `Status:` 줄이 `Approved`가 아님(`Draft`이거나 없음) | PL의 승인을 받아 맨 아래에 `Status: Approved`를 적고 다시 실행한다 |
-| `UPLOAD_STORY` | story-qa 형식이 아님(`## QA`가 없거나 예전 `## Verify`·`Understanding gate` 줄이 있음), `# Story:` 제목이 없음, 32768바이트가 넘음, QA 줄 모양이 틀림 | Story를 그 형식대로 고쳐 PL의 승인을 다시 받는다. `/story`로 쓴 계획이면 Hub 웹의 새 Story로 시작한다 |
+| `UPLOAD_STORY` | story-qa 형식이 아님(`## QA`가 없거나 예전 `## Verify`·`Understanding gate` 줄이 있음), `# Story:` 제목이 없음, 32768바이트가 넘음, QA 줄 모양이 틀림 | Story를 그 형식대로 고쳐 PL의 승인을 다시 받는다. kit 0.5 Story(`/story`로 쓴 계획)면 Hub 웹의 새 Story로 시작한다 |
 | `UPLOAD_TASKS` | Task 파일이 JSON이 아니거나 모양이 틀림, 그래프 오류(순환·같은 파일의 순서 없음) | 메시지대로 Task 파일을 고친다 |
 | `UPLOAD_COVERAGE` | Story의 M·Q가 어떤 Task에도 안 덮였거나, Task의 M을 그 Task의 Q가 확인하지 않음 | Task를 더하거나 `covers`와 확인 명령을 고친다 |
 | `UPLOAD_REPO` | 프로젝트가 Hub에 없거나, repo·기준 브랜치가 프로젝트와 다르거나, 이 Mac에 없는 repo | 프로젝트의 repo와 기준 브랜치를 쓴다. 이 Mac에 없는 repo는 `mac connect`로 받는다 |

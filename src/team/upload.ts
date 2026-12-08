@@ -91,8 +91,9 @@ export function storyRefs(text: string): { must: number[]; qa: { n: number; must
 
 /** What marks a Story written in the earlier format (with its G1 record lines): a `## Verify` section or a gate line. */
 const OLD_FORMAT = /^##\s+Verify\s*$|^Understanding gate\b/im;
-const REWRITE =
-  "pazmo-story-to-dev 플러그인의 /story-qa로 story-qa 형식(Goal·Decisions·MUST·OUT·QA, 맨 아래 Status·Owner)으로 다시 쓰고 승인받은 뒤 실행하세요.";
+/** What the command takes, and where a kit 0.5 Story goes instead (S2, E2): the Hub web's 새 Story. */
+const KIT_STORY = "kit 0.5 Story는 허브 웹의 새 Story에서 시작하세요.";
+const REWRITE = `이 명령은 옛 story-qa 형식(Goal·Decisions·MUST·OUT·QA, 맨 아래 Status·Owner)의 Story만 받습니다. ${KIT_STORY}`;
 /** The approval a story-qa Story carries: its last `Status:` line, under the `---` rule at the bottom. */
 const approved = (text: string) => {
   const status = [...text.matchAll(/^Status:[ \t]*(.*)$/gm)].at(-1)?.[1].trim() ?? "";
@@ -138,8 +139,8 @@ function coverageWords(detail: string, ids: string[]): string {
 
 /**
  * Every check of the upload that needs no Hub (K2, K3), as a plain UPLOAD_* refusal: the Story is a story-qa Story (a
- * Story in the earlier format, with `## Verify` or a gate line or without `## QA`, is refused with a pointer to
- * /story-qa), it is approved (its last `Status:` line reads `Approved`; H2 of story-format-story-qa: no record file is
+ * Story in the earlier format, with `## Verify` or a gate line or without `## QA`, as a kit 0.5 Story is, is refused
+ * saying the command takes only that shape and a kit 0.5 Story starts from the Hub web's 새 Story), it is approved (its last `Status:` line reads `Approved`; H2 of story-format-story-qa: no record file is
  * read, and the Task file's risk goes up as written), it has the story-qa shape (a `# Story:` title, each M once, each
  * Q once with targets that exist, each M named by a Q), the Task file's repos and base branches are the project's, each
  * Task's covered Qs have their checks, the graph passes the Hub's own `validateGraph` and `validateStoryVerify`, and
@@ -159,14 +160,14 @@ export function checkUpload(storyPath: string, tasksPath: string, project: Uploa
   if (bytes > LIMITS.storyBodyBytes)
     refuse("UPLOAD_STORY", `Story 글이 ${LIMITS.storyBodyBytes}바이트를 넘습니다(지금 ${bytes}바이트). 글을 줄이거나 Story를 나눈 뒤 다시 승인받으세요.`);
   if (OLD_FORMAT.test(body) || !/^##\s+QA\s*$/im.test(body))
-    refuse("UPLOAD_STORY", `이 Story는 story-qa 형식이 아닙니다(## QA 절이 없거나 ## Verify·Understanding gate 줄이 있습니다). ${REWRITE}`);
+    refuse("UPLOAD_STORY", `이 Story는 옛 story-qa 형식이 아닙니다(## QA 절이 없거나 ## Verify·Understanding gate 줄이 있습니다). ${REWRITE}`);
   const heading = body.split(/\r?\n/).find((line) => line.startsWith("# "));
   const title = heading?.slice(2).trim().replace(/^Story:/i, "").trim() ?? "";
   if (!title) refuse("UPLOAD_STORY", "Story 파일에 `# Story: <제목>` 줄이 없습니다. 맨 위에 제목 줄을 넣고 다시 승인받으세요.");
   if (title.length > LIMITS.titleMax)
     refuse("UPLOAD_STORY", `Story 제목이 ${LIMITS.titleMax}자를 넘습니다. 제목을 줄인 뒤 다시 승인받으세요.`);
 
-  // Local approval (H2): the person approved the Story with /story-qa and its Status line says so.
+  // Local approval (H2): the person approved the story-qa Story and its Status line says so.
   if (!approved(body))
     refuse(
       "UPLOAD_G1",
@@ -179,13 +180,13 @@ export function checkUpload(storyPath: string, tasksPath: string, project: Uploa
 
   // The story-qa Story shape: each M once, each Q once with targets that exist, each M named by a Q.
   const refs = storyRefs(body);
-  if (!refs.must.length) refuse("UPLOAD_STORY", "Story의 ## MUST에 `- M1.` 줄이 없습니다. story-qa 틀대로 MUST를 적고 다시 승인받으세요.");
+  if (!refs.must.length) refuse("UPLOAD_STORY", `Story의 ## MUST에 \`- M1.\` 줄이 없습니다. 옛 story-qa 형식대로 MUST를 적고 다시 승인받으세요. ${KIT_STORY}`);
   if (refs.bad.length)
     refuse(
       "UPLOAD_STORY",
       `Story의 QA 줄이 \`- Q1 [M1] (script). <시나리오>\` 모양이 아닙니다: ${refs.bad[0]} 대상은 M 번호·Unchanged·not shown, 실행 방식은 script·agent·person 중 하나로 고치고 다시 승인받으세요.`,
     );
-  if (!refs.qa.length) refuse("UPLOAD_STORY", "Story의 ## QA에 `- Q1 [M1] (script).` 줄이 없습니다. story-qa 틀대로 QA를 적고 다시 승인받으세요.");
+  if (!refs.qa.length) refuse("UPLOAD_STORY", `Story의 ## QA에 \`- Q1 [M1] (script).\` 줄이 없습니다. 옛 story-qa 형식대로 QA를 적고 다시 승인받으세요. ${KIT_STORY}`);
   const mustIds = new Set<number>();
   for (const m of refs.must) {
     if (m < 1 || mustIds.has(m)) refuse("UPLOAD_STORY", `Story의 M${m} 번호가 겹치거나 0입니다. M 번호를 1부터 하나씩 쓰고 다시 승인받으세요.`);
