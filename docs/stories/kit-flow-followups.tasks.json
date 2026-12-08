@@ -105,8 +105,10 @@
         "E6",
         "E7"
       ],
-      "status": "todo",
-      "commits": [],
+      "status": "built",
+      "commits": [
+        "4e09fbf"
+      ],
       "note": "src/hub/kit-plan-store.ts #executor (fixed at 이대로 시작 today) and shareNext; the old executor's Office must stop treating the share as its own (lease lost: KIT_GONE path in src/team/kit-lane.ts)."
     }
   ]
