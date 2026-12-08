@@ -690,7 +690,8 @@ export class KitPlanBoard {
       executor: { ...executor, pl: executor.id === plan.pl_member_id },
       stage: s.stage,
       turn: s.turn,
-      waitingOn: s.waiting_on,
+      // A share about to start over on another Office (S6c) waits on that Office, not on the PL, as on the board.
+      waitingOn: handover && ACTIVE.includes(s.stage) ? "office" : s.waiting_on,
       messages: this.#messages(s.id),
       plan: doc(s.plan_doc),
       review: doc(s.review_doc),
@@ -971,9 +972,10 @@ export class KitPlanBoard {
     });
   }
   /**
-   * S6c, E6, E7 (kit-flow-followups D8): the next lease of the link's member takes every share of the link's repo under
-   * way whose executor no longer runs the repo and whose successor (D14 over the owners now) is this member. A share
-   * still waiting for an earlier repo moves when its turn comes; a failed one after the PL's 다시 하기.
+   * S6c, E6, E7 (kit-flow-followups D8): the next lease call of the link's member (`shareNext`, or the heartbeat of a
+   * lease it keeps, which may wait on its PL for days) takes every share of the link's repo under way whose executor no
+   * longer runs the repo and whose successor (D14 over the owners now) is this member. A share still waiting for an
+   * earlier repo moves when its turn comes; a failed one after the PL's 다시 하기.
    */
   #adopt(l: Link) {
     const moving = this.#all<ShareRow & { plan_state: KitPlanState; pl_member_id: string; direct: number }>(
@@ -1003,6 +1005,8 @@ export class KitPlanBoard {
   shareHeartbeat(l: Link, holder: string, shareId: string, leaseId: string): { ok: true; turn: number; waitingOn: KitWaitingOn | null; work: KitShareRecord["work"] } {
     return transaction(this.#db, () => {
       const { share } = this.#heldShare(l, holder, shareId, leaseId);
+      // Not only `shareNext`: an Office whose lease waits on the PL only beats, and a share it took over would never move.
+      this.#adopt(l);
       this.#run("UPDATE hub_kit_shares SET heartbeat_at=? WHERE id=?", this.#now(), share.id);
       const work = share.stage === "accepted" ? "merge" : share.waiting_on === "office" ? "turn" : "wait";
       return { ok: true as const, turn: share.turn, waitingOn: share.waiting_on, work };

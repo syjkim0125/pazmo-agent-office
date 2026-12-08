@@ -448,7 +448,7 @@ test("S6c, E6: a share under way whose executor left the repo starts over on the
   w.store.removeOwner(w.admin, w.fe, w.b.id);
   let s = w.view(id).shares[0];
   assert.deepEqual(s.handover, { to: { id: w.c.id, name: "C", pl: false } });
-  assert.deepEqual([s.executor.id, s.stage, s.waitingOn], [w.c.id, "plan", "pl"]);
+  assert.deepEqual([s.executor.id, s.stage, s.waitingOn], [w.c.id, "plan", "office"], "it waits on C's Office, not on the PL");
   assert.deepEqual(s.actions, { send: false, approve: false, review: false, retry: false });
   assert.throws(() => w.kitPlans.approvePlan(w.pl, s.id, 2, s.plan.hash), code("STATE"));
   assert.throws(() => w.kitPlans.send(w.pl, s.id, 2, "하단에."), code("STATE"));
@@ -482,6 +482,47 @@ test("S6c, E6: a share under way whose executor left the repo starts over on the
   w.kitPlans.report(cFe, H2, s.id, next.leaseId, 3, { stage: "talking", request: "/story 발급 버튼", message: "Q1?" });
   assert.deepEqual([w.view(id).shares[0].stage, w.view(id).shares[0].actions.send], ["talking", true]);
   assert.equal(w.kitPlans.shareNext(cFe, H2).share.restarts, 1);
+});
+
+test("S6c, E6, S5a: the successor's Office keeping a lease that waits on its PL takes the share over at its heartbeat, then it waits behind that plan", () => {
+  const w = world();
+  for (const r of [w.be, w.fe]) w.store.removeOwner(w.admin, r, w.admin.id);
+  // P1 (직접 수행): the PL's Office runs its app-fe and waits on the PL there, keeping the lease with heartbeats.
+  const p1 = w.running(true, "쿠폰 발급 <A>");
+  w.tick(1);
+  const p2 = w.running(false, "쿠폰 만료 알림");
+  const held = w.kitPlans.shareNext(w.links.plFe, H);
+  assert.equal(held.share.planId, p1);
+  w.kitPlans.report(w.links.plFe, H, held.share.shareId, held.leaseId, 1, { stage: "talking", request: "/story 발급 버튼", message: "Q1?" });
+  assert.equal(w.kitPlans.shareHeartbeat(w.links.plFe, H, held.share.shareId, held.leaseId).work, "wait");
+  // P2's app-fe under way with B, waiting on the PL.
+  const lease = w.kitPlans.shareNext(w.links.bFe, H2);
+  assert.equal(lease.share.planId, p2);
+  w.kitPlans.report(w.links.bFe, H2, lease.share.shareId, lease.leaseId, 1, { stage: "talking", request: "/story 만료 알림", message: "Q1. 언제?" });
+
+  // B leaves app-fe: the PL (its only owner now) takes it over. Until the PL's Office calls, it waits on that Office.
+  w.store.removeOwner(w.admin, w.fe, w.b.id);
+  const s2 = () => w.view(p2).shares[0];
+  assert.deepEqual([s2().executor.id, s2().stage, s2().waitingOn, s2().behind], [w.pl.id, "talking", "office", null]);
+  assert.deepEqual(s2().handover, { to: { id: w.pl.id, name: "PL", pl: true } });
+
+  // The PL's Office only beats its P1 lease (it waits on the PL): that call takes P2's share over.
+  const beat = w.kitPlans.shareHeartbeat(w.links.plFe, H, held.share.shareId, held.leaseId);
+  assert.deepEqual([beat.turn, beat.waitingOn, beat.work], [1, "pl", "wait"], "its own lease is unchanged");
+  const s = s2();
+  assert.deepEqual(
+    [s.executor.id, s.stage, s.turn, s.waitingOn, s.leased, s.handover],
+    [w.pl.id, "starting", 2, "office", false, null],
+  );
+  const last = s.messages.at(-1);
+  assert.deepEqual([last.author, last.kind, last.text, last.turn], ["office", "handover", "담당이 바뀌어 PL Office에서 처음부터 다시 시작합니다.", 2]);
+  // Now it waits behind P1, whose share the same Office holds (S5a).
+  for (const who of [w.pl, w.b, w.c]) assert.deepEqual(w.view(p2, who).shares[0].behind, { planId: p1, title: "쿠폰 발급 <A>" });
+  assert.deepEqual(w.events(p2).filter((e) => e.kind === "restarted").map((e) => JSON.parse(e.detail)), [{ repo: "app-fe", from: w.b.id, to: w.pl.id }]);
+  assert.throws(() => w.kitPlans.shareHeartbeat(w.links.bFe, H2, s.id, lease.leaseId), code("NOT_YOURS"));
+  // Another beat moves nothing again.
+  w.kitPlans.shareHeartbeat(w.links.plFe, H, held.share.shareId, held.leaseId);
+  assert.deepEqual([s2().messages.length, s2().turn], [s.messages.length, 2]);
 });
 
 test("S6c, E7: no one owns the repo: the share says so; an owner set later takes it as in E6; a share not started only changes its executor", () => {

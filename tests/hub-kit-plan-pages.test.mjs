@@ -417,6 +417,8 @@ test("S6c, E6, E7: the executor left the repo: the box names the new owner's Off
   let text = await w.page(id);
   assert.ok(!text.includes("계획 승인</button>") && !text.includes("보내기</button>"), "the PL's answers wait for the new session");
   assert.ok(!text.includes("kit가 계획을 썼습니다. 읽고"));
+  assert.ok(text.includes('<span class="pill run">계획 승인 대기</span>'), "the pill asks nothing of the PL");
+  assert.ok(!text.includes('<span class="pill need">계획 승인 대기</span>'));
   // The PL's Office takes it: a fresh session; the words already said stay, then the Hub's line.
   k.shareNext(w.plBe, H);
   text = await w.page(id);
