@@ -79,8 +79,10 @@
       "serves": [
         "E4"
       ],
-      "status": "todo",
-      "commits": [],
+      "status": "built",
+      "commits": [
+        "61c2a49"
+      ],
       "note": "src/runners/repo-split.ts:21 HANGUL check (D24)."
     },
     {
