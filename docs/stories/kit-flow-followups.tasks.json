@@ -7,7 +7,7 @@
       "rounds": 0
     },
     "E2": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E3": {
@@ -15,8 +15,9 @@
       "rounds": 0
     },
     "E4": {
-      "status": "todo",
-      "rounds": 0
+      "status": "passed",
+      "rounds": 0,
+      "note": "model step replaced by a fixed output, as the plan says"
     },
     "E5": {
       "status": "todo",
@@ -54,7 +55,7 @@
       "serves": [
         "E2"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "d69af58"
       ],
@@ -79,7 +80,7 @@
       "serves": [
         "E4"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "61c2a49"
       ],
