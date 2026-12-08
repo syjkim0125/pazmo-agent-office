@@ -3,7 +3,7 @@
   "base": "7035ca5",
   "examples": {
     "E1": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E2": {
@@ -11,7 +11,7 @@
       "rounds": 0
     },
     "E3": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E4": {
@@ -20,19 +20,19 @@
       "note": "model step replaced by a fixed output, as the plan says"
     },
     "E5": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E6": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E7": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E8": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     }
   },
@@ -43,7 +43,7 @@
       "serves": [
         "E1"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "35ce3a5"
       ],
@@ -68,7 +68,7 @@
         "E3",
         "E8"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "6c81664"
       ],
@@ -92,7 +92,7 @@
       "serves": [
         "E5"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "5ae782a"
       ],
@@ -107,9 +107,10 @@
       ],
       "status": "built",
       "commits": [
-        "4e09fbf"
+        "4e09fbf",
+        "39091d3"
       ],
-      "note": "src/hub/kit-plan-store.ts #executor (fixed at 이대로 시작 today) and shareNext; the old executor's Office must stop treating the share as its own (lease lost: KIT_GONE path in src/team/kit-lane.ts)."
+      "note": "src/hub/kit-plan-store.ts #executor (fixed at 이대로 시작 today) and shareNext; the old executor's Office must stop treating the share as its own (lease lost: KIT_GONE path in src/team/kit-lane.ts). Review fixes R1 (view waitingOn during a handover) and R2 (the heartbeat also adopts) in 39091d3; E5, E6, E7 rerun after them."
     }
   ]
 }
