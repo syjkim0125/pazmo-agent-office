@@ -92,8 +92,10 @@
       "serves": [
         "E5"
       ],
-      "status": "todo",
-      "commits": [],
+      "status": "built",
+      "commits": [
+        "5ae782a"
+      ],
       "note": "src/hub/kit-plan-store.ts shareNext (one share per Office, D29); src/hub/kit-plan-pages.ts share box."
     },
     {
