@@ -54,8 +54,10 @@
       "serves": [
         "E2"
       ],
-      "status": "todo",
-      "commits": [],
+      "status": "built",
+      "commits": [
+        "d69af58"
+      ],
       "note": "src/team/upload.ts:95 and its other refusal sentences; tests/hub-upload-office.test.mjs asserts the guide text."
     },
     {
