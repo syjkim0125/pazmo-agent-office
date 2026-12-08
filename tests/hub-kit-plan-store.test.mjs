@@ -354,6 +354,36 @@ test("a failed turn waits for the PL's retry; the answers written stay (quality 
   assert.equal(rec.input, null);
 });
 
+test("S1a, E1: a turn's earlier kit messages are kept in order before its last, each exact; an older Office's report still works", () => {
+  const w = world();
+  const id = w.running();
+  const lease = w.kitPlans.shareNext(w.links.bFe, H);
+  const report = (turn, r) => w.kitPlans.report(w.links.bFe, H, lease.share.shareId, lease.leaseId, turn, r);
+  const line = "작은 작업(바로 진행): 버튼 없음 → 버튼 있음  \n";
+  // What the Hub refuses leaves the share as it was.
+  assert.throws(() => report(1, { stage: "failed", reason: "멈춤", before: [line] }), code("INVALID"), "never without the last message");
+  assert.throws(() => report(1, { stage: "talking", message: "m", before: line }), code("INVALID"));
+  assert.throws(() => report(1, { stage: "talking", message: "m", before: [line, " "] }), code("INVALID"), "no blank message");
+  assert.throws(() => report(1, { stage: "talking", message: "m", before: Array(KIT_PLAN_LIMITS.kitBeforeMax + 1).fill("x") }), code("INVALID"));
+  const half = "x".repeat(KIT_PLAN_LIMITS.kitBeforeBytes / 2);
+  assert.throws(() => report(1, { stage: "talking", message: "m", before: [half, half, "x"] }), code("INVALID"), "past the bytes in all");
+  assert.deepEqual(w.view(id).shares[0].messages, []);
+  // An Office before S1a sends its last message only, as before.
+  report(1, { stage: "talking", message: "Q1?", request: "/story 쿠폰" });
+  w.kitPlans.send(w.pl, lease.share.shareId, 1, "진행하세요.");
+  w.kitPlans.shareNext(w.links.bFe, H);
+  report(2, { stage: "talking", before: [line, "테스트를 돌립니다."], message: "보고: 버튼을 넣었습니다." });
+  assert.deepEqual(w.view(id).shares[0].messages.map((m) => [m.turn, m.author, m.kind, m.text]), [
+    [1, "office", "request", "/story 쿠폰"],
+    [1, "kit", "kit", "Q1?"],
+    [2, "pl", "answer", "진행하세요."],
+    [2, "kit", "kit", line],
+    [2, "kit", "kit", "테스트를 돌립니다."],
+    [2, "kit", "kit", "보고: 버튼을 넣었습니다."],
+  ]);
+  assert.deepEqual(w.events(id).filter((e) => e.kind === "kit_messages").map((e) => JSON.parse(e.detail)), [{ turn: 1, count: 1 }, { turn: 2, count: 3 }]);
+});
+
 test("the executor's Mac off: the lease ends and the Office takes it again when it is back (E9)", () => {
   const w = world();
   const id = w.running();

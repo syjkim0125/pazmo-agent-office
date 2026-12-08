@@ -13,8 +13,8 @@
  *   work copy read-write at /work/<folder>, earlier repos read-only at /prev, the session home read-write, no docker
  *   socket and no GitHub login or token (D2). Before the turn, claude's own hook listing must hold only the kit's hooks;
  *   then claude runs `/pazmo-story-to-dev:story <request>` (first turn) or `--resume` with the PL's message, with
- *   `bypassPermissions` and only the kit plugin and builtins (D9). The turn's last assistant message and the stage read
- *   from the kit's files (D5) come back, with a time limit and a reason the PL can read on failure.
+ *   `bypassPermissions` and only the kit plugin and builtins (D9). The turn's assistant messages (its last, and the ones
+ *   before it in order) and the stage read from the kit's files (D5) come back, with a time limit and a reason the PL can read on failure.
  * - Every turn ends by removing its containers and network; the session folder stays. `cleanup` removes what a turn
  *   of the share left behind (an Office stopped mid-turn).
  *
@@ -148,6 +148,8 @@ export type KitTurnResult = {
   ended: boolean;
   /** The kit's last message of the turn, verbatim (empty when it said nothing). */
   message: string;
+  /** The kit's messages of the turn before its last, in order, each verbatim (S1a); absent or empty when none. */
+  before?: string[];
   /** What the Office itself sent the kit this turn (the first request), else null. */
   request: string | null;
   /** D5, read from the kit's files after the turn; `failed` when the turn did not end normally. */
@@ -907,13 +909,13 @@ export function createKitSessions(c: KitSessionConfig) {
         await (reading ?? Promise.resolve());
       }
       if (!run.ended) {
-        result = out(run.code ?? "KIT_TURN_FAILED", run.reason ?? "kit 세션이 차례를 끝내지 못했습니다.", { message: run.message, request });
+        result = out(run.code ?? "KIT_TURN_FAILED", run.reason ?? "kit 세션이 차례를 끝내지 못했습니다.", { message: run.message, before: run.before, request });
       } else {
         // F6 needs to know whether the kit left its work committed: git runs in the kit's own container, never in
         // the Office's (D25).
         const clean = await workTreeClean(c.docker, handle);
         const read = readKitStage(work, state.baseline, { base: state.base, clean, report: run.message });
-        result = { ended: true, message: run.message, request, ...read, code: null, reason: null };
+        result = { ended: true, message: run.message, before: run.before, request, ...read, code: null, reason: null };
         if (Buffer.byteLength(run.message) > KIT_PLAN_LIMITS.kitMessageBytes)
           result = out("KIT_MESSAGE_TOO_LARGE", "kit의 마지막 말이 허브가 받는 크기(128 KiB)를 넘습니다.", { request, ...read, stage: "failed" });
       }
@@ -1115,11 +1117,12 @@ const STOP_WORDS: Record<string, string> = {
 };
 
 /** One kit turn's claude, watched like a role run (claude-controller.ts): the init first, hooks the kit's only, a
- * time limit; the main thread's last message and claude's result. */
+ * time limit; the main thread's last message (claude's result when it gives one), and its messages before that in
+ * order (S1a: small work's 작은 작업 line comes before its report). */
 function superviseTurn(
   child: ChildProcessWithoutNullStreams,
   o: { prompt: string; timeoutMs: number; signal?: AbortSignal; kitVersion: string; hooks: KitHook[]; sessionId: string; onSession?: () => void },
-): Promise<{ ended: boolean; message: string; code: string | null; reason: string | null; sawSession: boolean }> {
+): Promise<{ ended: boolean; message: string; before: string[]; code: string | null; reason: string | null; sawSession: boolean }> {
   // `sawSession`: claude opened this session and went on to the prompt (an assistant message or a result after a
   // passed init), so the session exists to resume. A claude stopped at its init has started nothing.
   return new Promise((resolve) => {
@@ -1128,6 +1131,8 @@ function superviseTurn(
     let detail: string | null = null;
     let sawInit = false;
     let sawSession = false;
+    /** The main thread's messages with words, in order; the last stands for the turn's last message. */
+    const said: string[] = [];
     let last = "";
     let result: Record<string, unknown> | null = null;
     let afterResult = false;
@@ -1187,7 +1192,10 @@ function superviseTurn(
             .map((b: { text: string }) => b.text)
             .join("\n");
           refusal = typeof e.error === "string" && /^[a-z_]{1,40}$/.test(e.error) ? { kind: e.error, message: text } : null;
-          if (text.trim()) last = text;
+          if (text.trim()) {
+            last = text;
+            said.push(text);
+          }
         }
         if (e?.type === "result") {
           result = e;
@@ -1204,14 +1212,15 @@ function superviseTurn(
       const r = result as { subtype?: unknown; is_error?: unknown; result?: unknown } | null;
       const ended = !error && exitCode === 0 && !afterResult && r?.subtype === "success" && r.is_error === false;
       const message = ended && typeof r?.result === "string" && r.result.trim() ? r.result : last;
-      if (ended) return resolve({ ended, message, code: null, reason: null, sawSession });
+      const before = said.slice(0, -1);
+      if (ended) return resolve({ ended, message, before, code: null, reason: null, sawSession });
       const code = error ?? (refusal ? `CLAUDE_${refusal.kind.toUpperCase()}` : "KIT_TURN_FAILED");
       const words =
         STOP_WORDS[code] ??
         (refusal
           ? `claude가 차례를 거절했습니다(${refusal.kind}): ${refusal.message.slice(0, 500)}`
           : `kit 세션이 차례를 끝내지 못했습니다(종료 코드 ${exitCode ?? "없음"}).`);
-      resolve({ ended: false, message, code, reason: detail ? `${words} (${detail})` : words, sawSession });
+      resolve({ ended: false, message, before, code, reason: detail ? `${words} (${detail})` : words, sawSession });
     });
     child.stdin.end(o.prompt);
   });

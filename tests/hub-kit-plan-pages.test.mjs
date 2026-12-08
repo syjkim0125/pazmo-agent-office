@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { startTestHub } from "./hub-fixture.mjs";
 import { KitPlanBoard } from "../src/hub/kit-plan-store.ts";
+import { KIT_REPORT_DOC_PATH } from "../src/hub/kit-plan-protocol.ts";
 import { MAC_OFFLINE_MS } from "../src/hub/store.ts";
 
 // The hubs these tests start never look for the kit on the network (hub-story-runs-on-kit D10).
@@ -315,6 +316,28 @@ test("E3–E5, H5: the kit's words verbatim, the answer box and the buttons for 
   const fe = w.view(id).shares[1];
   assert.equal(fe.stage, "starting");
   assert.ok(text.includes('<h3 id="share-' + fe.id + '">2. app-fe</h3><p><span class="pill run">시작 대기</span></p>'));
+});
+
+test("S1a, E1: every kit message of a turn shows in the share box in order, each as the kit wrote it", async (t) => {
+  const w = await world(t);
+  const id = w.running();
+  const run = office(w, w.linkOf(w.c, w.be));
+  const line = `작은 작업(바로 진행): 쿠폰 버튼 없음 → 쿠폰 버튼 있음 ${EVIL}`;
+  const report = "보고: 버튼을 넣고 테스트를 돌렸습니다.";
+  run.report(1, {
+    stage: "review",
+    request: "/story 쿠폰",
+    before: [line, "테스트를 돌립니다."],
+    message: report,
+    review: { path: KIT_REPORT_DOC_PATH, text: report },
+  });
+  const text = await w.page(id);
+  const said = (t) => `<li class="kit"><p class="kitwho">kit<span class="muted"> · 방금</span></p><div class="kittext">${t}</div></li>`;
+  const at = [said(line.replace(EVIL, SAFE)), said("테스트를 돌립니다."), said(report)].map((part) => text.indexOf(part));
+  assert.ok(at.every((i) => i > 0), "each message its own entry, escaped");
+  assert.deepEqual([...at].sort((a, b) => a - b), at, "in the kit's order");
+  assert.ok(!text.includes(EVIL));
+  assert.ok(text.includes("kit의 최종 리뷰입니다."), "the stage and the PL's forms as before");
 });
 
 test("a share button acts only on its own plan's shares: another plan's share is answered as unknown and stays as it was (R6)", async (t) => {

@@ -13,7 +13,7 @@ import type { PullRequest } from "./pr.ts";
 /**
  * hub-story-runs-on-kit T7: the executor Office's kit lane. A share of a kit plan is one kit session in one repo
  * (kit-session.ts runs its turns); this lane is what leases it from the Hub, keeps the lease, runs a turn whenever the
- * share waits on the Office, reports the kit's message and stage, and after the PL's 수락 pushes the kit branch and
+ * share waits on the Office, reports the kit's messages and stage, and after the PL's 수락 pushes the kit branch and
  * merges it into the repo's base branch (D7). While a turn runs, it tells the Hub once when the kit's files show it
  * building (E4), so the share's box says 만들고 확인 before the turn ends.
  *
@@ -96,6 +96,24 @@ export function kitNudge(share: KitShareRecord): string {
 }
 
 /**
+ * The kit's messages of a turn before its last that go to the Hub (S1a, kit-flow-followups D2): from the first, in
+ * order, as many whole messages as fit the Hub's limits (KIT_PLAN_LIMITS.kitBeforeMax and kitBeforeBytes); the ones
+ * after the first that does not fit are left out, so what the box shows has no gap. Empty ones are never sent.
+ */
+export function kitBefore(said: readonly string[] | undefined): string[] {
+  const out: string[] = [];
+  let total = 0;
+  for (const text of said ?? []) {
+    if (!text.trim()) continue;
+    const size = Buffer.byteLength(text, "utf8");
+    if (out.length >= KIT_PLAN_LIMITS.kitBeforeMax || size > KIT_PLAN_LIMITS.kitMessageBytes || total + size > KIT_PLAN_LIMITS.kitBeforeBytes) break;
+    out.push(text);
+    total += size;
+  }
+  return out;
+}
+
+/**
  * The Hub's report of one turn, from what the runner read (D5, F6). Only in the turn the PL's 수락 started does a
  * share become `accepted`: when the kit marked its review file Accepted, or when its final review was its report (no
  * review file, F6). The kit's own Accepted in any other turn is reported as `review`: the PL's call decides (D16).
@@ -104,18 +122,21 @@ export function kitReport(share: KitShareRecord, r: KitTurnResult, nudge: string
   const reached = r.ended || r.message.trim() !== "";
   const request = reached ? (r.request ?? nudge ?? undefined) : undefined;
   const asked = request === undefined ? {} : { request };
+  // The kit's earlier words of the turn go with its last ones (S1a), never without them.
+  const sent = kitBefore(r.before);
+  const said = (message: string) => ({ ...(sent.length ? { before: sent } : {}), message });
   if (!r.ended)
-    return { stage: "failed", reason: reasonOf(r.reason ?? "kit 차례를 마치지 못했습니다. 다시 시도하세요.", r.code), ...(r.message.trim() ? { message: r.message } : {}), ...asked };
+    return { stage: "failed", reason: reasonOf(r.reason ?? "kit 차례를 마치지 못했습니다. 다시 시도하세요.", r.code), ...(r.message.trim() ? said(r.message) : {}), ...asked };
   if (!r.message.trim() || r.stage === "failed") return { stage: "failed", reason: SILENT, ...asked };
   const accepting = share.stage === "review" && share.cause === "pl" && share.input?.kind === "accept";
   const reported = r.review?.path === KIT_REPORT_DOC_PATH;
   const plan = r.plan ? { plan: r.plan } : {};
   if (accepting && (r.stage === "accepted" || (r.stage === "review" && reported))) {
-    if (!r.commit) return { stage: "failed", reason: NO_COMMIT, message: r.message, ...asked };
+    if (!r.commit) return { stage: "failed", reason: NO_COMMIT, ...said(r.message), ...asked };
     // A review the kit reported in words stays as the PL accepted it: this turn's words are not a review.
-    return { stage: "accepted", message: r.message, commit: r.commit, ...plan, ...(r.review && !reported ? { review: r.review } : {}), ...asked };
+    return { stage: "accepted", ...said(r.message), commit: r.commit, ...plan, ...(r.review && !reported ? { review: r.review } : {}), ...asked };
   }
-  return { stage: r.stage === "accepted" ? "review" : r.stage, message: r.message, ...plan, ...(r.review ? { review: r.review } : {}), ...asked };
+  return { stage: r.stage === "accepted" ? "review" : r.stage, ...said(r.message), ...plan, ...(r.review ? { review: r.review } : {}), ...asked };
 }
 
 type Held = { lane: KitLaneRepo; shareId: string; leaseId: string; turn: number; work: KitShareRecord["work"] };
@@ -269,6 +290,9 @@ export function createKitLane(c: KitLaneConfig): KitLane {
     // A cut turn (cancel, another Office, a stop) sends nothing.
     if (signal.aborted) return;
     const report = kitReport(s, r, nudge);
+    const kept = report.message === undefined ? 0 : (report.before?.length ?? 0) + 1;
+    const all = r.message.trim() ? (r.before ?? []).filter((t) => t.trim()).length + 1 : 0;
+    log(`team: ${name(s)}: turn ${s.turn} passes ${kept} kit message(s)${all > kept ? `, ${all - kept} left out past the Hub's limits` : ""}`);
     let pushed: { branch: string; commit: string } | undefined;
     if (report.stage === "accepted") {
       // The branch goes up before the Hub hears of the acceptance: the next share's Office fetches this commit (F5).

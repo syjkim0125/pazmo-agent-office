@@ -4,9 +4,9 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { KitPlanBoard } from "../src/hub/kit-plan-store.ts";
-import { KIT_REPORT_DOC_PATH } from "../src/hub/kit-plan-protocol.ts";
+import { KIT_PLAN_LIMITS, KIT_REPORT_DOC_PATH } from "../src/hub/kit-plan-protocol.ts";
 import { fetchKitBundle, isAncestor, pushKitBranch } from "../src/team/branch.ts";
-import { createKitLane, createKitPublish, kitBranchName, kitNudge, kitReport, kitRepoUrl } from "../src/team/kit-lane.ts";
+import { createKitLane, createKitPublish, kitBefore, kitBranchName, kitNudge, kitReport, kitRepoUrl } from "../src/team/kit-lane.ts";
 import { gitOrigins } from "./git-fixture.mjs";
 import { setup } from "./hub-story-fixture.mjs";
 
@@ -290,6 +290,33 @@ test("kitReport: the kit's own Accepted outside the PL's 수락 is a review; a s
   assert.deepEqual(cut, { stage: "failed", reason: "kit 세션이 시간 안에 차례를 끝내지 못해 멈췄습니다.\nTIMEOUT" }, "first line for the PL, then the code; no request claude never got");
   // The Office's own words go with a turn that did not start from the PL.
   assert.equal(kitReport(share({ cause: "retry", input: null, stage: "talking" }), ended("talking", "이어서 합니다."), "nudge").request, "nudge");
+});
+
+test("S1a, E1: the kit's earlier words of a turn reach the Hub in order before its report, each verbatim", async () => {
+  const line = "작은 작업(바로 진행): 쿠폰 버튼 없음 → 쿠폰 버튼 있음";
+  const w = world({ turns: [ended("talking", "보고: 버튼을 넣었습니다.", { before: [line, "  ", "테스트를 돌립니다."] })] });
+  await w.lane.tick();
+  await until(() => !w.lane.active(), "the turn's report");
+  assert.deepEqual(w.fe().messages.filter((m) => m.author === "kit").map((m) => [m.turn, m.text]), [
+    [1, line], [1, "테스트를 돌립니다."], [1, "보고: 버튼을 넣었습니다."],
+  ]);
+  assert.ok(w.logs.some((l) => /turn 1 passes 3 kit message\(s\)$/.test(l)), w.logs.join("\n"));
+});
+
+test("kitReport and kitBefore: earlier words go only with the last ones, from the first, within the Hub's limits", () => {
+  const share = (over = {}) => ({ stage: "talking", cause: "pl", input: { kind: "answer", text: "a" }, turn: 2, messages: [], ...over });
+  assert.deepEqual(kitReport(share(), ended("talking", "끝", { before: ["하나", "둘"] }), null), { stage: "talking", before: ["하나", "둘"], message: "끝" });
+  assert.deepEqual(kitReport(share(), ended("talking", "끝", { before: [] }), null), { stage: "talking", message: "끝" });
+  // A failed turn keeps what the kit said; a silent one has nothing to show.
+  const cut = kitReport(share(), { ...ended("failed", "멈춘 말", { before: ["앞 말"] }), ended: false, code: "TIMEOUT", reason: "r" }, null);
+  assert.deepEqual([cut.stage, cut.before, cut.message], ["failed", ["앞 말"], "멈춘 말"]);
+  assert.equal(kitReport(share(), ended("talking", " ", { before: ["앞 말"] }), null).before, undefined);
+  // The limits: whole messages from the first; none after the first that does not fit, so there is no gap.
+  const big = "가".repeat(Math.floor(KIT_PLAN_LIMITS.kitBeforeBytes / 3 / 2));
+  assert.deepEqual(kitBefore([big, big, big, "끝"]), [big, big], "past the bytes");
+  assert.deepEqual(kitBefore(["a", "x".repeat(KIT_PLAN_LIMITS.kitMessageBytes + 1), "b"]), ["a"], "one too long for the Hub");
+  assert.equal(kitBefore(Array.from({ length: KIT_PLAN_LIMITS.kitBeforeMax + 5 }, (_, i) => `m${i}`)).length, KIT_PLAN_LIMITS.kitBeforeMax);
+  assert.deepEqual(kitBefore(undefined), []);
 });
 
 test("kitNudge: after a retry the kit gets the PL's words of the turn that did not finish", () => {

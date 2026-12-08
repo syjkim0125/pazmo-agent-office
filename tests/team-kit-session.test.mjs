@@ -516,6 +516,34 @@ test("F6: small work's committed turn is its final review, the kit's report as i
   assert.equal(existsSync(join(root, "team", "kit-sessions", "share-1")), false);
 });
 
+test("S1a, E1: a turn gives every main-thread kit message in order, its report last; the stage reads as before", async (t) => {
+  const { root, w, sessions, fake } = setup(t);
+  const s = share({ position: 1 });
+  await sessions.prepare(s);
+  fake.setMode("talk");
+  const talk = await sessions.runTurn(s, null);
+  assert.deepEqual(talk.before, [], "a turn with one message has nothing before it");
+  fake.setMode("small-said");
+  const small = await sessions.runTurn(s, "진행하세요");
+  assert.equal(small.ended, true, small.reason);
+  assert.deepEqual(
+    small.before,
+    ["작은 작업(바로 진행): 로그인 버튼이 없음 → 로그인 버튼이 있음", "테스트를 돌립니다. <b>&</b>"],
+    "in order, verbatim; no subagent's words, no tool call, no blank message",
+  );
+  assert.equal(small.message, "kit says (small-said)");
+  // F6 as before: the final review is the turn's last message only.
+  assert.equal(small.stage, "review");
+  assert.deepEqual(small.review, { path: KIT_REPORT_DOC_PATH, text: "kit says (small-said)" });
+  assert.equal(small.commit, w.git(join(root, "team", "kit-sessions", "share-1", "work"), "rev-parse", "HEAD").trim());
+  // A turn that fails keeps what the kit said before its last words.
+  fake.setMode("refused");
+  const refused = await sessions.runTurn(s, "계속");
+  assert.equal(refused.ended, false);
+  assert.equal(refused.message, "limit reached");
+  assert.deepEqual(refused.before, ["kit says (refused)"]);
+});
+
 test("E4: while a turn runs, small work and the direct lane are told as building once; a plan for approval is not", async (t) => {
   const { sessions, fake } = setup(t, { progressMs: 50 });
   const s = share({ position: 1 });

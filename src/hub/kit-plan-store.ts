@@ -258,6 +258,15 @@ function exactText(value: unknown, max: number, what: string): string {
     invalid(`${what}은(는) 비어 있지 않고 ${max}바이트 이하여야 합니다.`);
   return value as string;
 }
+/** The kit's earlier messages of a turn (`KitShareReport.before`): in order, each exact, within their limits; only
+ * with the turn's last message. */
+function beforeOf(value: unknown, withMessage: boolean): string[] {
+  if (!withMessage) return invalid("before는 kit의 말(message)과 함께만 보낼 수 있습니다.");
+  if (!Array.isArray(value) || value.length > L.kitBeforeMax) return invalid(`before는 ${L.kitBeforeMax}개 이하의 배열이어야 합니다.`);
+  const texts = value.map((v) => exactText(v, L.kitMessageBytes, "kit의 앞선 말"));
+  if (texts.reduce((n, t) => n + bytes(t), 0) > L.kitBeforeBytes) invalid(`before는 모두 합쳐 ${L.kitBeforeBytes}바이트 이하여야 합니다.`);
+  return texts;
+}
 /** A kit file: a repo-relative path without `..`, and its exact text. */
 function docOf(value: unknown, what: string): KitDoc {
   if (!isObject(value)) return invalid(`${what}는 {path, text} 객체여야 합니다.`);
@@ -875,8 +884,9 @@ export class KitPlanBoard {
   }
 
   /**
-   * One turn's outcome, for the turn the Office ran (another turn is STALE). The kit's message and any request the
-   * Office sent are stored verbatim; the stage is the Office's reading of the kit's files (D5). A turn that ends in
+   * One turn's outcome, for the turn the Office ran (another turn is STALE). Any request the Office sent, then the
+   * kit's messages of the turn (its earlier ones in order, then its last), are stored verbatim; the stage is the
+   * Office's reading of the kit's files (D5). A turn that ends in
    * `talking`, `plan`, `building` or `review` passes the turn to the PL. `accepted` is taken only in the turn the
    * PL's 수락 started, from `review`, with the kit branch head: the next share then starts (E5), or the plan is done.
    * `failed` ends the lease until the PL retries.
@@ -891,6 +901,7 @@ export class KitPlanBoard {
       const stage = r.stage as KitShareReport["stage"];
       const request = r.request === undefined ? null : exactText(r.request, L.kitMessageBytes, "Office가 보낸 요청");
       const message = r.message === undefined && stage === "failed" ? null : exactText(r.message, L.kitMessageBytes, "kit의 말");
+      const before = r.before === undefined ? [] : beforeOf(r.before, message !== null);
       const planDoc = r.plan === undefined ? null : docOf(r.plan, "계획");
       const reviewDoc = r.review === undefined ? null : docOf(r.review, "최종 리뷰");
       if (stage === "plan" && !planDoc) invalid("plan 단계에는 계획 파일(plan)이 있어야 합니다.");
@@ -899,7 +910,12 @@ export class KitPlanBoard {
       if (planDoc) set.plan_doc = JSON.stringify(planDoc);
       if (reviewDoc) set.review_doc = JSON.stringify(reviewDoc);
       if (request !== null) this.#message(share, share.turn, "office", "request", request, null);
-      if (message !== null) this.#message(share, share.turn, "kit", "kit", message, null);
+      for (const text of before) this.#message(share, share.turn, "kit", "kit", text, null);
+      if (message !== null) {
+        this.#message(share, share.turn, "kit", "kit", message, null);
+        // Success after launch: how many kit messages one turn passed on.
+        this.#event(plan.id, share.id, l.member.id, "kit_messages", JSON.stringify({ turn: share.turn, count: before.length + 1 }));
+      }
       if (stage === "failed") {
         const reason = plText(r.reason, L.failureMax, `실패 이유는 1~${L.failureMax}자여야 합니다.`);
         this.#setShare(share, { ...set, stage: "failed", failure: JSON.stringify({ reason, from: share.stage }), waiting_on: null, ...LEASE_CLEARED });

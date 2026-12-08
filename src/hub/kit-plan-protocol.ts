@@ -30,6 +30,9 @@ export const KIT_PLAN_LIMITS = {
   plTextMax: 4000,
   /** The kit's message of a turn, and the request the Office itself sent it, kept exactly. */
   kitMessageBytes: 131072,
+  /** The kit's messages of a turn before its last (`KitShareReport.before`): at most this many, this many bytes in all. */
+  kitBeforeMax: 200,
+  kitBeforeBytes: 131072,
   /** A plan or final review file the kit wrote, kept exactly. */
   docBytes: 262144,
   docPathMax: 300,
@@ -92,14 +95,17 @@ export type KitSplitLease = { leaseId: string; revision: number; plan: KitSplitR
 
 /**
  * One turn's outcome from the executor's Office. `message` is the kit's last message, verbatim (required unless the
- * stage is `failed`); `request` what the Office itself sent the kit this turn, when the turn did not start from a PL
- * message. `plan` and `review` are the kit's plan and final review files (required with `plan` and `review`; when
- * given with another stage they replace the stored text). `commit` is the kit branch head (required with `accepted`);
+ * stage is `failed`); `before` the kit's earlier messages of the same turn, in order, each verbatim (only with
+ * `message`; an older Office sends none and an older Hub ignores them: kit-flow-followups D1); `request` what the
+ * Office itself sent the kit this turn, when the turn did not start from a PL message. `plan` and `review` are the
+ * kit's plan and final review files (required with `plan` and `review`; when given with another stage they replace the
+ * stored text). `commit` is the kit branch head (required with `accepted`);
  * `reason` why the turn failed (required with `failed`).
  */
 export type KitShareReport = {
   stage: KitReportStage;
   message?: string;
+  before?: string[];
   request?: string;
   plan?: KitDoc;
   review?: KitDoc;
