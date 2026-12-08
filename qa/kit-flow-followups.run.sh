@@ -11,7 +11,7 @@
 #       Korean one; a repo not in the plan; an empty line. qa/kit-flow-followups.sh then reads the plan pages as the PL
 #       and sends 이대로 시작 with the English line changed.
 #   Test passwords are random, kept in the temp folder and never printed.
-# Needs an agent: none
+# Needs an agent: E1, E3, E5, E6, E7, E8 (live kit turns: QA_PART=live in qa/kit-flow-followups.sh), quality: a11y-scan, keyboard, narrow
 set -u
 cd "$(git rev-parse --show-toplevel)" || exit 1
 ROOT=$(pwd)
@@ -159,11 +159,18 @@ fixture split.empty split empty "QA 빈 줄" "주문 API를 더하고 싶습니�
 
 # The task file names the project; the kit 0.5 Story is this Story's own file (Status: Approved, no ## QA).
 printf '{"project":"QA 시험 프로젝트","risk":"normal","repos":[{"name":"app-be","baseBranch":"main"}],"tasks":[{"id":"be","repo":"app-be","title":"t","spec":"s","files":["src/a.ts"],"covers":["E1"],"after":[],"checks":[]}],"storyChecks":[]}\n' >"$T/tasks.json"
+# Unchanged: an approved Story in the older story-qa shape, with its Task file (M1 and Q1 covered and checked).
+printf '%s\n' "# Story: QA 옛 형식 Story" "" "## Goal" "1. As-is: 없다." "2. To-be: 있다." "3. Unchanged: 그대로." "" \
+  "## Decisions" "- D1. 방식" "  - Options: 가 / 나" "  - Pick: 가, because src/a.ts:1" "" "## MUST" "- M1. API가 답한다." "" \
+  "## OUT" "- O1. 없음: 요청 밖" "" "## QA" "Environment: local (docs/qa.md)" "- Q1 [M1] (script). API 시험 → 통과한다." "" \
+  "---" "Status: Approved" "Owner: QA" >"$T/old-story.md"
+printf '{"project":"QA 시험 프로젝트","risk":"normal","repos":[{"name":"app-be","baseBranch":"main"}],"tasks":[{"id":"be","repo":"app-be","title":"t","spec":"s","files":["src/a.ts"],"covers":["M1","Q1"],"after":[],"checks":[{"id":"Q1","argv":["npm","test"],"timeoutMs":120000}]}],"storyChecks":[{"repo":"app-be","checks":[{"id":"Q1","argv":["npm","test"],"timeoutMs":300000}]}]}\n' >"$T/old-tasks.json"
 
 if [ "${1:-}" = "--serve" ]; then echo "Serving $BASE_URL (CA $CA); sign in as qa-pl@example.test with the session in $T/state/session.pl"; wait "$APP_PID"; exit 0; fi
 status=0
 BASE_URL="$BASE_URL" HUB_CA="$CA" QA_STATE="$T/state" E2_OFFICE="$T/office" E2_TASKS="$T/tasks.json" \
-  E2_STORY="$ROOT/docs/stories/kit-flow-followups.md" bash qa/kit-flow-followups.sh || status=1
+  E2_STORY="$ROOT/docs/stories/kit-flow-followups.md" U_STORY="$T/old-story.md" U_TASKS="$T/old-tasks.json" \
+  bash qa/kit-flow-followups.sh || status=1
 cleanup; APP_PID=""; trap - EXIT
 pid=$(lsof -ti "tcp:$PORT" 2>/dev/null | head -1)
 echo "Left running: ${pid:+$pid $PORT}${pid:-none}"

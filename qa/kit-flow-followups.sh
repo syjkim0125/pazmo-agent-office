@@ -3,8 +3,63 @@
 # Hub and makes the test data, or by hand with: BASE_URL=https://127.0.0.1:<port> HUB_CA=<the Hub's ca.pem>
 #   QA_STATE=<the run's state folder> E2_OFFICE=<Office data folder> E2_STORY=<kit 0.5 Story> E2_TASKS=<tasks.json>
 #   bash qa/kit-flow-followups.sh
+# Live part (E1, E3, E5, E6, E7, E8) on the QA Hub with real test Offices (docs/qa.md "QA Hub (office-in-container)"):
+#   QA_PART=live BASE_URL=https://<QA Hub> QA_JAR=<the PL's curl cookie jar> LIVE_STEP=<step> LIVE_PLAN=<plan id>
+#   [LIVE_OTHER=<plan id> LIVE_TITLE=<its title>] [LIVE_NEW=<new executor name>] [LIVE_DOCKER=<docker command of the
+#   PL's test VM> LIVE_KIT=<a running kit container>] bash qa/kit-flow-followups.sh
+#   Each step checks the plan page at the moment the run (an agent driving the real kit turns) reaches that state:
+#   e5 (waiting behind LIVE_OTHER), e1 (a small turn ended), e3 (a final review), e6-status (executor left, before the
+#   new Office's lease), e6 (after it), e7 (no owner), e8 (a running kit turn's container and proxy).
 set -u
 BASE_URL="${BASE_URL:?set BASE_URL}"
+if [ "${QA_PART:-}" = live ]; then
+  failed=0
+  pass() { echo "PASS $1: $2"; }
+  fail() { echo "FAIL $1: $2"; failed=1; }
+  has() { if grep -qF -- "$4" <<<"$3"; then pass "$1" "$2 shows \"$4\""; else fail "$1" "$2 is missing \"$4\""; fi; }
+  lacks() { if grep -qF -- "$4" <<<"$3"; then fail "$1" "$2 shows \"$4\""; else pass "$1" "$2 has no \"$4\""; fi; }
+  text() { perl -0pe 's/<(style|script)\b.*?<\/\1>//gs; s/<[^>]+>/ /g; s/&quot;/"/g; s/&#39;/\x27/g; s/&lt;/</g; s/&gt;/>/g; s/&amp;/&/g; s/\s+/ /g' <<<"$1"; }
+  html=$(curl -sS --max-time 15 -b "${QA_JAR:?set QA_JAR}" "$BASE_URL/plans/${LIVE_PLAN:?set LIVE_PLAN}"); words=$(text "$html")
+  forms=$(grep -oE 'action="[^"]*/(send|approve|review|retry)"' <<<"$html" | sed 's#.*/##; s#"##' | sort -u | tr '\n' ' ')
+  case "${LIVE_STEP:?set LIVE_STEP}" in
+    e5)
+      has E5 "the waiting box" "$words" "같은 담당자의 다른 기획 「${LIVE_TITLE:?} 」 레포 몫이 끝나면 시작합니다."
+      has E5 "the waiting box's link" "$html" "<a href=\"/plans/${LIVE_OTHER:?}\">" ;;
+    e1)
+      # The turn's kit messages, each its own row, in order: the small-work line first, the report last.
+      kit=$(perl -0ne 'while (/<li class="kit"><p class="kitwho">.*?<div class="kittext">(.*?)<\/div>/sg) { my $t=$1; $t =~ s/\s+/ /g; print "$t\n" }' <<<"$html")
+      first=$(grep -n '작은 작업' <<<"$kit" | head -1 | cut -d: -f1); report=$(grep -n '변경' <<<"$kit" | tail -1 | cut -d: -f1)
+      if [ -n "$first" ] && [ -n "$report" ] && [ "$first" -lt "$report" ]; then pass E1 "$(wc -l <<<"$kit" | tr -d ' ') kit rows; the small-work line (row $first) before the report (row $report): $(sed -n "${first}p" <<<"$kit" | cut -c1-90)"
+      else fail E1 "kit rows: small-work line at ${first:-none}, report at ${report:-none}"; fi ;;
+    e3)
+      has E3 "the final review" "$words" "kit의 최종 리뷰"
+      has E3 "the final review's evidence" "$words" "스캐너 ran"
+      lacks E3 "the final review" "$words" "ran, partial"
+      sixth=$(grep -oE '## 6 확인하지 못한 것 .{0,200}' <<<"$words" | sed 's/ ## 7.*//')
+      echo "     $sixth"; lacks E3 "확인하지 못한 것" "$sixth" "시크릿"; lacks E3 "확인하지 못한 것" "$sixth" "gitleaks"; lacks E3 "확인하지 못한 것" "$sixth" "opengrep"; lacks E3 "확인하지 못한 것" "$sixth" "엔진" ;;
+    e6-status)
+      has E6 "the box" "$words" "실행 Office: PL Office"
+      has E6 "the box" "$words" "담당이 바뀌어 ${LIVE_NEW:?} Office에서 처음부터 다시 시작합니다."
+      if [ -z "$forms" ]; then pass E6 "no PL form while the share moves"; else fail E6 "PL forms while the share moves: $forms"; fi ;;
+    e6)
+      has E6 "the conversation" "$words" "허브 · 담당 변경"
+      has E6 "the conversation" "$words" "담당이 바뀌어 ${LIVE_NEW:?} Office에서 처음부터 다시 시작합니다."
+      # The new Office's session starts with the first request, after the Hub's line.
+      after=$(perl -0ne 'print $1 if /담당이 바뀌어 .*? Office에서 처음부터 다시 시작합니다\.(.*)/s' <<<"$words")
+      has E6 "the conversation after the Hub's line" "$after" "Office가 kit에 보낸 요청"
+      has E6 "the conversation after the Hub's line" "$after" "/pazmo-story-to-dev:story" ;;
+    e7)
+      has E7 "the box" "$words" "이 레포를 맡은 사람이 없습니다. 관리자가 담당을 정하면 이어집니다."
+      if [ -z "$forms" ]; then pass E7 "no PL form while no one owns the repo"; else fail E7 "PL forms: $forms"; fi ;;
+    e8)
+      allow=$(${LIVE_DOCKER:?} inspect "${LIVE_KIT:?}-proxy" --format '{{json .Config.Cmd}}' | node -e 'let d="";process.stdin.on("data",x=>d+=x).on("end",()=>console.log(JSON.parse(d)[2]))')
+      if [ "$allow" = '["api.anthropic.com","registry.npmjs.org","github.com"]' ]; then pass E8 "the kit proxy allows only $allow"; else fail E8 "the kit proxy allows $allow"; fi
+      link=$(${LIVE_DOCKER} exec "$LIVE_KIT" sh -c 'readlink "$HOME/.pazmo/bin/linux-arm64"; cat "$HOME/.pazmo/bin/linux-arm64/VERSION" "$HOME/.pazmo/bin/linux-arm64/opengrep.VERSION"' | tr '\n' ' ')
+      has E8 "the kit session's engines" "$link" "/usr/local/lib/pazmo-office/scan-engines/linux-arm64 8.30.1 1.31.0" ;;
+    *) fail live "unknown LIVE_STEP $LIVE_STEP" ;;
+  esac
+  exit $failed
+fi
 HUB_CA="${HUB_CA:?set HUB_CA}"
 QA_STATE="${QA_STATE:?set QA_STATE}"
 cd "$(git rev-parse --show-toplevel)" || exit 1
@@ -33,6 +88,17 @@ guide=$(node bin/pazmo-office.mjs team upload --guide 2>&1); code=$?
 if [ "$code" = 0 ]; then pass E2 "team upload --guide exits 0"; else fail E2 "team upload --guide exited $code"; fi
 lacks E2 "team upload --guide" "$guide" "/story-qa"
 has E2 "team upload --guide" "$guide" "a kit 0.5 Story starts from the Hub web's 새 Story"
+
+# ---- Unchanged: `team upload` still takes an approved Story in the older story-qa shape (its Story checks pass; what
+# follows is the Hub's part of the upload).
+if [ -n "${U_STORY:-}" ]; then
+  out=$(node bin/pazmo-office.mjs team upload --story "$U_STORY" --tasks "${U_TASKS:?}" --data-dir "${E2_OFFICE:?}" 2>&1)
+  code=$(grep -oE '"code":"[A-Z_]+"' <<<"$out" | head -1)
+  case "$code" in
+    *UPLOAD_STORY*|*UPLOAD_G1*|*UPLOAD_TASKS*) fail Unchanged "team upload refused the story-qa Story: $out" ;;
+    *) pass Unchanged "team upload took the story-qa Story past its Story checks (${code:-no refusal}): $(head -c 200 <<<"$out")" ;;
+  esac
+fi
 
 # ---- E4: a Korean request's English line reaches the proposal as written; the PL changes it and starts.
 EN=$(cat "$QA_STATE/plan.en")
