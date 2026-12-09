@@ -130,6 +130,11 @@ else
     repo=$(shasum -a 256 "$f" | cut -d' ' -f1)
     [ -n "$img" ] && [ "$img" = "$repo" ] && pass E2 "$b in the image = licenses/office-image/$b (sha256 ${img:0:12})" || fail E2 "$b in the image (${img:-missing}) differs from the repository ($repo)"
   done
+  # Claude Code's text is the installed package's own LICENSE.md.
+  pkg=$(run sh -c 'sha256sum "$(npm root -g)/@anthropic-ai/claude-code/LICENSE.md"' 2>/dev/null | cut -d' ' -f1)
+  ours=$(shasum -a 256 "licenses/office-image/claude-code-$CLAUDE_V-LICENSE.md" | cut -d' ' -f1)
+  [ -n "$pkg" ] && [ "$pkg" = "$ours" ] && pass E2 "claude-code-$CLAUDE_V-LICENSE.md = the installed @anthropic-ai/claude-code/LICENSE.md" \
+    || fail E2 "claude-code-$CLAUDE_V-LICENSE.md (${ours:0:12}) differs from the installed package's LICENSE.md (${pkg:-missing})"
   # opengrep: the LGPL-2.1 in full, and beside it the source of 1.31.0.
   T=$(mktemp -d) || exit 1
   run cat "$W/opengrep-$OPENGREP_V-LICENSE" >"$T/lgpl" 2>&1
