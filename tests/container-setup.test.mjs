@@ -108,6 +108,8 @@ function fakeSetupToken({ answer = "token", url = true } = {}) {
   const stdin = new Writable({
     write(chunk, _enc, done) {
       typed.push(String(chunk));
+      // Like claude: text that arrives in one piece is a paste, an Enter in it too; only an Enter alone sends the code.
+      if (String(chunk) !== "\r") return done();
       setImmediate(() => {
         if (answer === "token")
           stdout.write(`\x1b[2K\x1b[1G  Your OAuth token (valid for 1 year):\r\n\r\n  \x1b[32m${TOKEN}\x1b[39m\r\n\r\n  Store this token securely.\r\n`);
@@ -131,7 +133,7 @@ test("setup-token: the address is shown, the code typed in, and the token taken 
   const asked = [];
   const token = await runSetupToken(fake.child, { ask: async (q) => (asked.push(q), " CODE#123 "), say: (l) => said.push(l) });
   assert.equal(token, TOKEN);
-  assert.deepEqual(fake.typed, ["CODE#123\r"]);
+  assert.deepEqual(fake.typed, ["CODE#123", "\r"], "the code, then its Enter on its own");
   assert.ok(said.includes(URL_), said.join("\n"));
   assert.deepEqual(asked, ["코드: "]);
   assert.ok(fake.stopped(), "claude is stopped once the token is taken");

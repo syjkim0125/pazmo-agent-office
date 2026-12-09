@@ -137,6 +137,10 @@ export function plainText(screen: string): string {
     .replace(/\r/g, "");
 }
 
+/** How long after typing the code its Enter follows. claude 2.1.280 in the Office image left a code sent with its Enter
+ * in one write on the screen, unsent; sent 500 ms apart it went to the sign-in server (2026-12-09, on a member's Mac). */
+const ENTER_AFTER_MS = 500;
+
 /** Text of claude's screen that can be shown: any token in it hidden. */
 const hideTokens = (text: string) => text.replace(TOKENS, "[토큰 가림]");
 
@@ -147,7 +151,14 @@ const hideTokens = (text: string) => text.replace(TOKENS, "[토큰 가림]");
  */
 export async function runSetupToken(
   child: SetupTokenProcess,
-  d: { ask: (question: string) => Promise<string | null>; say: (line: string) => void; urlMs?: number; tokenMs?: number },
+  d: {
+    ask: (question: string) => Promise<string | null>;
+    say: (line: string) => void;
+    urlMs?: number;
+    tokenMs?: number;
+    /** The pause between the code and its Enter (default `ENTER_AFTER_MS`). */
+    enterMs?: number;
+  },
 ): Promise<string | null> {
   let raw = "";
   let ended = false;
@@ -202,7 +213,10 @@ export async function runSetupToken(
       return null;
     }
     const mark = raw.length;
-    child.stdin.write(`${code}\r`);
+    // claude takes text that arrives in one piece as a paste, an Enter inside it too: the code alone, then its Enter.
+    child.stdin.write(code);
+    await new Promise((resolve) => setTimeout(resolve, d.enterMs ?? ENTER_AFTER_MS));
+    child.stdin.write("\r");
     // The token is whole once something follows it on claude's screen, or claude ended.
     const token = await until(() => {
       const text = plainText(raw.slice(mark));
