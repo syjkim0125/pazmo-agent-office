@@ -1,0 +1,18 @@
+opengrep 1.31.0 in the Pazmo Office image
+
+The Office image carries the unmodified opengrep 1.31.0 release binary for linux arm64
+(release asset "opengrep_manylinux_aarch64", sha256
+2b713a29a00237f85408b83002fc111db5b94c7fa8d263f0a93184a960655d9d), installed as
+/usr/local/lib/pazmo-office/scan-engines/linux-arm64/opengrep.
+
+opengrep is licensed under the GNU Lesser General Public License, version 2.1
+(full text: opengrep-1.31.0-LICENSE beside this file).
+
+Corresponding source for this exact version:
+  https://github.com/opengrep/opengrep/tree/v1.31.0
+Release the binary comes from:
+  https://github.com/opengrep/opengrep/releases/tag/v1.31.0
+
+Pazmo does not modify opengrep. It runs the binary as a separate program (the
+pazmo-story-to-dev kit's scanner calls it in a kit session) and does not link it
+into Pazmo code.

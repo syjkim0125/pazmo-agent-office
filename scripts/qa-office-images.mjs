@@ -33,7 +33,7 @@ const BREW = "/opt/homebrew";
 const REPOSITORY = "localhost:5000/pazmo-office";
 export const REGISTRY_IMAGE = "registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373";
 /** What the image's build reads (.dockerignore's allowlist), never a certificate or env file. */
-const CONTEXT = [".dockerignore", "deploy/office/Dockerfile", "package.json", "package-lock.json", "LICENSE", "LICENSING.md", "THIRD_PARTY_NOTICES.md", "bin", "assets", "skills", "src", "upstream"];
+const CONTEXT = [".dockerignore", "deploy/office/Dockerfile", "package.json", "package-lock.json", "LICENSE", "LICENSING.md", "THIRD_PARTY_NOTICES.md", "licenses/office-image", "bin", "assets", "skills", "src", "upstream"];
 const EXCLUDE = ["**/*.pem", "**/*.crt", "**/*.cer", "**/*.key", "**/.env", "**/.env.*"].map((g) => `:(exclude,glob)${g}`);
 const COMMIT = /^[0-9a-f]{40}$/;
 /** The install line's Office VM options (src/hub/installer.ts start_vm). */

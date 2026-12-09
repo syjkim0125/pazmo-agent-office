@@ -1,3 +1,12 @@
+# 2026-12-09 Office 이미지에 실리는 프로그램의 라이선스를 고지합니다 ([Story](stories/image-third-party-notices.md), [최종 리뷰](stories/image-third-party-notices.review.md), [결정](stories/image-third-party-notices.decisions.md))
+
+- `THIRD_PARTY_NOTICES.md`에 "Programs in the Office image" 절이 생겼습니다: Node.js(npm·corepack 포함), Yarn, Docker CLI, gh, codex-exec-server, Claude Code, gitleaks, opengrep마다 Dockerfile이 고정한 버전, 라이선스, 그 버전의 소스 링크, 이미지 안 위치. Codex 문장은 이미지가 codex-exec-server를 싣는다고 바르게 말하고, `LICENSING.md` 표에도 한 줄이 생겼습니다.
+- 각 라이선스 글이 그 버전 그대로 `licenses/office-image/`에 있고, 이미지의 `/usr/local/share/licenses/pazmo-office/`에 복사됩니다. opengrep은 LGPL-2.1 전문과 그 버전의 소스 위치 안내가 함께 있습니다. 테스트가 Dockerfile의 버전과 표·파일을 맞춰 봅니다.
+- story-to-dev 0.5.3 `/story`(중간 크기)로 만들었습니다.
+- **확인:** E1~E3 통과(시험 VM에서 이미지를 빌드해 파일 11개가 저장소와 같음을 확인). 전체 시험 2416/2421(Node 24), 새로 깨짐 0, 기준 커밋에서도 실패 4. 타입 검사 경고 0. 보안 지적 없음. 리뷰 4건 중 3건 고침.
+- **남은 것:** opengrep(LGPL-2.1)의 소스 제공이 원 저장소 링크뿐인 것과 Go 실행 파일의 의존성 고지가 충분한지는 법률 판단으로 열어 두었습니다. 이미지 안 Yarn 버전은 직접 확인하지 않았습니다. 회사 허브 배포는 머지 뒤 따로입니다.
+- **승인:** 사용자가 2026-12-09 최종 리뷰에 "수락"을 골랐습니다.
+
 # 2026-12-09 kit 기획의 남은 여섯 곳을 다듬었습니다 ([Story](stories/kit-flow-followups.md), [최종 리뷰](stories/kit-flow-followups.review.md), [결정](stories/kit-flow-followups.decisions.md))
 
 - kit 차례 하나에서 kit가 한 말이 모두 순서대로 기획 화면에 보입니다. 작은 작업이면 "작은 작업(바로 진행)" 줄이 먼저, 보고가 뒤에 나옵니다.
