@@ -97,8 +97,12 @@ test("image-third-party-notices E1, E2, E3: every program the image carries is i
   assert.ok(section.length > 0, "the notices have a section for the image's programs");
   const arg = (name) => DOCKERFILE.match(new RegExp(`^ARG ${name}=(\\S+)$`, "m"))?.[1];
   const from = (stage) => DOCKERFILE.match(new RegExp(`^FROM \\S+?:(\\d[\\w.]*)[-@][^\\n]*AS ${stage}$`, "m"))?.[1];
+  // The Yarn the pinned node base image installs (docker-node's bookworm-slim Dockerfile, YARN_VERSION). The base image
+  // is pinned by digest above, so this only moves when that pin does: check `yarn --version` in the new base then.
+  const BASE_YARN = "1.22.22";
   const programs = [
     { name: "Node.js", version: DOCKERFILE.match(/^FROM node:(\d+\.\d+\.\d+)-/m)?.[1], files: ["nodejs-%v-LICENSE"] },
+    { name: "Yarn", version: BASE_YARN, files: ["yarn-%v-LICENSE"] },
     { name: "Docker CLI", version: from("docker-cli"), files: ["docker-cli-%v-LICENSE", "docker-cli-%v-NOTICE"] },
     { name: "GitHub CLI", version: arg("GH_VERSION"), files: ["gh-%v-LICENSE"] },
     { name: "codex-exec-server", version: arg("CODEX_EXECUTOR_VERSION"), files: ["codex-%v-LICENSE", "codex-%v-NOTICE"] },
@@ -109,7 +113,13 @@ test("image-third-party-notices E1, E2, E3: every program the image carries is i
   // Every stage the final image copies a program from, and every global npm package, is one of these (E3).
   const stages = [...DOCKERFILE.matchAll(/^COPY --from=(\S+)/gm)].map((m) => m[1]);
   assert.deepEqual([...new Set(stages)].sort(), ["docker-cli", "executor", "gh", "scan-engines"]);
-  assert.deepEqual([...DOCKERFILE.matchAll(/npm install -g [^\n]*"(@[\w-]+\/[\w-]+)@/g)].map((m) => m[1]), ["@anthropic-ai/claude-code"]);
+  // Every package of every `npm install -g` line, quoted or not, scoped or not, flags dropped and the version cut off.
+  const globalInstalls = DOCKERFILE.split("\n").filter((l) => /\bnpm (install|i) (-g|--global)\b/.test(l));
+  const globalPackages = globalInstalls.flatMap((l) =>
+    l.replace(/^.*?\bnpm (install|i) /, "").split(/\s+/).filter((a) => a && !a.startsWith("-") && a !== "\\")
+      .map((a) => a.replace(/^["']|["']$/g, "").replace(/(.)@[^@/]*$/, "$1")));
+  assert.equal(globalInstalls.length, 1, "one global npm install in the image");
+  assert.deepEqual(globalPackages, ["@anthropic-ai/claude-code"]);
   for (const p of programs) {
     assert.match(p.version ?? "", /^\d+\.\d+\.\d+$/, `${p.name}: the Dockerfile pins a version`);
     const row = section.split("\n").find((l) => l.startsWith("| ") && l.includes(p.name));
@@ -117,7 +127,7 @@ test("image-third-party-notices E1, E2, E3: every program the image carries is i
     assert.ok(row.includes(`| ${p.version} |`), `${p.name}'s row names ${p.version}`);
     for (const f of p.files.map((t) => t.replace("%v", p.version))) {
       assert.ok(existsSync(join(ROOT, "licenses/office-image", f)), `licenses/office-image/${f} is there`);
-      assert.ok(row.includes(f.replace(/^.*-(LICENSE(\.md)?|NOTICE|SOURCE\.txt)$/, (_, k) => k)) || row.includes(f), `${p.name}'s row names ${f}`);
+      assert.ok(row.includes(`\`${f}\``), `${p.name}'s row names ${f}`);
     }
   }
   assert.match(readFileSync(join(ROOT, "licenses/office-image", `opengrep-${arg("OPENGREP_VERSION")}-LICENSE`), "utf8"), /GNU LESSER GENERAL PUBLIC LICENSE\s+Version 2\.1/);
