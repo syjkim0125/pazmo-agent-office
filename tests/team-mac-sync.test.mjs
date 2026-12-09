@@ -19,7 +19,7 @@ import { locate } from "../src/cli/project.ts";
 import { runCommand } from "../src/runners/command.ts";
 import { hubCall, readLinkConfig, writeLinkConfig } from "../src/runtime/hub-link.ts";
 import { macClient, writeMacLink } from "../src/team/mac.ts";
-import { cloneDirFor, reposDir, syncBeforeUp, syncMacRepos } from "../src/team/mac-sync.ts";
+import { cloneDirFor, reposDir, SYNC_BUSY, syncBeforeUp, syncMacRepos } from "../src/team/mac-sync.ts";
 import { addTeamRepo, readTeam, removeTeamRepo, teamDir } from "../src/team/registry.ts";
 import { openTeamStore } from "../src/team/store.ts";
 import { gitOrigins } from "./git-fixture.mjs";
@@ -771,6 +771,40 @@ test("clone runs git with exactly HOME, PATH, LANG, GIT_TERMINAL_PROMPT (and SSH
     assert.deepEqual(config.argv.slice(2), ["config", "--get", "remote.origin.url"]);
     assert.equal(config.options.cwd, cloneOf(m, "app-be"));
   }
+});
+
+test("repo-add-while-office-runs E1, E2: a start that finds another full sync under way waits until it ends before the team Office starts, so that sync's registration is not refused", async (t) => {
+  const m = await macWorld(t, ["app-be"]);
+  writeMacLink(m.root, m.file);
+  const lines = [];
+  // The other sync (a self-restart cloning a repo it adds): its lock, made by a live process.
+  const lock = join(teamDir(m.root), "sync.lock");
+  mkdirSync(lock, { recursive: true });
+  writeFileSync(join(lock, "pid"), String(process.pid));
+  const slept = [];
+  const sleep = async (ms) => {
+    slept.push(ms);
+    if (slept.length === 3) rmSync(lock, { recursive: true, force: true }); // that sync ends
+  };
+  let asked = 0;
+  const client = { repos: async () => (asked++, m.client.repos()), link: (id) => m.client.link(id) };
+  await syncBeforeUp(m.root, { client, say: (l) => lines.push(l), sleep });
+  assert.deepEqual(lines, [SYNC_BUSY], "it says once that another sync runs");
+  assert.equal(asked, 0, "it touches nothing itself");
+  assert.equal(slept.length, 3, "it returned (and the Office may start) only once the other sync ended");
+  assert.equal(existsSync(lock), false);
+
+  // A sync that never ends holds a start back at most waitMaxMs.
+  mkdirSync(lock, { recursive: true });
+  writeFileSync(join(lock, "pid"), String(process.pid));
+  const waits = [];
+  await syncBeforeUp(m.root, { client, say: () => {}, sleep: async (ms) => waits.push(ms), waitMaxMs: 10000 });
+  assert.equal(waits.length, 5, "2 s steps up to the cap");
+  // A lock its maker left (a pid that is gone) does not hold a start back.
+  writeFileSync(join(lock, "pid"), "999999999");
+  const none = [];
+  await syncBeforeUp(m.root, { client, say: () => {}, sleep: async (ms) => none.push(ms) });
+  assert.equal(none.length, 0);
 });
 
 test("syncBeforeUp does nothing without a Mac link or while the team Office runs, and an unreachable Hub only logs", async (t) => {
