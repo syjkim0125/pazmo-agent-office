@@ -19,8 +19,8 @@ Plan: docs/stories/image-third-party-notices.md
 그다음: 사용자라면 처음 할 일을 직접 해 보세요.
 
 ## 3 결정
-- D2. 라이선스 글을 저장소 `licenses/office-image/`에 버전이 붙은 이름으로 두고 이미지에 그대로 복사함 (빌드 때마다 내려받기 대신). 틀렸다면 Dockerfile 버전을 올렸는데 테스트가 통과함. 확인: 해 보기 4번과 `tests/office-image.test.mjs`.   유지 / 바꾸기
-- D1. 기반 이미지의 Yarn 1.22.22를 표에 더하고 npm·corepack은 Node의 LICENSE가 덮는다고 적음 (기반 이미지의 일로 보고 빼기 대신). 틀렸다면 기반 이미지를 바꾼 뒤 `yarn --version`이 표와 다름. 확인: 해 보기 1번.   유지 / 바꾸기
+- D2. 라이선스 글을 저장소 `licenses/office-image/`에 버전이 붙은 이름으로 두고 이미지에 그대로 복사함 (빌드 때마다 내려받기 대신). 틀렸다면 Dockerfile 버전을 올렸는데 테스트가 통과함. 확인: 해 보기 4번과 `tests/office-image.test.mjs`.   유지
+- D1. 기반 이미지의 Yarn 1.22.22를 표에 더하고 npm·corepack은 Node의 LICENSE가 덮는다고 적음 (기반 이미지의 일로 보고 빼기 대신). 틀렸다면 기반 이미지를 바꾼 뒤 `yarn --version`이 표와 다름. 확인: 해 보기 1번.   유지
 - 나머지: 없음
 
 ## 4 근거
@@ -50,7 +50,7 @@ Plan: docs/stories/image-third-party-notices.md
 - 전체 테스트에서 기준 커밋에서도 실패하는 4건(이 Mac의 지역 시간대·플러그인 문구): `tests/claude-plugins.test.mjs` "the refusal names each plugin once…", `tests/hub-board-page.test.mjs` "U45", 날짜 2건.
 
 ## 7 판단
-수락 / 고쳐서 수락: <…> / 방향이 다름: <E# 또는 범위 항목>
+수락 (2026-12-09, 사람: "수락"). 3절의 결정은 모두 유지. 5절의 항목(opengrep 소스 제공 방식, Go 실행 파일의 의존성 고지)은 이 수락에서 고르지 않았으므로 열린 채 남는다.
 
 ---
-Status: Draft
+Status: Accepted
