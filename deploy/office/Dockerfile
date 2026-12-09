@@ -146,6 +146,9 @@ npm ci --omit=dev --ignore-scripts --no-fund --no-audit
 npm cache clean --force
 EOF
 COPY LICENSE LICENSING.md THIRD_PARTY_NOTICES.md ./
+# The license texts of the other programs this image carries, at the versions it carries (THIRD_PARTY_NOTICES.md,
+# "Programs in the Office image"; Story image-third-party-notices).
+COPY licenses/office-image/ /usr/local/share/licenses/pazmo-office/
 COPY bin ./bin
 COPY assets ./assets
 COPY skills ./skills

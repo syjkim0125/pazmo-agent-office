@@ -77,8 +77,8 @@ test("the build context holds what the image copies and Office starts from those
   const allowed = IGNORE.split("\n").filter((l) => l.startsWith("!")).map((l) => l.slice(1).replace(/\/$/, ""));
   assert.equal(IGNORE.split("\n").find((l) => l && !l.startsWith("#")), "*", "the context is an allowlist");
   for (const source of [...COPIED, "package.json", "package-lock.json"]) {
-    const top = source.replace(/^\.\//, "").split("/")[0];
-    assert.ok(allowed.includes(top), `${source} is in the build context`);
+    const path = source.replace(/^\.\//, "").replace(/\/$/, "");
+    assert.ok(allowed.some((a) => path === a || path.startsWith(`${a}/`)), `${source} is in the build context`);
   }
   for (const path of allowed) assert.ok(COPIED.includes(path) || COPIED.includes(`${path}/`) || ["package.json", "package-lock.json"].includes(path), `${path} is copied`);
 
@@ -89,6 +89,41 @@ test("the build context holds what the image copies and Office starts from those
   const help = execFileSync(process.execPath, [join(office, "bin/pazmo-office.mjs"), "--help"], { encoding: "utf8" });
   assert.match(help, /^pazmo-office </);
   assert.equal(existsSync(join(office, "tests")), false);
+});
+
+test("image-third-party-notices E1, E2, E3: every program the image carries is in THIRD_PARTY_NOTICES.md at its version, with its license text copied into the image", () => {
+  const notices = readFileSync(join(ROOT, "THIRD_PARTY_NOTICES.md"), "utf8");
+  const section = notices.slice(notices.indexOf("## Programs in the Office image"), notices.indexOf("## Optional skills"));
+  assert.ok(section.length > 0, "the notices have a section for the image's programs");
+  const arg = (name) => DOCKERFILE.match(new RegExp(`^ARG ${name}=(\\S+)$`, "m"))?.[1];
+  const from = (stage) => DOCKERFILE.match(new RegExp(`^FROM \\S+?:(\\d[\\w.]*)[-@][^\\n]*AS ${stage}$`, "m"))?.[1];
+  const programs = [
+    { name: "Node.js", version: DOCKERFILE.match(/^FROM node:(\d+\.\d+\.\d+)-/m)?.[1], files: ["nodejs-%v-LICENSE"] },
+    { name: "Docker CLI", version: from("docker-cli"), files: ["docker-cli-%v-LICENSE", "docker-cli-%v-NOTICE"] },
+    { name: "GitHub CLI", version: arg("GH_VERSION"), files: ["gh-%v-LICENSE"] },
+    { name: "codex-exec-server", version: arg("CODEX_EXECUTOR_VERSION"), files: ["codex-%v-LICENSE", "codex-%v-NOTICE"] },
+    { name: "Claude Code", version: arg("CLAUDE_CODE_VERSION"), files: ["claude-code-%v-LICENSE.md"] },
+    { name: "gitleaks", version: arg("GITLEAKS_VERSION"), files: ["gitleaks-%v-LICENSE"] },
+    { name: "opengrep", version: arg("OPENGREP_VERSION"), files: ["opengrep-%v-LICENSE", "opengrep-%v-SOURCE.txt"] },
+  ];
+  // Every stage the final image copies a program from, and every global npm package, is one of these (E3).
+  const stages = [...DOCKERFILE.matchAll(/^COPY --from=(\S+)/gm)].map((m) => m[1]);
+  assert.deepEqual([...new Set(stages)].sort(), ["docker-cli", "executor", "gh", "scan-engines"]);
+  assert.deepEqual([...DOCKERFILE.matchAll(/npm install -g [^\n]*"(@[\w-]+\/[\w-]+)@/g)].map((m) => m[1]), ["@anthropic-ai/claude-code"]);
+  for (const p of programs) {
+    assert.match(p.version ?? "", /^\d+\.\d+\.\d+$/, `${p.name}: the Dockerfile pins a version`);
+    const row = section.split("\n").find((l) => l.startsWith("| ") && l.includes(p.name));
+    assert.ok(row, `${p.name} has a row in the notices`);
+    assert.ok(row.includes(`| ${p.version} |`), `${p.name}'s row names ${p.version}`);
+    for (const f of p.files.map((t) => t.replace("%v", p.version))) {
+      assert.ok(existsSync(join(ROOT, "licenses/office-image", f)), `licenses/office-image/${f} is there`);
+      assert.ok(row.includes(f.replace(/^.*-(LICENSE(\.md)?|NOTICE|SOURCE\.txt)$/, (_, k) => k)) || row.includes(f), `${p.name}'s row names ${f}`);
+    }
+  }
+  assert.match(readFileSync(join(ROOT, "licenses/office-image", `opengrep-${arg("OPENGREP_VERSION")}-LICENSE`), "utf8"), /GNU LESSER GENERAL PUBLIC LICENSE\s+Version 2\.1/);
+  assert.ok(COPIED.includes("licenses/office-image/"), "the image copies the license texts");
+  assert.ok(FINAL.some((s) => s === "COPY licenses/office-image/ /usr/local/share/licenses/pazmo-office/"), "into /usr/local/share/licenses/pazmo-office/");
+  assert.doesNotMatch(notices, /The CLI binary is not redistributed\./);
 });
 
 test("the sandbox executor in the image is the qualified one, checked by the archive's integrity and its own sha256 (T2)", async () => {
