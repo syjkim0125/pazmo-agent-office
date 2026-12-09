@@ -15,6 +15,7 @@ import {
 import { checkQaSettings, officeVmDaemon } from "../runtime/qa-settings.ts";
 import { IMAGE, dockerClient } from "../runners/container-verifier.ts";
 import { officeLogFromPath, officeLogPath, replaceOfficeContainer } from "../team/office-update.ts";
+import { launchLogPath } from "../team/launch-agent.ts";
 
 /** How long a sandbox image pull may take on a slow network. */
 const PULL_MS = 600000;
@@ -155,7 +156,7 @@ const FOLLOW_CHUNK = 1024 * 1024;
 /**
  * The team Office's own log lines on this container's output too (`docker logs`, Events to record): its service
  * writes them to `office.log` in the data volume, whichever process started it (this one, a `mac restart`), and this
- * follows that file. It starts where the file ends, or where the replacer that started this container marked the change
+ * follows that file, and the lines of the Office's own `mac restart` in `launchd.log` from where that file ends. It starts where the file ends, or where the replacer that started this container marked the change
  * of version (then that change is this container's first lines, E3); a file that shrank is read again from its start.
  * Resolves once `stopping` is aborted, after a last look.
  */
@@ -177,7 +178,39 @@ export async function followOfficeLog(
     // no mark: from the end
   }
   rmSync(mark, { force: true });
+  // The Office's own `mac restart` (a changed repo set) writes its lines to launchd.log, not office.log: its clone and
+  // registration lines are followed from where that file ends, whole lines only, as they come.
+  const restartLog = launchLogPath(o.root);
+  const restartSize = (): number | null => {
+    const s = lstatSync(restartLog, { throwIfNoEntry: false });
+    return s?.isFile() ? s.size : null;
+  };
+  let restartOffset = restartSize() ?? 0;
+  const lookRestart = () => {
+    const size = restartSize();
+    if (size === null) return;
+    if (size < restartOffset) restartOffset = 0;
+    if (restartOffset >= size) return;
+    const fd = openSync(restartLog, "r");
+    try {
+      const chunk = Buffer.alloc(Math.min(size - restartOffset, FOLLOW_CHUNK));
+      const read = readSync(fd, chunk, 0, chunk.length, restartOffset);
+      const end = chunk.subarray(0, Math.max(read, 0)).lastIndexOf(0x0a) + 1;
+      // A line longer than a whole chunk is passed on as it is rather than held for ever.
+      const upTo = end > 0 ? end : read === FOLLOW_CHUNK ? read : 0;
+      if (upTo <= 0) return;
+      restartOffset += upTo;
+      o.write(chunk.subarray(0, upTo));
+    } finally {
+      closeSync(fd);
+    }
+  };
   const look = () => {
+    try {
+      lookRestart();
+    } catch {
+      // looked at again next time
+    }
     const size = sizeOf();
     if (size === null) return;
     if (size < offset) offset = 0;
