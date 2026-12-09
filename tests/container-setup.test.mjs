@@ -17,6 +17,7 @@ import {
   AUTHOR_MISSING,
   certificatesOf,
   claudeLogin,
+  setupTokenCommand,
   GH_AFTER_CONNECT,
   GH_NO_REPOS,
   ghAccountOf,
@@ -527,3 +528,12 @@ test("D29: gh's logins file gives its hosts in order; gh api user's answer is ta
   for (const text of ["", "null", '{"login":"a b","id":1}', '{"login":"dev","id":0}', '{"login":"dev","id":"3"}', '{"id":3}'])
     assert.equal(ghAccountOf(text), null, text);
 });
+
+test("the browser login runs the image's claude by its npm path, which has an @; any other odd character is refused", () => {
+  const npm = "/usr/local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe";
+  assert.equal(setupTokenCommand(npm), `stty cols 1000 rows 50 2>/dev/null; exec '${npm}' setup-token`);
+  assert.equal(setupTokenCommand("/usr/local/bin/claude"), "stty cols 1000 rows 50 2>/dev/null; exec '/usr/local/bin/claude' setup-token");
+  for (const bad of ["claude", "/usr/bin/claude; rm -rf /", "/opt/it's/claude", "/usr/local/bin/$(id)", "/a b/claude", "/x\nclaude"])
+    assert.throws(() => setupTokenCommand(bad), { code: "CLAUDE_NOT_READY" }, bad);
+});
+

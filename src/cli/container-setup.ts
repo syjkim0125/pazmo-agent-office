@@ -219,10 +219,19 @@ export async function runSetupToken(
   }
 }
 
+/**
+ * The shell line `script` runs for `claude setup-token`: the image's claude by its discovered path, which is the npm
+ * package's (`/usr/local/lib/node_modules/@anthropic-ai/claude-code/…`, so an `@` is allowed), single-quoted. A path
+ * with any other character is refused.
+ */
+export function setupTokenCommand(binary: string): string {
+  if (!/^\/[A-Za-z0-9._@/-]+$/.test(binary)) fail("CLAUDE_NOT_READY", "Office 이미지의 claude 경로를 쓸 수 없습니다.");
+  return `stty cols 1000 rows 50 2>/dev/null; exec '${binary}' setup-token`;
+}
+
 /** `claude setup-token` in a terminal of its own (util-linux `script`), wide enough that the token is on one line. */
 export function spawnSetupToken(binary: string, home: string): SetupTokenProcess {
-  if (!/^\/[A-Za-z0-9._/-]+$/.test(binary)) fail("CLAUDE_NOT_READY", "Office 이미지의 claude 경로를 쓸 수 없습니다.");
-  const child = spawn("/usr/bin/script", ["-q", "-e", "-c", `stty cols 1000 rows 50 2>/dev/null; exec ${binary} setup-token`, "/dev/null"], {
+  const child = spawn("/usr/bin/script", ["-q", "-e", "-c", setupTokenCommand(binary), "/dev/null"], {
     cwd: home,
     detached: true,
     stdio: ["pipe", "pipe", "ignore"],
