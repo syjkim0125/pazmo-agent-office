@@ -53,17 +53,28 @@ e1() {
   if [ -n "$missing" ]; then fail E1 "row for $name lacks:$missing"; else pass E1 "$name | $v | $lic | $src | $*"; fi
 }
 e1 "Node.js" "$NODE_V" "MIT" "https://github.com/nodejs/node/tree/v$NODE_V" "nodejs-$NODE_V-LICENSE"
-e1 "Docker CLI" "$DOCKER_V" "Apache-2.0" "https://github.com/docker/cli/tree/v$DOCKER_V" "docker-cli-$DOCKER_V-LICENSE" "-NOTICE"
+e1 "Docker CLI" "$DOCKER_V" "Apache-2.0" "https://github.com/docker/cli/tree/v$DOCKER_V" "docker-cli-$DOCKER_V-LICENSE" "docker-cli-$DOCKER_V-NOTICE"
 e1 "GitHub CLI (gh)" "$GH_V" "MIT" "https://github.com/cli/cli/tree/v$GH_V" "gh-$GH_V-LICENSE"
-e1 "Codex \`codex-exec-server\`" "$CODEX_V" "Apache-2.0" "https://github.com/openai/codex/tree/rust-v$CODEX_V" "codex-$CODEX_V-LICENSE" "-NOTICE"
+e1 "Codex \`codex-exec-server\`" "$CODEX_V" "Apache-2.0" "https://github.com/openai/codex/tree/rust-v$CODEX_V" "codex-$CODEX_V-LICENSE" "codex-$CODEX_V-NOTICE"
 e1 "Claude Code" "$CLAUDE_V" "Proprietary" "https://www.npmjs.com/package/@anthropic-ai/claude-code/v/$CLAUDE_V" "claude-code-$CLAUDE_V-LICENSE.md"
 e1 "gitleaks" "$GITLEAKS_V" "MIT" "https://github.com/gitleaks/gitleaks/tree/v$GITLEAKS_V" "gitleaks-$GITLEAKS_V-LICENSE"
 e1 "opengrep" "$OPENGREP_V" "LGPL-2.1" "https://github.com/opengrep/opengrep/tree/v$OPENGREP_V" "opengrep-$OPENGREP_V-LICENSE" "opengrep-$OPENGREP_V-SOURCE.txt"
 # The Codex sentence says the image carries exec-server.
 hasnt E1 "$N" "The CLI binary is not redistributed."
 has E1 "$N" "Office image carries Codex's separate \`codex-exec-server\` binary"
-# LICENSING.md's table has a row for the image's programs.
-has E1 "$L" "| Programs in the team Office image (Node.js, Docker CLI, GitHub CLI, Codex \`codex-exec-server\`, Claude Code, gitleaks, opengrep) |"
+# LICENSING.md's table has a row for the image's programs: the plan fixes the row, not its wording, so the row must
+# start "| Programs in the team Office image (" and name each of the seven programs E1 lists (more, such as Yarn, may follow).
+lrow=$(grep -F -- "| Programs in the team Office image (" "$L" | head -1)
+if [ -z "$lrow" ]; then fail E1 "$L has no row \"| Programs in the team Office image (\""
+else
+  lmissing=""
+  for p in "Node.js" "Docker CLI" "GitHub CLI" "Codex \`codex-exec-server\`" "Claude Code" "gitleaks" "opengrep"; do
+    case "$lrow" in *"$p"*) ;; *) lmissing="$lmissing $p;" ;; esac
+  done
+  case "$lrow" in *"THIRD_PARTY_NOTICES.md"*) ;; *) lmissing="$lmissing THIRD_PARTY_NOTICES.md;" ;; esac
+  if [ -n "$lmissing" ]; then fail E1 "$L row \"Programs in the team Office image\" lacks:$lmissing"
+  else pass E1 "$L: $(cut -d'|' -f2 <<<"$lrow" | sed 's/^ *//; s/ *$//')"; fi
+fi
 # The license files the rows name are in the repository.
 for f in "nodejs-$NODE_V-LICENSE" "docker-cli-$DOCKER_V-LICENSE" "docker-cli-$DOCKER_V-NOTICE" "gh-$GH_V-LICENSE" "codex-$CODEX_V-LICENSE" \
   "codex-$CODEX_V-NOTICE" "claude-code-$CLAUDE_V-LICENSE.md" "gitleaks-$GITLEAKS_V-LICENSE" "opengrep-$OPENGREP_V-LICENSE" "opengrep-$OPENGREP_V-SOURCE.txt"; do
