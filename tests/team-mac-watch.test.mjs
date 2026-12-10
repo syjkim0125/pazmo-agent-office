@@ -324,6 +324,22 @@ test("the hold ends after 600000 ms if this Office was never stopped: claims res
   assert.equal(w.restarts.length, 3);
 });
 
+test("a running Office tries a held-back repo set again at its next check once the guard is gone (the install line run again), not after the hour", async (t) => {
+  const w = world(t);
+  const watch = w.watch();
+  w.pending = { add: ["beta"], remove: [] };
+  await watch.check();
+  assert.equal(w.restarts.length, 1);
+  w.clock += RESTART_HOLD_MS;
+  await watch.check();
+  assert.equal(w.restarts.length, 1, "held back: the same set, within the hour");
+  // The person fixes the cause and runs the install line again: it removes the guard.
+  rmSync(macRestartPath(w.root), { force: true });
+  w.clock += 300000;
+  await watch.check();
+  assert.equal(w.restarts.length, 2, "the next check restarts for the set at once");
+});
+
 test("a Mac revoked while its runners are asked is not restarted", async (t) => {
   const w = world(t);
   const watch = w.watch();

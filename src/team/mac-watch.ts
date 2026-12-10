@@ -225,6 +225,9 @@ export function createMacWatch(d: MacWatchDeps): MacWatch {
       }
       const key = keyOf(pending);
       const what = describe(pending);
+      // The remembered set is read again from disk: the install line run again (a fixed login) removes it, so the
+      // restart is tried at once rather than after the hour.
+      if (d.root !== undefined) restartedFor = readRemembered(d.root);
       const age = restartedFor?.key === key ? now() - restartedFor.at : null;
       if (age !== null && age >= 0 && age < RESTART_RETRY_MS) {
         // The restart for this very set happened and its full sync could not do it: another one now would not either.
