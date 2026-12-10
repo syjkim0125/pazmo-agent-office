@@ -18,6 +18,7 @@ import {
 import { HOLD_MS, forgetEarlierContainer, serviceEnv, start, stopTeam, teamHeld } from "../src/cli/lifecycle.ts";
 import { followOfficeLog, runContainerOffice } from "../src/cli/container.ts";
 import { noteChangeInLog, officeLogFromPath, officeLogPath } from "../src/team/office-update.ts";
+import { launchLogPath } from "../src/team/launch-agent.ts";
 import { initTeam, OfficeError } from "../src/cli/project.ts";
 import { dockerClient } from "../src/runners/container-verifier.ts";
 import { discoverRunner, nativeBinary } from "../src/runners/runner-discovery.ts";
@@ -286,6 +287,39 @@ test("a new container forgets the team Office state an earlier container left: i
   assert.equal(existsSync(join(p.dataDir, `operator-${instance}.json`)), false);
   assert.equal(existsSync(join(p.dataDir, "start.lock")), false);
   assert.equal(existsSync(join(p.directory, "manifest.json")), true, "nothing else is touched");
+});
+
+test("repo-add-while-office-runs E1: the main process also follows the Office's own mac restart lines (launchd.log) onto the container's output, from where that file ends, whole lines only", async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "office-log-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "team"), { recursive: true });
+  const restartLog = launchLogPath(root);
+  writeFileSync(restartLog, "an earlier restart's line\n");
+  const out = [];
+  let wake;
+  const looked = () => new Promise((resolve) => (wake = resolve));
+  const sleep = async () => {
+    wake?.();
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+  const stop = new AbortController();
+  let next = looked();
+  const following = followOfficeLog({ root, write: (b) => out.push(b.toString("utf8")), sleep }, stop.signal);
+  await next;
+  writeFileSync(restartLog, "팀 Office를 멈춥니다\napp-be: clone했", { flag: "a" });
+  next = looked();
+  await next;
+  next = looked();
+  await next;
+  assert.deepEqual(out, ["팀 Office를 멈춥니다\n"], "only what came after the start, and no half line");
+  writeFileSync(restartLog, "습니다\napp-be: 팀 Office에 등록했습니다\n", { flag: "a" });
+  next = looked();
+  await next;
+  next = looked();
+  await next;
+  assert.equal(out.join(""), "팀 Office를 멈춥니다\napp-be: clone했습니다\napp-be: 팀 Office에 등록했습니다\n");
+  stop.abort();
+  await following;
 });
 
 test("E3: the main process follows the Office's own log onto the container's output, from where the file ends or the replacer's mark; a shrunk log is read from its start", async (t) => {

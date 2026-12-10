@@ -544,7 +544,15 @@ const hostGit = (): GitEnv => ({
  */
 export async function syncBeforeUp(
   root: string,
-  o: { client?: MacClient; git?: GitEnv; gh?: (host: string) => Promise<GhResult>; say?: (line: string) => void } = {},
+  o: {
+    client?: MacClient;
+    git?: GitEnv;
+    gh?: (host: string) => Promise<GhResult>;
+    say?: (line: string) => void;
+    /** How a wait for another full sync sleeps, and how long it waits at most (`SYNC_WAIT_MAX_MS`). */
+    sleep?: (ms: number) => Promise<void>;
+    waitMaxMs?: number;
+  } = {},
 ): Promise<void> {
   const say = (line: string) => {
     try {
@@ -556,7 +564,7 @@ export async function syncBeforeUp(
   try {
     const file = readMacLink(root);
     if (!file || teamRunning(root)) return;
-    await syncMacRepos(
+    const result = await syncMacRepos(
       {
         root,
         hub: file.hub,
@@ -570,7 +578,25 @@ export async function syncBeforeUp(
       },
       "full",
     );
+    // Another full sync is under way (a `mac restart` between its stop and its start, cloning a repo it adds): this
+    // start waits for it, so that it registers its repos before any team Office runs; started now, the Office would
+    // make that registration fail (TEAM_RUNNING). Its own start, or this one, then starts the Office.
+    if (result.skipped) await waitForSync(root, o.sleep, o.waitMaxMs ?? SYNC_WAIT_MAX_MS);
   } catch (error) {
     say(`Mac 담당 repo 맞추기를 건너뜁니다 — ${hubReason(error)}`);
+  }
+}
+
+/** The longest a start waits for another full sync: a few clones of at most 10 minutes each. */
+export const SYNC_WAIT_MAX_MS = 30 * 60_000;
+const SYNC_WAIT_STEP_MS = 2000;
+
+/** Until no live full sync holds `<root>/team/sync.lock` (gone, or stale as `takeSyncLock` judges it), or `maxMs`. */
+async function waitForSync(root: string, sleep: ((ms: number) => Promise<void>) | undefined, maxMs: number): Promise<void> {
+  const lock = join(teamDir(root), SYNC_LOCK);
+  const pause = sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  for (let waited = 0; waited < maxMs; waited += SYNC_WAIT_STEP_MS) {
+    if (!existsSync(lock) || syncLockStale(lock)) return;
+    await pause(SYNC_WAIT_STEP_MS);
   }
 }
