@@ -335,7 +335,7 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
     /** A kit plan's page as the viewer sees it now, with the PL's and each executor's Mac (E9). */
     const kitPage = (id: string, o: { changed: boolean; error?: string; kept?: kitPlanPages.KitKept }) => {
       const v = c.kitPlans!.plan({ member: me }, id);
-      const macs = new Map([v.pl.id, ...v.shares.map((x) => x.executor.id)].map((who) => [who, c.store.macBadge(who)] as const));
+      const macs = new Map([v.pl.id, ...v.shares.map((x) => x.executor.id), ...v.choices.map((x) => x.executor.id)].map((who) => [who, c.store.macBadge(who)] as const));
       const reached = new Map<string, Set<string>>();
       const reach = (who: string) => reached.get(who) ?? reached.set(who, c.store.reachableRepos(who)).get(who)!;
       const unreached = new Set(v.shares.filter((x) => !reach(x.executor.id).has(x.repo.id)).map((x) => x.id));

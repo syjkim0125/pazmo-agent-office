@@ -142,6 +142,16 @@ export const executorMacOff = (e: { name: string }, mac: MacBadge) =>
 const behindLine = (b: NonNullable<KitShareView["behind"]>, starting: boolean) =>
   `<p class="wrap">${lns(`같은 담당자의 다른 기획 「<a href="/plans/${esc(b.planId)}">${esc(b.title)}</a>」 레포 몫이 끝나면 ${starting ? "시작합니다" : "이어서 합니다"}.`)}</p>`;
 const executorMacNone = (e: { name: string }) => `담당 ${e.name}의 Mac이 허브에 연결돼 있지 않습니다. 연결되면 이어서 합니다.`;
+/**
+ * executor-mac-state E1: before 이대로 시작, a repo's executor whose Mac is off or never reached the Hub, so the PL sees
+ * it before the share waits on it. A Mac that is on says nothing (E2).
+ */
+const splitMacLine = (e: KitExecutor, mac: MacBadge): string => {
+  const who = e.pl ? "PL의" : `담당 ${e.name}의`;
+  if (mac.state === "none") return `${who} Mac이 허브에 연결돼 있지 않습니다. 시작하면 연결될 때까지 이 레포 몫은 기다립니다.`;
+  if (mac.state === "off") return `${who} Mac이 꺼져 있습니다(마지막 확인 ${ago(mac.lastSeen)}). 시작하면 켜질 때까지 이 레포 몫은 기다립니다.`;
+  return "";
+};
 const plMacOff = (mac: MacBadge) => `PL의 Mac이 꺼져 있습니다(마지막 확인 ${ago(mac.lastSeen)}). 켜지면 이어서 합니다.`;
 /** Text exactly as written: kept line breaks and spaces, long words wrapped, no markup. */
 const verbatim = (text: string) => `<div class="kittext">${esc(text)}</div>`;
@@ -185,6 +195,10 @@ export function kitPlanPage(
 ): string {
   const base = `/plans/${v.id}`;
   const macOf = (id: string): MacBadge => o.macs.get(id) ?? { state: "none", lastSeen: null };
+  const splitMac = (e: KitExecutor): string => {
+    const line = splitMacLine(e, macOf(e.id));
+    return line ? `<p>${say(line)}</p>` : "";
+  };
   const planForm = (action: string, inner: string) =>
     `<form method="post" action="${esc(`${base}/${action}`)}">${csrfField(csrf)}<input type="hidden" name="revision" value="${v.revision}">${inner}</form>`;
   const kept = o.kept ?? {};
@@ -254,13 +268,13 @@ export function kitPlanPage(
         const c = choiceOf.get(r.repoId);
         if (!c) return "";
         const options = Array.from({ length: n }, (_, i) => `<option value="${i + 1}"${r.order === i + 1 ? " selected" : ""}>${i + 1}</option>`).join("");
-        return `<fieldset class="splitrow"><legend>${esc(c.repo.name)}</legend><input type="hidden" name="row" value="${esc(c.repo.id)}"><div class="row"><label><input type="checkbox" name="repo" value="${esc(c.repo.id)}"${r.on ? " checked" : ""}> 이 레포 넣기</label><label class="order">순서 <select name="order-${esc(c.repo.id)}">${options}</select></label></div><label>이 레포에서 할 몫 <span class="muted">(${L.shareTextMax}자까지 한 줄)</span><input name="text-${esc(c.repo.id)}" maxlength="${L.shareTextMax}" value="${esc(r.text)}"></label><p class="muted wrap">실행 Office: ${esc(executorLabel(c.executor))}${inProposal.has(c.repo.id) ? "" : " · AI 제안에 없던 레포"}</p></fieldset>`;
+        return `<fieldset class="splitrow"><legend>${esc(c.repo.name)}</legend><input type="hidden" name="row" value="${esc(c.repo.id)}"><div class="row"><label><input type="checkbox" name="repo" value="${esc(c.repo.id)}"${r.on ? " checked" : ""}> 이 레포 넣기</label><label class="order">순서 <select name="order-${esc(c.repo.id)}">${options}</select></label></div><label>이 레포에서 할 몫 <span class="muted">(${L.shareTextMax}자까지 한 줄)</span><input name="text-${esc(c.repo.id)}" maxlength="${L.shareTextMax}" value="${esc(r.text)}"></label><p class="muted wrap">실행 Office: ${esc(executorLabel(c.executor))}${inProposal.has(c.repo.id) ? "" : " · AI 제안에 없던 레포"}</p>${splitMac(c.executor)}</fieldset>`;
       };
       split = `<section class="decide" aria-labelledby="split"><h2 id="split">레포 나누기</h2><p class="do">레포 나누기 확인</p><p>${say("AI가 제안한 레포와 순서입니다. 넣을 레포를 고르고, 레포마다 할 몫을 한 줄로 적고, 순서를 정하세요. 순서대로 한 레포씩 kit 세션이 돌고, 다음 레포는 앞 레포의 수락된 결과를 봅니다.")}</p>${planForm("confirm", `${rows.map(row).join("")}<div class="row"><button>이대로 시작</button></div>`)}</section>`;
     } else {
       const items = proposal.map((p) => {
         const c = choiceOf.get(p.repoId)!;
-        return `<li><p><b>${esc(c.repo.name)}</b> · 실행 Office: ${esc(executorLabel(c.executor))}</p>${verbatim(p.text)}</li>`;
+        return `<li><p><b>${esc(c.repo.name)}</b> · 실행 Office: ${esc(executorLabel(c.executor))}</p>${verbatim(p.text)}${splitMac(c.executor)}</li>`;
       });
       split = `<section aria-labelledby="split"><h2 id="split">레포 나누기</h2><p>${say("AI가 제안한 레포와 순서입니다. PL이 확인하고 시작합니다.")}</p><ol class="kitsplit">${items.join("")}</ol></section>`;
     }
