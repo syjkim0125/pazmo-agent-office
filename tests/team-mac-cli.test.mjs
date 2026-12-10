@@ -279,7 +279,11 @@ test("mac connect again with a live link does not pair, clone, register or mint 
 
 test("mac connect while the team Office runs changes no registry and says the Office will do it", async (t) => {
   const m = await world(t, ["app-be"]);
+  // The running Office held back a repo set its last restart could not do (a missing gh login, since fixed).
+  mkdirSync(teamDir(m.root), { recursive: true });
+  writeFileSync(macRestartPath(m.root), JSON.stringify({ version: 1, add: ["app-be"], remove: [], at: Date.now() }) + "\n", { mode: 0o600 });
   const result = await m.connect({ teamRunning: () => true });
+  assert.equal(existsSync(macRestartPath(m.root)), false, "the install line again lets the running Office try at its next check");
   assert.equal(m.opened.length, 1, "the Mac is still paired");
   assert.ok(readMacLink(m.root), "and its link written");
   assert.deepEqual([result.repos, result.problems, result.launchAgent], [[], [], "loaded"]);

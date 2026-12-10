@@ -375,6 +375,9 @@ async function connect(e: Env, options: { hub?: string; name?: string }, d: MacC
     // Its own sync never logs gh in: in the image, the install line run again (after `mac disconnect` removed gh's
     // login, D18) logs in here to the member's Git hosts gh lacks, as the full sync would (D25).
     if (container) problems.push(...(await logInOwnHosts(e, file, hub, d)));
+    // The running Office does not try a repo set its last restart could not bring in line for an hour; the install
+    // line run again (what that Office's line asks for, a login fixed above) lets its next check (5 minutes) try now.
+    rmSync(macRestartPath(e.root), { force: true });
   } else {
     note = container
       ? "Office 컨테이너가 팀 Office를 켭니다. 몇 분 뒤 허브의 '내 Mac'에서 확인하세요."

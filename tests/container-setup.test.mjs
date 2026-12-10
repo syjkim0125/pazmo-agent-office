@@ -22,6 +22,8 @@ import {
   GH_NO_REPOS,
   ghAccountOf,
   ghLogin,
+  containerGhLogin,
+  CONTAINER_GH_LOGIN_ARGS,
   ghLoggedInHosts,
   ghLoginForMember,
   gitIdentity,
@@ -537,5 +539,23 @@ test("the browser login runs the image's claude by its npm path, which has an @;
   assert.equal(setupTokenCommand("/usr/local/bin/claude"), "stty cols 1000 rows 50 2>/dev/null; exec '/usr/local/bin/claude' setup-token");
   for (const bad of ["claude", "/usr/bin/claude; rm -rf /", "/opt/it's/claude", "/usr/local/bin/$(id)", "/a b/claude", "/x\nclaude"])
     assert.throws(() => setupTokenCommand(bad), { code: "CLAUDE_NOT_READY" }, bad);
+});
+
+test("the container's GitHub login gives gh no terminal input and no clipboard, so it shows only the code and the device page", async () => {
+  assert.equal(containerGhLogin({ isTTY: false }), null, "nobody at a terminal: no login");
+  const spawned = [];
+  const fakeSpawn = (cmd, args, opts) => {
+    spawned.push({ cmd, args, stdio: opts.stdio });
+    const child = new PassThrough();
+    setImmediate(() => child.emit("exit", 0));
+    return child;
+  };
+  await containerGhLogin({ isTTY: true }, fakeSpawn)("github.example.com");
+  assert.deepEqual(spawned, [{ cmd: "gh", args: CONTAINER_GH_LOGIN_ARGS("github.example.com"), stdio: ["ignore", 2, "inherit"] }]);
+  assert.deepEqual(CONTAINER_GH_LOGIN_ARGS("github.example.com"), ["auth", "login", "--hostname", "github.example.com", "--web", "--clipboard=false", "--git-protocol", "https"]);
+  const said = [];
+  let logged = false;
+  await ghLogin("github.example.com", { status: async () => logged, login: async () => (logged = true), say: (l) => said.push(l) });
+  assert.equal(said.some((l) => l.includes("브라우저를 열지 못했다")), false, "no warning about a browser gh no longer tries to open");
 });
 

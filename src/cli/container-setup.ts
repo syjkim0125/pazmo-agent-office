@@ -8,7 +8,7 @@ import type { Readable, Writable } from "node:stream";
 import { dataRoot, fail, OfficeError } from "./project.ts";
 import { assertOfficeContainer } from "./container.ts";
 import { forgetEarlierContainer } from "./lifecycle.ts";
-import { hubFailure, macCommand, ttyGhLogin } from "./mac.ts";
+import { hubFailure, macCommand } from "./mac.ts";
 import { probeClaudeLogin } from "../runners/claude-login-probe.ts";
 import type { ClaudeReach } from "../runners/claude-login-probe.ts";
 import { discoverRunner, runnerEnv } from "../runners/runner-discovery.ts";
@@ -410,16 +410,47 @@ export async function ghLogin(host: string, d: GhLoginDeps = {}): Promise<{ gith
     say(`GitHub(${host})에 시험용 토큰으로 로그인합니다(PAZMO_QA_GH_TOKEN_FILE)`);
     await d.tokenLogin(host);
   } else {
-    const login = d.login === undefined ? ttyGhLogin() : d.login;
+    const login = d.login === undefined ? containerGhLogin() : d.login;
     if (!login) fail("GH_LOGIN_TTY", `GitHub(${host}) 로그인은 터미널에서 해야 합니다. Mac 터미널에서 설치 명령을 다시 실행하세요.`);
     say(`GitHub(${host})에 로그인합니다. 아래에 나오는 한 번용 코드를 복사해, 브라우저에서 https://${host}/login/device 를 열고 입력하세요.`);
-    say("이 Office는 브라우저를 열 수 없어 브라우저를 열지 못했다는 말이 나올 수 있습니다. 주소를 직접 여세요.");
     await login(host);
   }
   if (!(await status(host)))
     fail("GH_LOGIN_FAILED", `GitHub(${host}) 로그인을 마치지 못했습니다. 설치 명령을 다시 실행하세요.`);
   say(`GitHub(${host}) 로그인을 마쳤습니다`);
   return { github: host, login: "logged-in" };
+}
+
+/** gh's arguments for the browser-code login in the Office container (`containerGhLogin`). */
+export const CONTAINER_GH_LOGIN_ARGS = (host: string): string[] => [
+  "auth",
+  "login",
+  "--hostname",
+  host,
+  "--web",
+  "--clipboard=false",
+  "--git-protocol",
+  "https",
+];
+
+/**
+ * gh's browser-code login in the Office container, only when a person is at the terminal. The container has no browser
+ * and no clipboard, so gh gets no terminal input and no clipboard: it then prints only the one-time code and the device
+ * page and waits for the approval, without "Press Enter to open … in your browser", the failed browser and clipboard
+ * lines or its "Authenticate Git…?" question (gh 2.105.0 in the image, 2026-12-10). git's credential helper is set by
+ * the repo sync (`gh auth setup-git`). gh's output goes to stderr, so stdout keeps only the JSON result.
+ */
+export function containerGhLogin(
+  stdin: { isTTY?: boolean } = process.stdin,
+  spawnFn: typeof spawn = spawn,
+): ((host: string) => Promise<void>) | null {
+  if (!stdin.isTTY) return null;
+  return (host) =>
+    new Promise<void>((resolve, reject) => {
+      const child = spawnFn("gh", CONTAINER_GH_LOGIN_ARGS(host), { stdio: ["ignore", 2, "inherit"] });
+      child.once("error", reject);
+      child.once("exit", () => resolve());
+    });
 }
 
 /** `GitHub 로그인` on a Mac not connected to the hub yet: whose repos these are is known once it is (D25). */
