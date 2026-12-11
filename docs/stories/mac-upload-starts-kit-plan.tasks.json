@@ -84,8 +84,10 @@
         "E12",
         "E13"
       ],
-      "status": "todo",
-      "commits": [],
+      "status": "built",
+      "commits": [
+        "593b3477fe91e5cf94b9c855f0ea2b4e5d5240f3"
+      ],
       "note": null
     },
     {
