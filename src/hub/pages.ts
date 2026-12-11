@@ -198,6 +198,9 @@ ol,ul{padding-left:22px}section>ol,section>ul{margin-block:0}li+li{margin-top:2p
 p.sprog{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:14px;color:var(--muted);font-variant-numeric:tabular-nums}
 .speople{gap:4px 14px;font-size:14px;color:var(--muted)}
 .more summary{font-size:14px;color:var(--muted)}.more .scards{margin-top:10px}
+.prs{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:0 12px;min-width:0}.prs li,.alist li{min-width:0;overflow-wrap:anywhere}.prs li+li,.alist li+li{margin-top:0}.prs a{position:relative;z-index:1;display:inline-flex;align-items:center;min-height:32px}
+.tostore{margin:0;font-size:14px}.tostore a,.atitle a{display:inline-flex;align-items:center;min-height:32px}
+.alist{list-style:none;margin:0;padding:0 16px;display:grid;grid-template-columns:minmax(0,1fr);background:var(--panel);border:1px solid var(--line);border-radius:16px}.alist>li{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;padding:12px 0;border-top:1px solid var(--line)}.alist>li:first-child{border-top:0}.alist p{margin:0;display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}.alist p>*{min-width:0}.atitle a{font-weight:650}.alist time{color:var(--muted);font-variant-numeric:tabular-nums}
 .steps{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;font-size:13px;font-weight:700;color:var(--muted)}
 .steps li{display:flex;align-items:center;justify-content:center;gap:2px;min-height:32px;padding:6px 4px 0;border-top:4px solid var(--line);text-align:center;font-weight:500}.steps li+li{margin-top:0}
 .steps li.past{border-top-color:var(--done-bar);color:var(--done)}.steps li.past::before{content:"✓ "}.steps li[aria-current=step]{border-top-color:var(--fg);color:var(--fg);font-weight:700}
@@ -215,6 +218,7 @@ main{padding:16px 14px 48px}section{padding:18px}
 table.stack thead{display:none}table.stack,table.stack tbody,table.stack tr,table.stack td{display:block}table.stack tr{padding:10px 0;border-bottom:1px solid var(--line)}table.stack td{border:0;padding:3px 0;overflow-wrap:anywhere}table.stack td[data-label]::before{content:attr(data-label) " ";color:var(--muted);font-size:13px}}
 @media (pointer:coarse){button.info{width:44px;height:44px;min-height:44px}.brand,summary,label:has(>input[type=checkbox]),.refresh,.cards>li:not(.card)>a{min-height:44px}nav a,.tabs a,a.person{min-width:44px;justify-content:center}.story-title{padding-block:8px}summary{padding-block:10px}}
 @media (any-pointer:coarse){.chips a,.filter,.flabel{min-height:44px}}
+@media (pointer:coarse){.prs a,.tostore a,.atitle a{min-height:44px}}
 p.alert{padding:10px 12px;border-radius:8px;background:var(--stop-bg);color:var(--stop);font-weight:600}
 .signin{max-width:420px}.signin form{display:grid;gap:12px}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important}}
@@ -336,7 +340,7 @@ const macChip = (b: MacBadge) => `<a class="macchip ${macTone(b)}" href="/mac"><
 /** The menu item for the page shown: the board for both boards and every Story, Task and plan page; the team page for itself. */
 function menuOf(path: string | undefined): string | null {
   if (path === "/team") return "/team";
-  return path === "/" || path === "/board" || path === "/tasks" || /^\/(?:stories|tasks|plans)\//.test(path ?? "") ? "/" : null;
+  return path === "/" || path === "/board" || path === "/archive" || path === "/tasks" || /^\/(?:stories|tasks|plans)\//.test(path ?? "") ? "/" : null;
 }
 
 /** How long a card has stood in its column: minutes, hours, then days. */

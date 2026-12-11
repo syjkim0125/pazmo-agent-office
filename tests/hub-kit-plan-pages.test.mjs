@@ -677,10 +677,119 @@ test("F7: a failed merge of an accepted share stays on the board, in the PL's �
   assert.ok(!box.includes("kit 대화"));
   assert.ok((await w.get("/me", w.pl)).text.includes(mine(id, "머지 실패", "stop", "쿠폰 개편 · app-be 레포 몫")));
 
-  // 다시 하기: the merge is the Office's again, and the done plan leaves the board and /me.
+  // 다시 하기: the merge is the Office's again, and the done plan leaves 기획 중, 확인할 것 and /me for the 완료 column
+  // (kit-plans-done-archive E1, D3: no PR link while the merge is still to report).
   const s = w.view(id).shares[0];
   w.kitPlans().retryShare(w.pl.member, s.id, s.turn);
   text = await board();
-  assert.ok(!text.includes(`/plans/${id}`));
+  assert.ok(!text.includes(card(id, "머지 실패", "stop", "app-be")) && !needs(text).includes(`/plans/${id}`));
+  assert.ok(text.includes(`<li class="scard done" data-plan="${id}"><p class="kind">웹 기획</p><a class="stitle" href="/plans/${id}">쿠폰 발급</a><p><span class="pill done">완료</span></p><p class="speople">`));
+  assert.equal(text.split(`href="/plans/${id}"`).length - 1, 1, "once, in 완료");
   assert.ok(!(await w.get("/me", w.pl)).text.includes(`/plans/${id}`));
+});
+
+// kit-plans-done-archive T2: the board's 완료 column and /archive.
+/** A plan through both shares to done: each accepted and merged with PR `pr[repo]` (none: its merge is still to report). */
+function donePlan(w, title, pr = {}) {
+  const id = w.kitPlans().createPlan(w.pl.member, { projectId: w.projectId, title, intent: "발급", direct: false }).planId;
+  w.propose(id);
+  w.kitPlans().confirmSplit(w.pl.member, id, w.view(id).revision, [{ repoId: w.be, text: "발급 API" }, { repoId: w.fe, text: "발급 버튼" }]);
+  for (const [who, repo, name] of [[w.c, w.be, "app-be"], [w.b, w.fe, "app-fe"]]) {
+    const link = w.linkOf(who, repo);
+    const run = office(w, link);
+    run.report(1, { stage: "review", message: "최종 리뷰입니다.", review: { path: "docs/stories/coupon.review.md", text: "# 최종 리뷰\n\nStatus: Draft\n" } });
+    w.kitPlans().review(w.pl.member, run.lease.share.shareId, 1, "accept", null);
+    run.report(2, { stage: "accepted", message: "수락했습니다.", commit: SHA });
+    if (pr[name]) w.kitPlans().merged(link, H, run.lease.share.shareId, run.lease.leaseId, { kind: "merged", prUrl: pr[name], mergeCommit: SHA });
+  }
+  assert.equal(w.view(id).state, "done");
+  return id;
+}
+const DAY = 24 * 60 * 60 * 1000;
+const doneStage = (text) => /<div class="stage" data-stage="done">([\s\S]*?)<\/div><\/div><\/section>/.exec(text)?.[1] ?? "";
+
+test("kit-plans-done-archive E1, E2, E5: a done kit plan stands in 완료 with its PRs and PL for 7 days, then 보관함 보기(<n>) leads to it", async (t) => {
+  const skew = { ms: 0 };
+  const w = await world(t, { now: () => Date.now() + skew.ms });
+  const BE = "https://github.example.com/team/app-be/pull/8";
+  const FE = "https://github.example.com/team/app-fe/pull/9";
+  const id = donePlan(w, "쿠폰 발급", { "app-be": BE, "app-fe": FE });
+  let text = (await w.get("/", w.b)).text;
+  let done = doneStage(text);
+  assert.match(done, /^<h3><span>완료<\/span><span>1<\/span><\/h3>/);
+  assert.match(
+    done,
+    new RegExp(`<li class="scard done" data-plan="${id}"><p class="kind">웹 기획</p><a class="stitle" href="/plans/${id}">쿠폰 발급</a><p><span class="pill done">완료</span></p><ul class="prs"><li><a href="${BE}">app-be PR #8</a></li><li><a href="${FE}">app-fe PR #9</a></li></ul><p class="speople"><span class="lead"><span class="av av[0-7]" aria-hidden="true">PL</span>PL PL</span></p></li>`),
+  );
+  assert.ok(done.includes('<p class="tostore"><a href="/archive">보관함 보기(0)</a></p>'));
+  assert.equal(text.split(`href="/plans/${id}"`).length - 1, 1, "not in 기획 중 too");
+  assert.ok(!(await w.get("/tasks", w.b)).text.includes(`/plans/${id}`), "the Task board is unchanged");
+
+  // 내 Story만 (E5): the PL's own done plan stays, someone else's leaves the 완료 column.
+  assert.ok(doneStage((await w.get("/?mine=1", w.pl)).text).includes(`data-plan="${id}"`));
+  assert.ok(!(await w.get("/?mine=1", w.b)).text.includes(`/plans/${id}`));
+
+  // A later one comes first.
+  skew.ms += 1000;
+  const later = donePlan(w, "쿠폰 회수", { "app-be": "https://github.example.com/team/app-be/pull/10" });
+  done = doneStage((await w.get("/", w.b)).text);
+  assert.ok(done.indexOf(`data-plan="${later}"`) < done.indexOf(`data-plan="${id}"`));
+  assert.ok(done.includes(`<ul class="prs"><li><a href="https://github.example.com/team/app-be/pull/10">app-be PR #10</a></li></ul>`), "a merge still to report has no link (D3)");
+
+  // 7 days after the first finished: it is off the board, counted under the column, on /archive (E2).
+  skew.ms += 7 * DAY - 1000;
+  text = (await w.get("/", w.b)).text;
+  done = doneStage(text);
+  assert.ok(!text.includes(`/plans/${id}`) && done.includes(`data-plan="${later}"`));
+  assert.ok(done.includes(`<p class="tostore"><a href="/archive#archive-${w.projectId}">보관함 보기(1)</a></p>`));
+  const archive = (await w.get("/archive", w.b)).text;
+  assert.ok(archive.includes(`<section class="project" id="archive-${w.projectId}" aria-labelledby="archive-${w.projectId}-h">`));
+  assert.ok(archive.includes(`<p class="atitle"><a href="/plans/${id}">쿠폰 발급</a></p><p class="ameta"><span class="pill done">완료</span><time datetime="`));
+  assert.ok(archive.includes(`<ul class="prs"><li><a href="${BE}">app-be PR #8</a></li><li><a href="${FE}">app-fe PR #9</a></li></ul>`));
+  // The plan page opened from the archive is the plan page as before (E6).
+  assert.equal((await w.get(`/plans/${id}`, w.b)).status, 200);
+});
+
+test("kit-plans-done-archive E3, E8: /archive lists done and cancelled kit plans per project, the last finished first, or says it has none", async (t) => {
+  const skew = { ms: 0 };
+  const w = await world(t, { now: () => Date.now() + skew.ms });
+  let text = (await w.get("/archive", w.c)).text;
+  assert.match(text, /<title>보관함 · /);
+  assert.ok(text.includes("<h1>보관함</h1>"));
+  assert.ok(text.includes('<p class="empty">보관된 기획이 없습니다.</p>'));
+  assert.ok(text.includes('<a href="/" aria-current="page">보드</a>'), "the menu's 보드 is where the archive is");
+
+  const old = donePlan(w, "오래된 기획", { "app-be": "https://github.example.com/team/app-be/pull/1", "app-fe": "https://github.example.com/team/app-fe/pull/2" });
+  skew.ms += 8 * DAY;
+  const gone = w.running();
+  w.kitPlans().cancel({ member: w.pl.member }, gone, w.view(gone).revision);
+  assert.ok(!(await w.get("/", w.c)).text.includes(`/plans/${gone}`), "a cancelled plan is not on the board (E8)");
+  text = (await w.get("/archive", w.c)).text;
+  assert.ok(!text.includes("보관된 기획이 없습니다."));
+  const cancelled = new RegExp(`<li data-plan="${gone}"><p class="kind">웹 기획</p><p class="atitle"><a href="/plans/${gone}">쿠폰 발급</a></p><p class="ameta"><span class="pill">취소</span><time datetime="[^"]+">[^<]+</time><span class="lead"><span class="av av[0-7]" aria-hidden="true">PL</span>PL PL</span></p></li>`);
+  assert.match(text, cancelled);
+  assert.ok(text.indexOf(`data-plan="${gone}"`) < text.indexOf(`data-plan="${old}"`), "the one that finished last first");
+  assert.equal((await w.get("/", w.c)).text.match(/보관함 보기\((\d+)\)/)?.[1], "2");
+});
+
+test("kit-plans-done-archive: the 완료 card and /archive escape every stored value; a PR address is a link as written", async (t) => {
+  const skew = { ms: 0 };
+  const w = await world(t, { now: () => Date.now() + skew.ms });
+  const PR = `https://github.example.com/team/app-be/pull/8?x="><svg/onload=alert(1)>`;
+  const id = donePlan(w, EVIL, { "app-be": PR });
+  const ESCAPED = "https://github.example.com/team/app-be/pull/8?x=&#34;&#62;&#60;svg/onload=alert(1)&#62;";
+  for (const path of ["/", "/archive"]) {
+    if (path === "/archive") skew.ms += 7 * DAY;
+    const text = (await w.get(path, w.b)).text;
+    assert.ok(text.includes(`href="/plans/${id}">${SAFE}</a>`), path);
+    assert.ok(text.includes(`<a href="${ESCAPED}">app-be PR</a>`), path);
+    assert.ok(!text.includes(EVIL) && !text.includes("<svg/onload"), path);
+  }
+});
+
+test("kit-plans-done-archive: /archive has the board's gates", async (t) => {
+  const w = await world(t);
+  const out = await w.call("GET", "/archive");
+  assert.equal(out.status, (await w.call("GET", "/board")).status);
+  assert.ok(!out.text.includes("<h1>보관함</h1>"), "signed out");
 });

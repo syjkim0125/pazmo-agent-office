@@ -386,10 +386,16 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
         if (path === "/" || path === "/board" || path === "/tasks") {
           const plans = c.plans;
           const projects = board.board(actor, { mine: url.searchParams.get("mine") === "1", cancelled: url.searchParams.get("cancelled") === "1" });
+          // kit-plans-done-archive: the Story board's 완료 column and its "보관함 보기(<n>)" (E1, E2, E7); /tasks has neither.
+          const storyBoard = path !== "/tasks";
+          const archived = new Map<string, number>();
+          if (storyBoard)
+            for (const x of [...board.archivedStories(), ...(c.kitPlans?.archivedPlans() ?? [])]) archived.set(x.project.id, (archived.get(x.project.id) ?? 0) + 1);
           const v = {
             projects,
             plans: plans ? projects.flatMap((p) => plans.projectPlans(p.project.id)) : [],
             kitPlans: c.kitPlans ? projects.flatMap((p) => c.kitPlans!.projectPlans(p.project.id)) : [],
+            ...(storyBoard ? { recentKitPlans: c.kitPlans?.recentPlans() ?? [], archived } : {}),
             badges: c.store.macBadges(),
             mine: url.searchParams.get("mine") === "1",
             cancelled: url.searchParams.get("cancelled") === "1",
@@ -398,6 +404,11 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
             canPlan: new Set(plans ? projects.filter((p) => board.ownsProject(me.id, p.project.id)).map((p) => p.project.id) : []),
           };
           return html(res, 200, (path === "/tasks" ? boardPages.taskBoardPage : boardPages.storyBoardPage)(me, s.csrf, v, live()));
+        }
+        // kit-plans-done-archive E3, E7, E8: what left the 완료 column, and the cancelled kit plans, per project.
+        if (path === "/archive") {
+          const v = { projects: board.projects(actor), plans: c.kitPlans?.archivedPlans() ?? [], stories: board.archivedStories() };
+          return html(res, 200, boardPages.archivePage(me, v, chrome()));
         }
         if (path === "/me") {
           const ch = chrome();
