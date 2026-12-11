@@ -27,7 +27,7 @@ import {
   type KitWaitingOn,
 } from "./kit-plan-protocol.ts";
 import { HubError, type Link, type Member } from "./store.ts";
-import type { Actor, StoryBoard } from "./story-store.ts";
+import { DONE_SHOWN_MS, type Actor, type StoryBoard } from "./story-store.ts";
 import { isObject } from "./story-protocol.ts";
 
 /** The kit new plans start on: `HubKit` in the Hub, a fake in tests. */
@@ -127,6 +127,29 @@ export type KitPlanCard = {
   mergeFailed: { repoName: string } | null;
   updatedAt: number;
 };
+/**
+ * kit-plans-done-archive: a finished kit plan as the board's 완료 column, /me and the archive show it. A plan is
+ * finished when it is cancelled, or done without an accepted share whose merge failed (that one stays on the board
+ * as today, F7, until its merge is done again).
+ */
+export type FinishedKitPlan = {
+  id: string;
+  kind: "kit";
+  title: string;
+  project: { id: string; name: string };
+  pl: { id: string; name: string };
+  state: "done" | "cancelled";
+  /**
+   * When it finished. Cancelled: its `cancelled` event. Done: the later of its `done` event (the last share accepted)
+   * and its last merge, so a merge that lands after the plan is done starts the DONE_SHOWN_MS window then.
+   */
+  finishedAt: number;
+  /**
+   * Its repos in the plan's order, each with its base branch and, once merged, its PR (`prUrl`, else null: a repo not
+   * accepted before a cancel, or a merge the Office has still to report).
+   */
+  repos: { name: string; baseBranch: string; prUrl: string | null }[];
+};
 
 type Arg = string | number | null;
 type PlanRow = {
@@ -195,6 +218,7 @@ CREATE TABLE IF NOT EXISTS hub_kit_shares(id TEXT PRIMARY KEY,plan_id TEXT NOT N
 CREATE INDEX IF NOT EXISTS hub_kit_shares_executor ON hub_kit_shares(executor_member_id,repo_id,stage);
 CREATE TABLE IF NOT EXISTS hub_kit_messages(share_id TEXT NOT NULL REFERENCES hub_kit_shares(id),seq INTEGER NOT NULL,turn INTEGER NOT NULL,author TEXT NOT NULL CHECK(author IN ('kit','office','pl')),kind TEXT NOT NULL,text TEXT NOT NULL,member_id TEXT REFERENCES hub_members(id),at INTEGER NOT NULL,PRIMARY KEY(share_id,seq));
 CREATE TABLE IF NOT EXISTS hub_kit_plan_events(id INTEGER PRIMARY KEY AUTOINCREMENT,plan_id TEXT NOT NULL REFERENCES hub_kit_plans(id),share_id TEXT REFERENCES hub_kit_shares(id),member_id TEXT REFERENCES hub_members(id),kind TEXT NOT NULL,detail TEXT,at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS hub_kit_plan_events_plan ON hub_kit_plan_events(plan_id,kind,at);
 `;
 
 const FINISHED: readonly KitPlanState[] = ["done", "cancelled"];
@@ -217,6 +241,19 @@ const mergeFailedIn = (plan: string) =>
   `SELECT s.repo_name FROM hub_kit_shares s WHERE s.plan_id=${plan} AND s.stage='accepted' AND json_extract(s.merge,'$.state')='failed'`;
 /** The plans the board and /me show: unfinished ones, and done ones with a failed merge to do again (F7). */
 const ON_BOARD = `(p.state NOT IN ('done','cancelled') OR (p.state='done' AND EXISTS(${mergeFailedIn("p.id")})))`;
+/**
+ * When a finished plan `p` finished (`FinishedKitPlan.finishedAt`), from what is stored: the plan's own `done` or
+ * `cancelled` event (share_id null; `p.updated_at` if it had none), or its last merge's time when that is later. No
+ * share merges after a cancel (`#hasWork`), so a cancelled plan's time is its cancel.
+ */
+const FINISHED_AT = `MAX(
+  COALESCE((SELECT MAX(e.at) FROM hub_kit_plan_events e WHERE e.plan_id=p.id AND e.kind=p.state AND e.share_id IS NULL),p.updated_at),
+  COALESCE((SELECT MAX(json_extract(s.merge,'$.at')) FROM hub_kit_shares s WHERE s.plan_id=p.id AND json_extract(s.merge,'$.state')='merged'),0))`;
+/** Every finished plan (not ON_BOARD) as `p`, with its project's and PL's names and `finished_at` (FINISHED_AT). */
+const FINISHED_PLANS = `(SELECT p.*,j.name project_name,m.name pl_name,${FINISHED_AT} finished_at FROM hub_kit_plans p
+  JOIN hub_projects j ON j.id=p.project_id JOIN hub_members m ON m.id=p.pl_member_id WHERE NOT ${ON_BOARD}) p`;
+/** Of FINISHED_PLANS, the archive's (`archivedPlans`): cancelled, or finished at or before the cutoff `?` (now - DONE_SHOWN_MS). */
+const IN_ARCHIVE = "(p.state='cancelled' OR p.finished_at<=?)";
 
 const MESSAGES = {
   createForbidden: "프로젝트의 모든 레포 담당자만 새 Story를 만들 수 있습니다.",
@@ -804,6 +841,66 @@ export class KitPlanBoard {
       `${PLAN_SELECT} WHERE p.project_id=? AND ${ON_BOARD} ORDER BY p.created_at,p.id`,
       projectId,
     ).map((row) => this.#card(row));
+  }
+
+  /**
+   * kit-plans-done-archive: the finished plans (every plan not ON_BOARD) that match `where`, an SQL term over `p` and
+   * `finished_at`, the one that finished last first. One query for the plans and one for their repos.
+   */
+  #finished(where: string, ...args: Arg[]): FinishedKitPlan[] {
+    const rows = this.#all<NamedPlanRow & { finished_at: number }>(
+      `SELECT * FROM ${FINISHED_PLANS} WHERE ${where} ORDER BY p.finished_at DESC,p.id`,
+      ...args,
+    );
+    const repos = new Map<string, FinishedKitPlan["repos"]>();
+    for (const s of this.#all<{ plan_id: string; repo_name: string; base_branch: string; merge: string | null }>(
+      `SELECT plan_id,repo_name,base_branch,merge FROM hub_kit_shares WHERE plan_id IN (SELECT value FROM json_each(?)) ORDER BY plan_id,position`,
+      JSON.stringify(rows.map((r) => r.id)),
+    )) {
+      const merge = parsed<KitMerge>(s.merge);
+      repos.set(s.plan_id, [...(repos.get(s.plan_id) ?? []), { name: s.repo_name, baseBranch: s.base_branch, prUrl: merge?.state === "merged" ? merge.prUrl : null }]);
+    }
+    return rows.map((r) => ({
+      id: r.id,
+      kind: "kit" as const,
+      title: r.title,
+      project: { id: r.project_id, name: r.project_name },
+      pl: { id: r.pl_member_id, name: r.pl_name },
+      state: r.state as FinishedKitPlan["state"],
+      finishedAt: r.finished_at,
+      repos: repos.get(r.id) ?? [],
+    }));
+  }
+  /**
+   * E1, E5, E9: the done plans that finished less than DONE_SHOWN_MS ago by this board's clock, the one that finished
+   * last first; every project's, or only those `plMemberId` leads (내 Story만, /me). A done plan with a failed merge is
+   * not here: it stays on the board (F7, E4). A cancelled plan never is (E8).
+   */
+  recentPlans(o: { plMemberId?: string } = {}): FinishedKitPlan[] {
+    const cutoff = this.#now() - DONE_SHOWN_MS;
+    return o.plMemberId === undefined
+      ? this.#finished("p.state='done' AND p.finished_at>?", cutoff)
+      : this.#finished("p.state='done' AND p.finished_at>? AND p.pl_member_id=?", cutoff, o.plMemberId);
+  }
+  /**
+   * E2, E3, E8: the archive's kit plans, every project's, the one that finished last first: the done plans that
+   * finished DONE_SHOWN_MS or longer ago, and every cancelled plan from its cancel on (the board never shows those).
+   * A done plan with a failed merge is not here (F7, E4). Read only: nothing is moved or deleted (E6).
+   */
+  archivedPlans(): FinishedKitPlan[] {
+    return this.#finished(IN_ARCHIVE, this.#now() - DONE_SHOWN_MS);
+  }
+  /**
+   * How many plans `archivedPlans` lists per project id (projects with none are absent), counted in one query without
+   * reading the plans: the board's "보관함 보기(<n>)" on every load.
+   */
+  archivedCounts(): Map<string, number> {
+    return new Map(
+      this.#all<{ project_id: string; n: number }>(
+        `SELECT p.project_id,COUNT(*) n FROM ${FINISHED_PLANS} WHERE ${IN_ARCHIVE} GROUP BY p.project_id`,
+        this.#now() - DONE_SHOWN_MS,
+      ).map((r) => [r.project_id, r.n]),
+    );
   }
 
   // ---- The PL's Office: the repo-split step (D4).

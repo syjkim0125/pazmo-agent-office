@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { setup } from "./hub-story-fixture.mjs";
 import { startTestHub } from "./hub-fixture.mjs";
 import { KitPlanBoard } from "../src/hub/kit-plan-store.ts";
+import { DONE_SHOWN_MS } from "../src/hub/story-store.ts";
 import { KIT_PLAN_LIMITS, kitVerdictText } from "../src/hub/kit-plan-protocol.ts";
 import { repoSplitPacket } from "../src/runners/repo-split.ts";
 
@@ -583,6 +584,163 @@ test("cancel: the PL or an admin stops the plan; the Office's heartbeat says can
   assert.throws(() => w.kitPlans.shareHeartbeat(w.links.bFe, H, lease.share.shareId, lease.leaseId), (e) => e.code === "STATE" && e.state === "cancelled");
   assert.throws(() => w.kitPlans.send(w.pl, lease.share.shareId, 1, "x"), code("STATE"));
   assert.throws(() => w.kitPlans.cancel({ member: w.pl }, id, v.revision), code("STATE"));
+});
+
+/**
+ * One share of a running plan through its final review to accepted on `link`'s Office, then its merge as `merge` says
+ * (merged with PR number `pr`, failed, or none yet). Returns the lease, which the merge of a later retry uses.
+ */
+function acceptShare(w, link, merge, pr) {
+  const l = w.kitPlans.shareNext(link, H);
+  const report = (turn, r) => w.kitPlans.report(link, H, l.share.shareId, l.leaseId, turn, r);
+  report(1, { stage: "review", message: "리뷰", plan: PLAN_DOC, review: REVIEW_DOC });
+  w.kitPlans.review(w.pl, l.share.shareId, 1, "accept", null);
+  report(2, { stage: "accepted", message: "수락", commit: SHA1 });
+  if (merge === "merged") w.kitPlans.merged(link, H, l.share.shareId, l.leaseId, { kind: "merged", prUrl: `https://github.example.com/team/${l.share.repo.name}/pull/${pr}`, mergeCommit: SHA2 });
+  if (merge === "failed") w.kitPlans.merged(link, H, l.share.shareId, l.leaseId, { kind: "failed", reason: "CI가 실패했습니다." });
+  return l;
+}
+
+test("kit-plans-done-archive: a finished plan's time, the 완료 window and the archive, read from what is stored (E1, E2, E3, E4, E8, E9)", () => {
+  const w = world();
+  const ids = (list) => list.map((x) => x.id);
+  const count = (table) => w.db.prepare(`SELECT COUNT(*) n FROM ${table}`).get().n;
+
+  // A: both shares accepted and merged; the plan is done when app-be is accepted, finished when its merge lands.
+  const a = w.running(false, "쿠폰 발급");
+  acceptShare(w, w.links.bFe, "merged", 7);
+  w.tick(1000);
+  const beA = acceptShare(w, w.links.cBe, "none");
+  const doneAt = w.tick(0);
+  assert.equal(w.view(a).state, "done");
+  // A merge still to report: finished at the done event, the repo without its PR yet.
+  assert.deepEqual(w.kitPlans.recentPlans().map((x) => [x.id, x.finishedAt, x.repos.map((r) => r.prUrl === null)]), [[a, doneAt, [false, true]]]);
+  w.tick(1000);
+  w.kitPlans.merged(w.links.cBe, H, beA.share.shareId, beA.leaseId, { kind: "merged", prUrl: "https://github.example.com/team/app-be/pull/8", mergeCommit: SHA3 });
+  const finishedA = w.tick(0);
+  const [recentA] = w.kitPlans.recentPlans();
+  assert.deepEqual(recentA, {
+    id: a, kind: "kit", title: "쿠폰 발급", project: { id: w.projectId, name: "쿠폰 개편" }, pl: { id: w.pl.id, name: "PL" },
+    state: "done", finishedAt: finishedA,
+    repos: [
+      { name: "app-fe", baseBranch: "develop", prUrl: "https://github.example.com/team/app-fe/pull/7" },
+      { name: "app-be", baseBranch: "main", prUrl: "https://github.example.com/team/app-be/pull/8" },
+    ],
+  });
+  assert.deepEqual(w.kitPlans.myPlans(w.pl.id), [], "a done plan still leaves the unfinished list");
+  // 내 Story만 and /me: only the plans the member leads.
+  assert.deepEqual(ids(w.kitPlans.recentPlans({ plMemberId: w.pl.id })), [a]);
+  assert.deepEqual(w.kitPlans.recentPlans({ plMemberId: w.b.id }), []);
+
+  // B: done with a failed merge stays on the board as today (F7, E4), in neither list, however long it waits.
+  w.tick(1000);
+  const b = w.running(false, "쿠폰 회수");
+  acceptShare(w, w.links.bFe, "merged", 9);
+  const beB = acceptShare(w, w.links.cBe, "failed");
+  assert.equal(w.view(b).state, "done");
+  assert.deepEqual(ids(w.kitPlans.projectPlans(w.projectId)), [b]);
+  assert.deepEqual(ids(w.kitPlans.recentPlans()), [a]);
+
+  // C: cancelled goes to the archive right away and never to the 완료 column (E8).
+  w.tick(1000);
+  const c = w.running(false, "쿠폰 만료");
+  w.kitPlans.cancel({ member: w.pl }, c, w.view(c).revision);
+  const cancelledAt = w.tick(0);
+  assert.deepEqual(ids(w.kitPlans.recentPlans()), [a]);
+  assert.deepEqual(w.kitPlans.archivedPlans().map((x) => [x.id, x.state, x.finishedAt, x.repos.map((r) => r.prUrl)]), [[c, "cancelled", cancelledAt, [null, null]]]);
+
+  // The window: DONE_SHOWN_MS after it finished, A leaves the 완료 column for the archive (E2, E3).
+  w.tick(finishedA + DONE_SHOWN_MS - 1 - w.tick(0));
+  assert.deepEqual(ids(w.kitPlans.recentPlans()), [a]);
+  w.tick(1);
+  assert.deepEqual(w.kitPlans.recentPlans(), []);
+  assert.deepEqual(w.kitPlans.archivedPlans().map((x) => [x.id, x.state]), [[c, "cancelled"], [a, "done"]], "the one that finished last first");
+  assert.deepEqual(ids(w.kitPlans.projectPlans(w.projectId)), [b], "the failed merge is still on the board after 7 days (E4)");
+
+  // B's merge done again a week later: it finished then, so it has its own 7 days in the 완료 column.
+  w.kitPlans.retryShare(w.pl, beB.share.shareId, w.view(b).shares[1].turn);
+  const again = w.kitPlans.shareNext(w.links.cBe, H);
+  w.kitPlans.merged(w.links.cBe, H, again.share.shareId, again.leaseId, { kind: "merged", prUrl: "https://github.example.com/team/app-be/pull/10", mergeCommit: SHA3 });
+  assert.deepEqual(w.kitPlans.recentPlans().map((x) => [x.id, x.finishedAt]), [[b, w.tick(0)]]);
+  assert.deepEqual(w.kitPlans.projectPlans(w.projectId), []);
+
+  // Nothing is moved or deleted (E6): reading leaves every record, and the archived plan's page reads as before.
+  const before = ["hub_kit_plans", "hub_kit_shares", "hub_kit_messages", "hub_kit_plan_events"].map(count);
+  w.kitPlans.recentPlans();
+  w.kitPlans.archivedPlans();
+  assert.deepEqual(["hub_kit_plans", "hub_kit_shares", "hub_kit_messages", "hub_kit_plan_events"].map(count), before);
+  assert.equal(w.view(a).shares[1].merge.prUrl, "https://github.example.com/team/app-be/pull/8");
+});
+
+test("kit-plans-done-archive: the board's per-project archive counts equal the archive lists' lengths (E2, E3, E7, E8)", () => {
+  const w = world();
+  const plBe = w.links.plBe;
+  const { projectId: other } = w.board.createProject(plBe, "포인트", [{ repoId: w.be, baseBranch: "main" }]);
+  w.board.createProject(plBe, "빈 프로젝트", [{ repoId: w.fe, baseBranch: "main" }]);
+  let key = 0;
+  /** An old-way Story in `projectId` through its Task, its verify and 완료. */
+  const doneStory = (projectId) => {
+    const pub = w.board.publishStory(plBe, {
+      projectId, title: "옛 Story", body: "# Story", risk: "normal", key: `k${++key}`,
+      graph: { nodes: [w.node("api", w.be, ["src/api.ts"])], edges: [] }, storyVerify: [{ repoId: w.be, checks: [w.check] }],
+    });
+    w.board.openStory(plBe, pub.storyId);
+    const l = w.linkOf(w.c, w.be);
+    const t = w.board.claimNext(l);
+    w.board.mergeLock(l, t.taskId, t.claimId);
+    w.board.reportMerged(l, t.taskId, t.claimId, { prUrl: "https://github.example.com/team/app-be/pull/1", mergeCommit: SHA1, summary: "s", assumptions: [] });
+    const v = w.board.claimVerify(plBe, pub.storyId);
+    w.board.reportVerify(plBe, v.taskId, v.claimId, { passed: true, summary: "전부 통과" });
+    w.board.completeStory(plBe, pub.storyId);
+  };
+  const cancelled = (projectId) => {
+    const id = w.kitPlans.createPlan(w.pl, { projectId, title: "취소", intent: "취소할 일", direct: false }).planId;
+    w.kitPlans.cancel({ member: w.pl }, id, w.view(id).revision);
+  };
+  const doneKit = (merge) => {
+    const id = w.running(false, "kit");
+    acceptShare(w, w.links.bFe, "merged", 1);
+    acceptShare(w, w.links.cBe, merge, 2);
+    assert.equal(w.view(id).state, "done");
+  };
+  const fromLists = () => {
+    const n = new Map();
+    for (const x of [...w.board.archivedStories(), ...w.kitPlans.archivedPlans()]) n.set(x.project.id, (n.get(x.project.id) ?? 0) + 1);
+    return n;
+  };
+  const counted = () => {
+    const n = new Map();
+    for (const m of [w.board.archivedStoryCounts(), w.kitPlans.archivedCounts()]) for (const [id, k] of m) n.set(id, (n.get(id) ?? 0) + k);
+    return n;
+  };
+  const sorted = (m) => [...m].sort(([a], [b]) => a.localeCompare(b));
+  const same = (expected, label) => {
+    assert.deepEqual(sorted(counted()), sorted(fromLists()), label);
+    assert.deepEqual(sorted(counted()), sorted(new Map(expected)), label);
+  };
+  const count = (table) => w.db.prepare(`SELECT COUNT(*) n FROM ${table}`).get().n;
+  const tables = ["hub_kit_plans", "hub_kit_shares", "hub_kit_plan_events", "hub_stories", "hub_story_tasks", "hub_task_events"];
+
+  same([], "nothing finished yet");
+  // Old: a done kit plan and old-way Stories in both projects.
+  doneKit("merged");
+  doneStory(w.projectId);
+  doneStory(other);
+  const oldAt = w.tick(0);
+  w.tick(DONE_SHOWN_MS - 1);
+  // Recent: a done kit plan, a cancelled one in each project, a Story, and a done plan with a failed merge (never counted).
+  doneKit("merged");
+  cancelled(w.projectId);
+  cancelled(other);
+  doneStory(w.projectId);
+  doneKit("failed");
+  same([[w.projectId, 1], [other, 1]], "a cancelled plan counts at once; the old ones not until 7 days");
+  w.tick(oldAt + DONE_SHOWN_MS - w.tick(0));
+  same([[w.projectId, 3], [other, 2]], "at exactly 7 days the old plan and Stories count");
+  w.tick(DONE_SHOWN_MS);
+  const before = tables.map(count);
+  same([[w.projectId, 5], [other, 2]], "a week later the recent plan and Story count too, the failed merge never");
+  assert.deepEqual(tables.map(count), before, "counting stores nothing");
 });
 
 test("kitVerdictText speaks the kit's words", () => {

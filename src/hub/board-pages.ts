@@ -7,14 +7,16 @@
  * one row per kind (D44). With two or more projects, both boards have a chip row that shows one project
  * (`?project=<id>`) and, on 전체, fold projects with no Story into one line. A card's color class follows its state word
  * (need, run, stop, done); the words are always written. No script of its own; every value goes through `esc`.
+ * kit-plans-done-archive: the Story board's 완료 column also holds the kit plans done in the last 7 days, and leaves out
+ * the Stories done 7 or more days ago; those, older done kit plans and cancelled ones are on `/archive` (`archivePage`).
  */
-import { avatar, esc, inColumn, info, layout, macLine, say, tone, tonePill, type Chrome, type Tone } from "./pages.ts";
+import { avatar, esc, inColumn, info, layout, macLine, say, teamShortDay, tone, tonePill, type Chrome, type Tone } from "./pages.ts";
 import { planStateLabel, planStateText } from "./plan-pages.ts";
 import type { PlanCard } from "./plan-store.ts";
 import { kitCardAsks, kitCardRepo, kitCardTone, kitCardWord } from "./kit-plan-pages.ts";
-import type { KitPlanCard } from "./kit-plan-store.ts";
+import type { FinishedKitPlan, KitPlanCard } from "./kit-plan-store.ts";
 import type { MacBadge, Member } from "./store.ts";
-import type { BoardCard, BoardProject, BoardStory } from "./story-store.ts";
+import type { ArchivedStory, BoardCard, BoardProject, BoardStory } from "./story-store.ts";
 import type { BoardColumn } from "./board.ts";
 import type { StoryState } from "./story-protocol.ts";
 import { AWAITING_G4_BOARD, stoppedReason, storyStateLabel, storyWord, taskStateLabel } from "./story-pages.ts";
@@ -34,7 +36,10 @@ const STAGES: { key: "planning" | Exclude<StoryState, "draft" | "cancelled">; la
   { key: "awaiting_g4", label: "승인 대기" },
   { key: "done", label: "완료" },
 ];
-/** The 완료 column shows this many of the Stories that finished last; the rest fold under "이전 완료 보기". */
+/**
+ * The 완료 column shows this many of the Stories and kit plans that finished last (in the last 7 days); the rest of
+ * those fold under "이전 완료 보기".
+ */
 const DONE_SHOWN = 5;
 const NO_MAC: MacBadge = { state: "none", lastSeen: null };
 const pill = (label: string, t?: Tone) => (t ? tonePill(t, label) : `<span class="pill">${esc(label)}</span>`);
@@ -51,6 +56,10 @@ export type BoardView = {
   plans: PlanCard[];
   /** The kit plans (hub-story-runs-on-kit F4): shown where web plans are, the same way. */
   kitPlans?: KitPlanCard[];
+  /** kit-plans-done-archive E1: the done kit plans that finished in the last 7 days, every project's; the Story board's 완료 column. */
+  recentKitPlans?: FinishedKitPlan[];
+  /** kit-plans-done-archive E2: how many things each project has on /archive, by project id; the Story board's "보관함 보기(<n>)". */
+  archived?: Map<string, number>;
   badges: Map<string, MacBadge>;
   mine: boolean;
   cancelled: boolean;
@@ -214,6 +223,32 @@ const kitPlanCard = (me: Member) => (x: KitPlanCard) => {
   return `<li class="scard draft"><p class="kind">웹 기획</p><a class="stitle" href="/plans/${esc(x.id)}">${esc(x.title)}</a><p>${pill(kitCardWord(x), kitCardTone(me, x))}</p>${repo ? `<p class="sprog">${esc(repo)} 레포 몫</p>` : ""}<p class="speople"><span class="lead">${avatar(x.pl)}PL ${esc(x.pl.name)}</span></p></li>`;
 };
 
+/** A stored PR address as a link target: only an https address, as written; anything else is no link. */
+function prHref(url: string | null): string | null {
+  if (!url) return null;
+  try {
+    return new URL(url).protocol === "https:" ? url : null;
+  } catch {
+    return null;
+  }
+}
+/**
+ * A finished kit plan's merged PRs, one link per repo in the plan's order ("app-be PR #8"). A repo without a merged https
+ * PR (not accepted before a cancel, or a merge still to report, D3) has no link.
+ */
+function prLinks(x: FinishedKitPlan): string {
+  const links = x.repos.flatMap((r) => {
+    const href = prHref(r.prUrl);
+    if (!href) return [];
+    const n = /\/pull\/(\d+)\/?$/.exec(href)?.[1];
+    return [`<li><a href="${esc(href)}">${esc(`${r.name} PR${n ? ` #${n}` : ""}`)}</a></li>`];
+  });
+  return links.length ? `<ul class="prs">${links.join("")}</ul>` : "";
+}
+/** A done kit plan in 완료 (E1): its title to the plan page, 완료, each repo's merged PR and its PL. */
+const kitDoneCard = (x: FinishedKitPlan) =>
+  `<li class="scard done" data-plan="${esc(x.id)}"><p class="kind">웹 기획</p><a class="stitle" href="/plans/${esc(x.id)}">${esc(x.title)}</a><p>${pill("완료", "done")}</p>${prLinks(x)}<p class="speople"><span class="lead">${avatar(x.pl)}PL ${esc(x.pl.name)}</span></p></li>`;
+
 /** One thing that waits on the viewer: its kind (rank, tone, word), why it waits and the link to where they act. */
 type Wait = { rank: number; tone: Tone; word: string; why: string; link: string };
 /** A title in a row of 확인할 것, with its Story for a Task. */
@@ -276,6 +311,8 @@ function waitingOnMe(me: Member, v: BoardView, f: Filters): string {
 const plansOf = (me: Member, v: BoardView, p: BoardProject) => v.plans.filter((x) => x.project.id === p.project.id && (!v.mine || x.pl.id === me.id));
 /** The kit plans a project shows, by the same rule. */
 const kitPlansOf = (me: Member, v: BoardView, p: BoardProject) => (v.kitPlans ?? []).filter((x) => x.project.id === p.project.id && (!v.mine || x.pl.id === me.id));
+/** The done kit plans of the last 7 days a project's 완료 column shows, by the same rule (E5: 내 Story만 keeps the viewer's). */
+const recentKitOf = (me: Member, v: BoardView, p: BoardProject) => (v.recentKitPlans ?? []).filter((x) => x.project.id === p.project.id && (!v.mine || x.pl.id === me.id));
 /** A chip's mark: a square for a stopped Task, a round dot for an approval, named for screen readers and on hover. */
 const STOP_FLAG = '<span class="flag stop" role="img" aria-label="멈춘 Task 있음" title="멈춘 Task 있음"></span>';
 const NEED_FLAG = '<span class="flag need" role="img" aria-label="승인 대기 있음" title="승인 대기 있음"></span>';
@@ -291,7 +328,9 @@ function chips(me: Member, base: Base, v: BoardView, f: Filters): string {
     `<a href="${boardHref(base, { ...f, project })}"${project === f.project ? ' aria-current="true"' : ""}>${flag}${esc(label)} <span class="count">${n}</span></a>`;
   let all = 0;
   const each = v.projects.map((p) => {
-    const n = p.stories.length + plansOf(me, v, p).length + kitPlansOf(me, v, p).length;
+    // The Story board counts what it shows: not the Stories in the archive, but the kit plans done in the last 7 days.
+    const stories = base === "/" ? p.stories.filter((s) => !s.archived).length + recentKitOf(me, v, p).length : p.stories.length;
+    const n = stories + plansOf(me, v, p).length + kitPlansOf(me, v, p).length;
     all += n;
     const flag = p.stories.some((s) => counts(s).stopped) ? STOP_FLAG : p.stories.some(awaitsApproval) ? NEED_FLAG : "";
     return chip(p.project.id, p.project.name, n, flag);
@@ -320,6 +359,9 @@ function titlebar(me: Member, base: Base, v: BoardView, f: Filters): string {
  * chip view, where it says what comes next (D44).
  */
 function projectsOf(me: Member, base: Base, v: BoardView, f: Filters, body: (p: BoardProject, plans: PlanCard[], kit: KitPlanCard[]) => string): string {
+  // The Story board also draws a project whose only card is a kit plan done in the last 7 days (E1, E5), and, outside
+  // 내 Story만, one with only kit plans in the archive, so its 완료 column leads there (E2).
+  const recent = (p: BoardProject) => (base === "/" ? recentKitOf(me, v, p).length + (v.mine ? 0 : (v.archived?.get(p.project.id) ?? 0)) : 0);
   const fold = !f.project && v.projects.length >= 2;
   const quiet: BoardProject[] = [];
   const html = v.projects
@@ -327,7 +369,7 @@ function projectsOf(me: Member, base: Base, v: BoardView, f: Filters, body: (p: 
     .map((p) => {
       const plans = plansOf(me, v, p);
       const kit = kitPlansOf(me, v, p);
-      if (!p.stories.length && !plans.length && !kit.length) {
+      if (!p.stories.length && !plans.length && !kit.length && !recent(p)) {
         if (v.mine) return "";
         if (fold) {
           quiet.push(p);
@@ -340,7 +382,7 @@ function projectsOf(me: Member, base: Base, v: BoardView, f: Filters, body: (p: 
       const empty = canPlan ? "아직 Story가 없습니다. [새 Story]로 시작하세요." : "아직 Story가 없습니다.";
       // U53: who posts a Story, behind an i for a member who cannot.
       const who = canPlan ? "" : info(`info-empty-${p.project.id}`, "Story를 올리는 사람", "이 프로젝트의 레포를 모두 맡은 사람이 Story를 올립니다.");
-      const inner = p.stories.length || plans.length || kit.length ? body(p, plans, kit) : `<p class="empty">${say(empty)}${who}</p>`;
+      const inner = p.stories.length || plans.length || kit.length || recent(p) ? body(p, plans, kit) : `<p class="empty">${say(empty)}${who}</p>`;
       return `<section class="project"><div class="phead"><p class="kind">프로젝트</p><div class="row"><h2>${esc(p.project.name)}</h2>${start}</div></div><p class="muted">레포: ${repos}</p>${inner}</section>`;
     })
     .filter(Boolean);
@@ -357,8 +399,9 @@ function projectsOf(me: Member, base: Base, v: BoardView, f: Filters, body: (p: 
 
 /**
  * The first page (D43): per project the Story stages. 기획 중 shows on a hub with web plans, or on every project once any
- * project has a draft. 완료 lists the Stories that finished last first; the fold's summary is fixed text, so live.js
- * keeps it open across a refresh.
+ * project has a draft. 완료 lists the Stories and done kit plans of the last 7 days, the one that finished last first
+ * (E1, E7); the fold's summary is fixed text, so live.js keeps it open across a refresh. Under it "보관함 보기(<n>)" leads
+ * to the project on /archive (E2).
  */
 export function storyBoardPage(me: Member, csrf: string, v: BoardView, chrome: Chrome): string {
   void csrf;
@@ -366,18 +409,28 @@ export function storyBoardPage(me: Member, csrf: string, v: BoardView, chrome: C
   const planningShown = v.canCreateProject || !!v.kitPlans?.length || v.projects.some((p) => p.stories.some((s) => s.state === "draft"));
   const stages = (p: BoardProject, plans: PlanCard[], kit: KitPlanCard[]) => {
     const drafts = p.stories.filter((s) => s.state === "draft");
-    const done = p.stories.filter((s) => s.state === "done").sort((a, b) => b.updatedAt - a.updatedAt || b.number - a.number);
+    // 완료: the Stories done less than 7 days ago and the kit plans done in that time, the one that finished last first
+    // (a stable sort keeps the Stories' own order on a tie).
+    const done = p.stories
+      .filter((s) => s.state === "done" && !s.archived)
+      .sort((a, b) => b.updatedAt - a.updatedAt || b.number - a.number)
+      .map((s) => ({ at: s.finishedAt ?? s.updatedAt, card: storyCard(s) }))
+      .concat(recentKitOf(me, v, p).map((x) => ({ at: x.finishedAt, card: kitDoneCard(x) })))
+      .sort((a, b) => b.at - a.at)
+      .map((d) => d.card);
     const column = ({ key, label }: (typeof STAGES)[number]) => {
       if (key === "planning") {
         if (!planningShown) return "";
         const cards = plans.map(planCard(me)).concat(kit.map(kitPlanCard(me)), drafts.map(draftCard));
         return `<div class="stage" data-stage="planning"><h3><span>${label}</span><span>${cards.length}</span></h3><ul class="scards">${cards.join("")}</ul></div>`;
       }
-      const list = key === "done" ? done : p.stories.filter((s) => s.state === key);
-      const rest = key === "done" ? list.slice(DONE_SHOWN) : [];
-      const more = rest.length ? `<details class="more"><summary>이전 완료 보기</summary><ul class="scards">${rest.map(storyCard).join("")}</ul></details>` : "";
-      const shown = key === "done" ? list.slice(0, DONE_SHOWN) : list;
-      return `<div class="stage" data-stage="${key}"><h3><span>${label}</span><span>${list.length}</span></h3><ul class="scards">${shown.map(storyCard).join("")}</ul>${more}</div>`;
+      if (key === "done") {
+        const rest = done.slice(DONE_SHOWN);
+        const more = rest.length ? `<details class="more"><summary>이전 완료 보기</summary><ul class="scards">${rest.join("")}</ul></details>` : "";
+        return `<div class="stage" data-stage="done"><h3><span>${label}</span><span>${done.length}</span></h3><ul class="scards">${done.slice(0, DONE_SHOWN).join("")}</ul>${more}${archiveLink(v, p)}</div>`;
+      }
+      const list = p.stories.filter((s) => s.state === key);
+      return `<div class="stage" data-stage="${key}"><h3><span>${label}</span><span>${list.length}</span></h3><ul class="scards">${list.map(storyCard).join("")}</ul></div>`;
     };
     const gone = p.stories.filter((s) => s.state === "cancelled");
     const strip = gone.length ? `<div class="cancelled"><h3><span>취소됨</span><span>${gone.length}</span></h3><ul class="scards">${gone.map(storyCard).join("")}</ul></div>` : "";
@@ -385,6 +438,13 @@ export function storyBoardPage(me: Member, csrf: string, v: BoardView, chrome: C
   };
   const f = filtersOf(v);
   return layout("Story 보드", me, `${titlebar(me, "/", v, f)}${waitingOnMe(me, v, f)}${projectsOf(me, "/", v, f, stages)}`, chrome);
+}
+
+/** E2: "보관함 보기(<n>)" under a project's 완료 column, to that project on /archive (to the page's top when it has none). */
+function archiveLink(v: BoardView, p: BoardProject): string {
+  if (!v.archived) return "";
+  const n = v.archived.get(p.project.id) ?? 0;
+  return `<p class="tostore"><a href="/archive${n ? `#archive-${esc(p.project.id)}` : ""}">보관함 보기(${n})</a></p>`;
 }
 
 /** `/tasks` (D43): the Task board of every Story, D42's board, with the same filters, box and tabs. */
@@ -409,4 +469,45 @@ export function taskBoardPage(me: Member, csrf: string, v: BoardView, chrome: Ch
   };
   const f = filtersOf(v);
   return layout("모든 Task", me, `${titlebar(me, "/tasks", v, f)}${waitingOnMe(me, v, f)}${projectsOf(me, "/tasks", v, f, lanes)}`, chrome);
+}
+
+export type ArchiveView = {
+  /** Every project the boards show, in their order. */
+  projects: { id: string; name: string }[];
+  /** The archive's kit plans (`KitPlanBoard.archivedPlans`): done 7 or more days ago, or cancelled. */
+  plans: FinishedKitPlan[];
+  /** The archive's old-way Stories (`StoryBoard.archivedStories`): done 7 or more days ago. */
+  stories: ArchivedStory[];
+};
+/** A finished thing's day in the team's zone, with its time for machines. */
+const finishedDay = (at: number) => `<time datetime="${new Date(at).toISOString()}">${esc(teamShortDay(at))}</time>`;
+const archivePerson = (pl: { id: string; name: string }) => `<span class="lead">${avatar(pl)}PL ${esc(pl.name)}</span>`;
+/** E3, E8: a kit plan in the archive: its title to the plan page, 완료 or 취소 with that day, its PL and its merged PRs. */
+const archivedPlanItem = (x: FinishedKitPlan) =>
+  `<li data-plan="${esc(x.id)}"><p class="kind">웹 기획</p><p class="atitle"><a href="/plans/${esc(x.id)}">${esc(x.title)}</a></p><p class="ameta">${x.state === "done" ? pill("완료", "done") : pill("취소")}${finishedDay(x.finishedAt)}${archivePerson(x.pl)}</p>${prLinks(x)}</li>`;
+/** E7: an old-way Story in the archive: its number, its title to the Story page, the day it finished and its PL. */
+const archivedStoryItem = (s: ArchivedStory) =>
+  `<li data-story="${s.number}"><p class="kind">Story #${s.number}</p><p class="atitle"><a href="/stories/${esc(s.id)}">${esc(s.title)}</a></p><p class="ameta">${pill("완료", "done")}${finishedDay(s.finishedAt)}${archivePerson(s.pl)}</p></li>`;
+
+/**
+ * `/archive` (kit-plans-done-archive E3, E7, E8): per project that has any, the kit plans and old-way Stories that left
+ * the 완료 column and the cancelled kit plans, the one that finished last first; "보관된 기획이 없습니다." when there is
+ * none. Read only: every link leads to the plan or Story page as it is (E6).
+ */
+export function archivePage(me: Member, v: ArchiveView, chrome: Chrome): string {
+  const sections = v.projects
+    .map((p) => {
+      const items = v.plans
+        .filter((x) => x.project.id === p.id)
+        .map((x) => ({ at: x.finishedAt, html: archivedPlanItem(x) }))
+        .concat(v.stories.filter((s) => s.project.id === p.id).map((s) => ({ at: s.finishedAt, html: archivedStoryItem(s) })))
+        .sort((a, b) => b.at - a.at);
+      if (!items.length) return "";
+      const id = `archive-${p.id}`;
+      return `<section class="project" id="${esc(id)}" aria-labelledby="${esc(`${id}-h`)}"><div class="phead"><p class="kind">프로젝트</p><div class="row"><h2 id="${esc(`${id}-h`)}">${esc(p.name)}</h2></div></div><ul class="alist">${items.map((i) => i.html).join("")}</ul></section>`;
+    })
+    .filter(Boolean);
+  const head = `<section class="ahead"><h1>보관함</h1><p class="muted">${say("완료 칸에서 7일이 지난 기획과 Story, 취소된 기획을 프로젝트마다 둡니다.")}</p></section>`;
+  const body = sections.length ? `<div class="projects">${sections.join("")}</div>` : `<section><p class="empty">${say("보관된 기획이 없습니다.")}</p></section>`;
+  return layout("보관함", me, head + body, chrome);
 }

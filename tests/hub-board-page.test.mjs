@@ -774,6 +774,30 @@ test("the 완료 column puts the Stories that finished last first, whatever thei
   assert.ok(folded.includes(`data-story="${all[0].number}"`) && folded.includes(`data-story="${all[1].number}"`), "the two finished first fold");
 });
 
+test("kit-plans-done-archive E7: a Story done 7 or more days ago leaves 완료 for /archive; one done since stays", async (t) => {
+  const h = await team(t);
+  const old = h.open(h.publish("지난주 Story", ["a"]));
+  advance(h, old, "done");
+  h.clock.board += 7 * 24 * 60 * 60 * 1000 - 60000;
+  const recent = h.open(h.publish("이번 주 Story", ["a"]));
+  advance(h, recent, "done");
+  let text = (await h.get("/", h.c)).text;
+  let done = stageOf(text, "done");
+  assert.equal(done.count, 2, "both within 7 days");
+  assert.ok(done.body.includes('<p class="tostore"><a href="/archive">보관함 보기(0)</a></p>'));
+  h.clock.board += 60000;
+  text = (await h.get("/", h.c)).text;
+  done = stageOf(text, "done");
+  assert.equal(done.count, 1);
+  assert.ok(done.body.includes(`data-story="${recent.number}"`) && !text.includes(`/stories/${old.storyId}`));
+  assert.ok(done.body.includes(`<p class="tostore"><a href="/archive#archive-${h.projectId}">보관함 보기(1)</a></p>`));
+  assert.ok((await h.get("/tasks", h.c)).text.includes(`/stories/${old.storyId}`), "the Task board is unchanged");
+  const archive = (await h.get("/archive", h.c)).text;
+  assert.match(archive, new RegExp(`<li data-story="${old.number}"><p class="kind">Story #${old.number}</p><p class="atitle"><a href="/stories/${old.storyId}">지난주 Story</a></p><p class="ameta"><span class="pill done">완료</span><time datetime="[^"]+">[^<]+</time><span class="lead"><span class="av av[0-7]" aria-hidden="true">PL</span>PL PL</span></p></li>`));
+  assert.ok(!archive.includes(`/stories/${recent.storyId}`));
+  assert.equal((await h.get(`/stories/${old.storyId}`, h.c)).status, 200, "its page is as before (E6)");
+});
+
 test("a cancelled Story in the strip is quiet and says what it had", async (t) => {
   const h = await team(t);
   const s = h.open(h.publish("그만둔 Story", ["a", "b"]));

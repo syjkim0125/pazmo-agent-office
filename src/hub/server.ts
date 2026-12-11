@@ -386,10 +386,18 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
         if (path === "/" || path === "/board" || path === "/tasks") {
           const plans = c.plans;
           const projects = board.board(actor, { mine: url.searchParams.get("mine") === "1", cancelled: url.searchParams.get("cancelled") === "1" });
+          // kit-plans-done-archive: the Story board's 완료 column and its "보관함 보기(<n>)" (E1, E2, E7); /tasks has neither.
+          const storyBoard = path !== "/tasks";
+          // Per project, how many plans and Stories /archive lists, counted without reading them (every board load).
+          const archived = new Map<string, number>();
+          if (storyBoard)
+            for (const counts of [board.archivedStoryCounts(), c.kitPlans?.archivedCounts() ?? new Map<string, number>()])
+              for (const [projectId, n] of counts) archived.set(projectId, (archived.get(projectId) ?? 0) + n);
           const v = {
             projects,
             plans: plans ? projects.flatMap((p) => plans.projectPlans(p.project.id)) : [],
             kitPlans: c.kitPlans ? projects.flatMap((p) => c.kitPlans!.projectPlans(p.project.id)) : [],
+            ...(storyBoard ? { recentKitPlans: c.kitPlans?.recentPlans() ?? [], archived } : {}),
             badges: c.store.macBadges(),
             mine: url.searchParams.get("mine") === "1",
             cancelled: url.searchParams.get("cancelled") === "1",
@@ -399,6 +407,11 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
           };
           return html(res, 200, (path === "/tasks" ? boardPages.taskBoardPage : boardPages.storyBoardPage)(me, s.csrf, v, live()));
         }
+        // kit-plans-done-archive E3, E7, E8: what left the 완료 column, and the cancelled kit plans, per project.
+        if (path === "/archive") {
+          const v = { projects: board.projects(actor), plans: c.kitPlans?.archivedPlans() ?? [], stories: board.archivedStories() };
+          return html(res, 200, boardPages.archivePage(me, v, chrome()));
+        }
         if (path === "/me") {
           const ch = chrome();
           const work = board.memberWork(me.id, c.store.reachableRepos(me.id));
@@ -406,7 +419,7 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
             macNudge: install !== null && ch.mac?.state === "none",
             wait: c.store.macWait(me.id),
             ...(c.plans ? { plans: c.plans.myPlans(me.id) } : {}),
-            ...(c.kitPlans ? { kitPlans: c.kitPlans.myPlans(me.id) } : {}),
+            ...(c.kitPlans ? { kitPlans: c.kitPlans.myPlans(me.id), doneKitPlans: c.kitPlans.recentPlans({ plMemberId: me.id }) } : {}),
           };
           return html(res, 200, storyPages.home(me, s.csrf, work, o, { ...ch, live: true }));
         }
