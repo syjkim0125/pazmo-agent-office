@@ -52,13 +52,15 @@ Plan: docs/stories/kit-plans-done-archive.md
 | E10 | script | PASS | `PASS E10 /plans/<K8>: 수락하면 app-fe의 main에 바로 머지됩니다.`, `<button>수락</button>`, `no "다음 레포 몫을 시작합니다"` |
 | Unchanged: 진행 중 기획, 머지 실패, 기획 화면 | script | PASS | `PASS U1 / (stage:…:planning): href="/plans/<K7>"`. `PASS U1 /plans/<K4>: <button>다시 하기</button>`. `PASS U2 /plans/<K1>: <K1 title>` |
 
+  고쳐서 수락 뒤 다시 돌림(3bfe720, 보관함 수 세기 변경): `bash qa/kit-plans-done-archive.run.sh` PASS 69, FAIL 0, exit 0, `Left running: none`. 바뀐 파일의 테스트 tests/hub-kit-plan-store.test.mjs 22/22, tests/hub-board-store.test.mjs 12/12, tests/hub-kit-plan-pages.test.mjs 19/19, tests/hub-board-page.test.mjs 98/98, `npm run typecheck` 오류 0. 전체 `npm test`는 다시 돌리지 않음.
+
   위 표는 3907c0a에서 qa-runner가 돌린 결과다. 같은 커밋에서 `bash qa/kit-plans-done-archive.run.sh` 전체를 한 번 더 돌렸고 PASS 69, FAIL 0, exit 0, `Left running: none`이었다(E1 8 · E2 3 · E3 11 · E4 3 · E5 5 · E6 8 · E7 6 · E8 7 · E9 7 · E10 3 · U 3).
 - 품질: 접근성 위반 0 (기준 0; `PASS a11y:board /: 0 violations found`, `PASS a11y:archive-empty /archive: 0 violations found`, `PASS a11y:archive /archive: 0 violations found`) · 키보드 PASS (`/board` 완료 칸의 카드 제목·PR 링크·"보관함 보기(3)"과 `/archive`의 링크 5개 모두 Tab으로 닿고 3px 외곽선이 보임; Enter로 `/archive#archive-<project>`; Escape는 덮개가 없어 해당 없음) · 좁은 화면 PASS (320 px에서 `/`, `/archive`, `/me` 모두 scrollWidth 320 = clientWidth, 잘린 글자 없음; 200%는 docs/qa.md대로 page zoom으로 maxScrollLeft 0, 512 px 뷰포트로도 칸이 세로로 쌓이고 가로 스크롤 없음) · 상태 PASS (보관함 빈 상태와 목록; 로딩·오류는 계획대로 해당 없음) · 성능 해당 없음 · 코드 건강 `npm run typecheck` 경고 0 (exit 0; 저장소에 lint 명령은 없음)
 - 테스트: 전체 2430/2435 (건너뜀 1), 새로 깨짐 0 (기준 0), 기준 커밋에서도 실패 4 (e8c50f7에서 같은 세 파일을 돌려 같은 4개 실패 확인)
 - 보안: 0 / 0 / 0, "지적 없음"; 스캐너 ran (exit 0, complete true, limitations 없음, new 0), security-review ran (HIGH/MEDIUM 후보 없음; PR 링크는 저장 때 `^https://` 검사와 그릴 때 `https:` 확인, `/archive`는 `/board`와 같은 로그인·설치 관문, SQL은 모두 바인딩, 새 HTML 값은 모두 `esc`)
-- 리뷰: 0 / 1 / 5
+- 리뷰: 0 / 1 / 5 (그 뒤 1건 고침: 아래 남김 첫째, 3bfe720)
   - 사람에게: `src/hub/kit-plan-pages.ts:356` E10 문장 "바로 머지됩니다"는 실제 머지를 실행자 Office가 나중에 하고 실패할 수도 있어 약속이 틀릴 수 있다는 지적. E10의 문장은 계획에 적힌 그대로라 고치지 않음 → 5절
-  - 남김: `src/hub/server.ts:393` 보드가 뜰 때마다(live.js로 탭마다 10초에 한 번) `archivedPlans()`·`archivedStories()` 전체를 계산해 프로젝트별 수만 씀. 확인되지 않은 문제(사용자에게 보이는 실패 없음): 메모리 DB에 끝난 kit 기획 2000개(절반 7일 넘음)를 넣고 재 보니 `recentPlans` 30.6 ms, `archivedPlans` 31.7 ms(전체 테스트가 함께 돌던 때). 수만 세는 쿼리로 바꾸면 화면은 그대로 → 5절
+  - 고침(3bfe720, 사람이 고쳐서 수락으로 고름): 보드는 이제 `archivedCounts()`(`src/hub/kit-plan-store.ts:897`)와 `archivedStoryCounts()`(`src/hub/story-store.ts:874`)로 프로젝트별 수만 센다(`src/hub/server.ts:394`); 목록과 같은 규칙 상수(FINISHED_PLANS, IN_ARCHIVE, ARCHIVED_STORIES)를 함께 씀; 테스트 tests/hub-kit-plan-store.test.mjs "the board's per-project archive counts equal the archive lists' lengths". 원래 지적: `src/hub/server.ts:393` 보드가 뜰 때마다(live.js로 탭마다 10초에 한 번) `archivedPlans()`·`archivedStories()` 전체를 계산해 프로젝트별 수만 씀. 확인되지 않은 문제(사용자에게 보이는 실패 없음): 메모리 DB에 끝난 kit 기획 2000개(절반 7일 넘음)를 넣고 재 보니 `recentPlans` 30.6 ms, `archivedPlans` 31.7 ms(전체 테스트가 함께 돌던 때). 수만 세는 쿼리로 바꾸면 화면은 그대로 → 5절
   - 남김: `src/hub/board-pages.ts:447` "내 Story만"에서도 "보관함 보기(<n>)"의 n이 팀 전체 수. D6이 정한 그대로(3절 D6)
   - 남김: `src/hub/board-pages.ts:332`/`:364` 보관된 것만 있는 프로젝트는 칩이 0인데 칸이 펼쳐짐. D6·D8이 정한 그대로(3절 D8)
   - 남김: `src/hub/kit-plan-store.ts:243` 머지 보고 전 done 기획이 완료 칸에 떴다가 머지 실패가 오면 기획 중 칸으로 돌아감. D3이 정한 그대로(3절 D3)
@@ -66,8 +68,8 @@ Plan: docs/stories/kit-plans-done-archive.md
 - QA 스크립트: qa/kit-plans-done-archive.run.sh, qa/kit-plans-done-archive.sh
 
 ## 5 사람이 정할 것
-- E10 문장(PASS, 계획 그대로): 리뷰가 "수락하면 <레포>의 <기준 브랜치>에 바로 머지됩니다."는 머지를 Office가 나중에 하고 실패할 수도 있어 약속처럼 읽힌다고 지적함. 선택: 그대로 둠 / "수락하면 Office가 <레포>의 <기준 브랜치>에 바로 머지합니다."처럼 바꿈(예시 E10을 고치는 정정). 막는 것 없음.
-- 보드가 뜰 때 보관함 전체를 계산하는 비용(위 리뷰 남김 첫째): 선택: 그대로 둠(끝난 기획 2000개에서 조회 두 번 약 60 ms) / 보관함 수만 세는 쿼리로 바꿈(화면 변화 없음) / 끝난 시각을 열로 저장(저장 데이터 변경, 계획의 "저장 변경 없음"과 어긋남). 막는 것 없음.
+- (정함: 그대로 둠, 2026-12-11) E10 문장(PASS, 계획 그대로): 리뷰가 "수락하면 <레포>의 <기준 브랜치>에 바로 머지됩니다."는 머지를 Office가 나중에 하고 실패할 수도 있어 약속처럼 읽힌다고 지적함. 선택: 그대로 둠 / "수락하면 Office가 <레포>의 <기준 브랜치>에 바로 머지합니다."처럼 바꿈(예시 E10을 고치는 정정). 막는 것 없음.
+- (정함: 수만 세는 쿼리로 바꿈, 3bfe720에서 고침) 보드가 뜰 때 보관함 전체를 계산하는 비용(위 리뷰의 고친 것): 선택: 그대로 둠(끝난 기획 2000개에서 조회 두 번 약 60 ms) / 보관함 수만 세는 쿼리로 바꿈(화면 변화 없음) / 끝난 시각을 열로 저장(저장 데이터 변경, 계획의 "저장 변경 없음"과 어긋남). 막는 것 없음.
 
 ## 6 확인하지 못한 것
 - 화면 읽기 프로그램으로 보드와 보관함에서 끝난 기획까지 가기(품질 기준, 사람 몫): `bash qa/kit-plans-done-archive.run.sh --serve`로 연 허브에서 VoiceOver로 보드 완료 칸의 카드와 "보관함 보기(3)", 보관함의 기획 링크를 따라가 본다.
