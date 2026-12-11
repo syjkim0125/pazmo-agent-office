@@ -61,6 +61,13 @@ export type BoardStory = {
   doneMore: number;
   /** When the Story last changed; for a done Story, when it finished (the Story board sorts 완료 by it). */
   updatedAt: number;
+  /** A done Story's finish time (see `storyFinishedAt`); null in any other state. */
+  finishedAt: number | null;
+  /**
+   * A done Story that finished DONE_SHOWN_MS or longer ago by the board's clock: the 완료 column leaves it out and the
+   * archive (`archivedStories`) lists it. False in any other state.
+   */
+  archived: boolean;
   /**
    * E10: the PL approved its result and the PL's Office merges each repo (승인 대기 with an approval, the same rows
    * `team finish` and the PL Office's inbox read), so it no longer waits for the PL.
@@ -68,6 +75,28 @@ export type BoardStory = {
   merging: boolean;
 };
 export type BoardProject = { project: ProjectView; stories: BoardStory[] };
+/**
+ * kit-plans-done-archive: a finished kit plan or old-way Story stays on the board's 완료 column (a kit plan also on
+ * /me) for this long after it finished; from then on the archive page lists it. One constant for both stores.
+ */
+export const DONE_SHOWN_MS = 7 * 24 * 60 * 60 * 1000;
+/** Whether something that finished at `finishedAt` belongs in the archive at `now`: DONE_SHOWN_MS or longer ago. */
+export const doneArchived = (finishedAt: number, now: number): boolean => finishedAt <= now - DONE_SHOWN_MS;
+/**
+ * When a done Story finished: its `updated_at`. Every write of `hub_stories.updated_at` also sets the state, and
+ * nothing writes a done Story's row unless it leaves done, so on a done row it is the moment it became done (the same
+ * time as its `completed` event in `hub_task_events`). Null in any other state.
+ */
+const storyFinishedAt = (s: { state: StoryState; updated_at: number }): number | null => (s.state === "done" ? s.updated_at : null);
+/** An old-way Story in the archive (E7): done DONE_SHOWN_MS or longer ago. */
+export type ArchivedStory = {
+  id: string;
+  number: number;
+  title: string;
+  project: { id: string; name: string };
+  pl: { id: string; name: string };
+  finishedAt: number;
+};
 /** A Story row as the boards read it; `approved` is 1 while its result approval stands (hub_story_finish). */
 type BoardStoryRow = { id: string; number: number; title: string; state: StoryState; risk: "normal" | "high"; pl_member_id: string; pl_name: string; updated_at: number; approved: number };
 /** The board shows this many of a Story's newest merged cards. */
@@ -804,14 +833,37 @@ export class StoryBoard {
   #boardStory(s: BoardStoryRow, cards: BoardCard[], doneMax: number): BoardStory {
     const done = cards.filter((c) => c.column === "done").sort((x, y) => y.columnAt - x.columnAt || y.number - x.number);
     const shown = done.slice(0, doneMax);
+    const finishedAt = storyFinishedAt(s);
     return {
       id: s.id, number: s.number, title: s.title, state: s.state, risk: s.risk,
       pl: { id: s.pl_member_id, name: s.pl_name },
       cards: [...cards.filter((c) => c.column !== "done"), ...shown],
       doneMore: done.length - shown.length,
       updatedAt: s.updated_at,
+      finishedAt,
+      archived: finishedAt !== null && doneArchived(finishedAt, this.#now()),
       merging: s.state === "awaiting_g4" && Boolean(s.approved),
     };
+  }
+
+  /**
+   * The archive's old-way Stories (E7): every project's done Stories that finished DONE_SHOWN_MS or longer ago by the
+   * board's clock, the one that finished last first. Read only: nothing is moved or deleted (E6).
+   */
+  archivedStories(): ArchivedStory[] {
+    return this.#all<{ id: string; number: number; title: string; project_id: string; project_name: string; pl_member_id: string; pl_name: string; updated_at: number }>(
+      `SELECT s.id,s.number,s.title,s.project_id,j.name project_name,s.pl_member_id,m.name pl_name,s.updated_at
+       FROM hub_stories s JOIN hub_projects j ON j.id=s.project_id JOIN hub_members m ON m.id=s.pl_member_id
+       WHERE s.state='done' AND s.updated_at<=? ORDER BY s.updated_at DESC,s.number DESC`,
+      this.#now() - DONE_SHOWN_MS,
+    ).map((r) => ({
+      id: r.id,
+      number: r.number,
+      title: r.title,
+      project: { id: r.project_id, name: r.project_name },
+      pl: { id: r.pl_member_id, name: r.pl_name },
+      finishedAt: r.updated_at,
+    }));
   }
 
   /** Each member's open Task (claimed or failed), by member id: what the team page says they are on. */

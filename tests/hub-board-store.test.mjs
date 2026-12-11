@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { opened, setup } from "./hub-story-fixture.mjs";
 import { taskColumn } from "../src/hub/board.ts";
-import { StoryBoard } from "../src/hub/story-store.ts";
+import { DONE_SHOWN_MS, StoryBoard } from "../src/hub/story-store.ts";
 import { HubStore } from "../src/hub/store.ts";
 
 const SHA = (n) => String(n).padStart(40, "0");
@@ -216,4 +216,29 @@ test("failed Task stays in the column it failed in", () => {
   const built = card(t2.taskId);
   assert.deepEqual([built.state, built.column, built.columnAt], ["failed", "doing", building.columnAt]);
   assert.ok(l2);
+});
+
+test("kit-plans-done-archive: a done Story's finish time, its 완료 window and the archive, read from what is stored (E7)", () => {
+  const { db, board, b, c, be, fe, linkOf, plBe, pub, projectId, tick } = opened();
+  const story = () => board.board(plBe, { mine: false, cancelled: false })[0].stories.find((s) => s.id === pub.storyId);
+  assert.deepEqual([story().finishedAt, story().archived], [null, false], "an open Story has not finished");
+  finish(board, linkOf(c, be));
+  finish(board, linkOf(c, be));
+  finish(board, linkOf(b, fe));
+  const v = board.claimVerify(plBe, pub.storyId);
+  board.reportVerify(plBe, v.taskId, v.claimId, { passed: true, summary: "전부 통과" });
+  tick(5000);
+  board.completeStory(plBe, pub.storyId);
+  const doneAt = tick(0);
+  const completed = db.prepare("SELECT at FROM hub_task_events WHERE story_id=? AND kind='completed'").get(pub.storyId).at;
+  assert.deepEqual([story().state, story().finishedAt, story().archived, completed], ["done", doneAt, false, doneAt]);
+  assert.deepEqual(board.archivedStories(), []);
+  tick(DONE_SHOWN_MS - 1);
+  assert.equal(story().archived, false, "a Story done less than 7 days ago stays in 완료");
+  tick(1);
+  assert.equal(story().archived, true);
+  assert.equal(story().finishedAt, doneAt, "the board still reads the Story; its page leaves it out of 완료");
+  assert.deepEqual(board.archivedStories(), [
+    { id: pub.storyId, number: story().number, title: "쿠폰 발급", project: { id: projectId, name: "쿠폰 개편" }, pl: { id: story().pl.id, name: "PL" }, finishedAt: doneAt },
+  ]);
 });
