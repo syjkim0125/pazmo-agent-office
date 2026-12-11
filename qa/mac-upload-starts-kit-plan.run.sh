@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Whole QA run for docs/stories/mac-upload-starts-kit-plan.md (E7, E8), no model needed.
+# Whole QA run for docs/stories/mac-upload-starts-kit-plan.md (E5, E7, E8), no model needed.
 # Run: [QA_KIT_SOURCE=<a local git copy of the public kit>] bash qa/mac-upload-starts-kit-plan.run.sh [--serve]
 #   One local Hub (`pazmo-office hub`, its own CA) on a fresh empty data folder whose kit source is a clone of
 #   QA_KIT_SOURCE (never the network). Its test data is made through the Hub's own routes: the first admin as the PL with
@@ -9,9 +9,11 @@
 #   kit-split-result, as the Office does:
 #     mac  started through POST /api/link/story/kit-plan-start on the PL's current Mac's link (what `team plan` sends)
 #     web  started on the web's 새 Story (POST /projects/<id>/plans)
-#   Test passwords are random, kept in the temp folder and never printed; the link token stays in a mode 600 file.
-# Needs an agent: none (this script covers E7 and E8 only)
+#   E5: this Mac's Office data folder as `mac connect` leaves it (mac-link.json of "QA 맥북", app-be registered with
+#   `team add`, its link file); the checks run `pazmo-office team plan start` on it, as the PL's claude does.
+# Needs an agent: none (this script covers E5, E7 and E8 only)
 set -u
+# Test passwords are random, kept in the temp folder and never printed; the link token stays in a mode 600 file.
 cd "$(git rev-parse --show-toplevel)" || exit 1
 ROOT=$(pwd)
 T=$(mktemp -d) || exit 1
@@ -36,7 +38,11 @@ else
     && kgit "$T/kit" commit -q -m "kit (QA base)" || { echo "FAIL setup: copy of QA_KIT_SOURCE"; exit 2; }
 fi
 
-mkdir -p "$T/hub" "$T/state" && chmod 700 "$T/state"
+# E5: the PL's clone of app-be, with an origin that names host and path as `team add` asks.
+mkdir -p "$T/pl" && git init -q -b main "$T/pl/app-be" && kgit "$T/pl/app-be" commit -q --allow-empty -m init \
+  && git -C "$T/pl/app-be" remote add origin https://example.test/team/app-be.git || { echo "FAIL setup: PL clone"; exit 2; }
+
+mkdir -p "$T/hub" "$T/state" "$T/office" && chmod 700 "$T/state" "$T/office"
 PAZMO_HUB_KIT_SOURCE="$T/kit" node bin/pazmo-office.mjs hub --host 127.0.0.1 --port "$PORT" --data-dir "$T/hub" >"$T/hub.log" 2>&1 &
 APP_PID=$!
 CA="$T/hub/team-hub/tls/ca.pem"
@@ -46,7 +52,7 @@ ready || { echo "FAIL setup: app not ready"; tail -20 "$T/hub.log"; exit 2; }
 
 cat >"$T/fixture.mjs" <<'JS'
 import { randomBytes } from "node:crypto";
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 const [root, hub, stateDir, command, ...rest] = process.argv.slice(2);
 const c = await import(join(root, "scripts/qa-hub-client.mjs"));
@@ -80,7 +86,8 @@ await c.runFixture(async () => {
     const token = /\/invite\/([A-Za-z0-9_-]{43})/.exec(hubLine().adminInvite)?.[1] ?? c.refuse("no invite link");
     S.pl = await accept(token, "qa-pl@example.test");
     const mac = await c.pairMac(t, S.pl, "QA 맥북");
-    S.mac = mac.macToken;
+    S.mac = mac.macToken; S.macId = mac.macId; S.member = { id: mac.memberId, name: mac.memberName };
+    writeFileSync(join(stateDir, "mac-link.json"), JSON.stringify(mac), { mode: 0o600 });
     await beat(S.mac);
     S.repos = {}; S.links = {};
     for (const [repo] of SPLIT) {
@@ -95,6 +102,19 @@ await c.runFixture(async () => {
     writeFileSync(join(stateDir, "session.pl"), S.pl, { mode: 0o600 });
     writeFileSync(join(stateDir, "session.member"), S.member, { mode: 0o600 });
     writeFileSync(join(stateDir, "link.app-be.header"), `Authorization: Bearer ${S.links["app-be"]}\n`, { mode: 0o600 });
+  } else if (command === "office") {
+    // E5: this Mac's Office data folder as `mac connect` leaves it: the Mac link and app-be's link file (app-be was
+    // registered with `team add` before this step).
+    const [office, clone] = rest;
+    const { writeMacLink } = await import(join(root, "src/team/mac.ts"));
+    const { writeLinkConfig } = await import(join(root, "src/runtime/hub-link.ts"));
+    const { locate } = await import(join(root, "src/cli/project.ts"));
+    writeMacLink(office, JSON.parse(readFileSync(join(stateDir, "mac-link.json"), "utf8")));
+    const { dataDir } = locate(clone, office);
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    const line = hubLine();
+    writeLinkConfig(dataDir, { hub: t.origin, caPem: readFileSync(process.env.HUB_CA, "utf8"), fingerprint: line.fingerprint ?? null,
+      token: S.links["app-be"], memberId: S.member.id, memberName: S.member.name, repoId: S.repos["app-be"], repoName: "app-be", macId: S.macId });
   } else if (command === "kitready") {
     if (!(await page(S.pl, `/projects/${S.project}/new-story`)).includes("진행합니다")) c.refuse("the new Story page names no kit version yet");
   } else if (command === "mac") {
@@ -122,6 +142,9 @@ fixture() { local name="$1"; shift
   HUB_CA="$CA" node "$T/fixture.mjs" "$ROOT" "$BASE_URL" "$T/state" "$@" >"$T/state/fixture.$name.log" 2>&1
   tail -1 "$T/state/fixture.$name.log" | grep -q 'RESULT: OK' || { echo "FAIL setup: fixture $name:"; grep -m1 -A3 "RESULT: FAILED" "$T/state/fixture.$name.log"; exit 2; }; }
 fixture setup setup
+node bin/pazmo-office.mjs team add --project "$T/pl/app-be" --data-dir "$T/office" >"$T/state/team-add.log" 2>&1 \
+  || { echo "FAIL setup: team add: $(tail -1 "$T/state/team-add.log")"; exit 2; }
+fixture office office "$T/office" "$T/pl/app-be"
 kit_ok=""; for _ in $(seq 1 40); do HUB_CA="$CA" node "$T/fixture.mjs" "$ROOT" "$BASE_URL" "$T/state" kitready 2>&1 | tail -1 | grep -q 'RESULT: OK' && { kit_ok=1; break; }; sleep 3; done
 [ -n "$kit_ok" ] || { echo "FAIL setup: the Hub never showed its kit version"; tail -5 "$T/hub.log"; exit 2; }
 fixture mac mac
@@ -130,10 +153,11 @@ fixture web web
 if [ "${1:-}" = "--serve" ]; then
   echo "Serving $BASE_URL (CA $CA); plans /plans/$(cat "$T/state/plan.mac") (Mac) and /plans/$(cat "$T/state/plan.web") (web)"
   echo "  PL qa-pl@example.test: session in $T/state/session.pl; QA 팀원 qa-member@example.test: $T/state/session.member (cookie pazmo_hub)"
+  echo "  the PL's Mac Office data folder (team plan --data-dir): $T/office"
   wait "$APP_PID"; exit 0
 fi
 status=0
-BASE_URL="$BASE_URL" HUB_CA="$CA" QA_STATE="$T/state" bash qa/mac-upload-starts-kit-plan.sh || status=1
+BASE_URL="$BASE_URL" HUB_CA="$CA" QA_STATE="$T/state" E5_OFFICE="$T/office" bash qa/mac-upload-starts-kit-plan.sh || status=1
 cleanup; APP_PID=""; trap - EXIT
 pid=$(lsof -ti "tcp:$PORT" 2>/dev/null | head -1)
 echo "Left running: ${pid:+$pid $PORT}${pid:-none}"
