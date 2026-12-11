@@ -86,3 +86,5 @@ its first share with no [이대로 시작]. E1 was written before S1 was chosen.
 - Options: (a) E1's bullet is replaced by E7: the page goes from 레포 나누기 straight to 레포별 kit 진행 (나누기 확인 only in
   D3's edge case); (b) Mac plans wait at 나누기 확인, which drops S1/E7.
 - Blocks: QA of E1's "나누기 확인과 [이대로 시작]" bullet. Parks no task.
+- Answer (syjkim0125, 2026-12-11): "E7대로 바꾸기" — option (a). The plan's E1 bullet now says the page goes straight to
+  "레포별 kit 진행" with no [이대로 시작].
