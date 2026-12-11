@@ -7,7 +7,7 @@ import { LIMITS, type StoryState, type TaskViewState } from "./story-protocol.ts
 import type { PlanCard } from "./plan-store.ts";
 import { runnerProblem } from "./setup.ts";
 import { planStateLabel } from "./plan-pages.ts";
-import type { KitPlanCard } from "./kit-plan-store.ts";
+import type { FinishedKitPlan, KitPlanCard } from "./kit-plan-store.ts";
 import { kitCardRepo, kitCardTone, kitCardWord } from "./kit-plan-pages.ts";
 import { OLD_STORY_MESSAGE } from "./old-way.ts";
 
@@ -198,17 +198,22 @@ const kitPlanItem = (me: Member, x: KitPlanCard) => {
   const repo = name ? ` · ${name} 레포 몫` : "";
   return `<li><p><a href="/plans/${esc(x.id)}">${esc(x.title)}</a> ${tonePill(kitCardTone(me, x), kitCardWord(x))}</p><p class="muted">${esc(x.project.name + repo)}</p></li>`;
 };
+/** kit-plans-done-archive E9: a kit plan done in the last 7 days, the same way, as 완료. */
+const doneKitPlanItem = (x: FinishedKitPlan) =>
+  `<li><p><a href="/plans/${esc(x.id)}">${esc(x.title)}</a> ${tonePill("done", "완료")}</p><p class="muted">${esc(x.project.name)}</p></li>`;
 
 /**
  * `macNudge`: the hub can install a Mac in one line and this member has none; `wait`: why the member's Mac rests;
  * `plans`: the member's unfinished Story plans, on a hub that has them (the section shows only when there are some);
- * `kitPlans`: their unfinished kit plans, in the same section, the one that changed last first among all of them.
+ * `kitPlans`: their unfinished kit plans, in the same section, the one that changed last first among all of them;
+ * `doneKitPlans`: their kit plans done in the last 7 days (`KitPlanBoard.recentPlans`), there too as 완료, placed by when
+ * they finished (kit-plans-done-archive E9).
  */
 export function home(
   me: Member,
   csrf: string,
   w: MemberWork,
-  o: { macNudge: boolean; wait: MacWait | null; plans?: PlanCard[]; kitPlans?: KitPlanCard[] },
+  o: { macNudge: boolean; wait: MacWait | null; plans?: PlanCard[]; kitPlans?: KitPlanCard[]; doneKitPlans?: FinishedKitPlan[] },
   chrome: Chrome,
 ): string {
   const toggle = `<form class="inline" method="post" action="/me/auto-work">${csrfField(csrf)}<input type="hidden" name="back" value="/me"><input type="hidden" name="on" value="${w.autoWork ? "0" : "1"}"><button${w.autoWork ? ' class="secondary"' : ""}>${w.autoWork ? "끄기" : "켜기"}</button></form>`;
@@ -241,6 +246,7 @@ export function home(
   const planItems = [
     ...(o.plans ?? []).map((p) => ({ at: p.updatedAt, html: `<li><p>${planLink(p)}</p><p class="muted">${esc(p.project.name)}</p></li>` })),
     ...(o.kitPlans ?? []).map((x) => ({ at: x.updatedAt, html: kitPlanItem(me, x) })),
+    ...(o.doneKitPlans ?? []).map((x) => ({ at: x.finishedAt, html: doneKitPlanItem(x) })),
   ].sort((a, b) => b.at - a.at);
   const plans = planItems.length
     ? `<section><h2>내가 쓰는 Story</h2><ul class="work">${planItems.map((i) => i.html).join("")}</ul></section>`

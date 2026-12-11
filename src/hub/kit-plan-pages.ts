@@ -353,7 +353,7 @@ export function kitPlanPage(
     if (s.actions.review) {
       const note = mine && kept.note !== undefined ? kept.note : "";
       placed ||= mine && kept.note !== undefined;
-      forms.push(shareForm(s, "review", `<input type="hidden" name="verdict" value="accept"><p>${say("수락하면 이 레포 몫을 머지하고 다음 레포 몫을 시작합니다.")}</p><div class="row"><button>수락</button></div>`));
+      forms.push(shareForm(s, "review", `<input type="hidden" name="verdict" value="accept"><p>${say(`수락하면 ${s.repo.name}의 ${s.repo.baseBranch}에 바로 머지됩니다.`)}</p><div class="row"><button>수락</button></div>`));
       forms.push(
         shareForm(
           s,

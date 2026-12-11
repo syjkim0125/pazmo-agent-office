@@ -77,4 +77,12 @@ D8. Story 보드의 프로젝트 칩 수는 보관된 Story를 빼고 7일 안�
 - To reverse: cheap
 - Kept true by: nothing
 
+D9. `/me`의 "내가 쓰는 Story"에서 7일 안에 끝난 kit 기획은 진행 중 기획과 한 목록에 끝난 시각으로 자리 잡고, 둘째 줄은 프로젝트 이름만이다      Status: proposed
+- Chosen: 진행 중 웹·kit 기획(바뀐 시각)과 끝난 kit 기획(`FinishedKitPlan.finishedAt`)을 섞어 최신순; 끝난 기획은 제목(기획 화면 링크), "완료"(done 색), 프로젝트 이름. 수는 자르지 않음(7일 창이 자름)
+- Instead of: 끝난 기획을 목록 맨 아래에 따로(오래된 진행 중 기획보다 아래로 밀림); 둘째 줄에 레포나 PR 링크(`/me`의 진행 중 기획 줄과 모양이 달라짐, PR은 보드 완료 칸에 있음)
+- Because: E9 "내가 쓰는 Story에 완료로", F4 목록이 이미 바뀐 시각 최신순
+- You would notice it is wrong if: 방금 끝난 기획이 `/me`에서 며칠 전 바뀐 진행 중 기획보다 아래에 있다
+- To reverse: cheap
+- Kept true by: tests/hub-kit-plan-pages.test.mjs "kit-plans-done-archive E9: ..."
+
 ## Flags

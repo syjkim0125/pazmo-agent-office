@@ -417,7 +417,7 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
             macNudge: install !== null && ch.mac?.state === "none",
             wait: c.store.macWait(me.id),
             ...(c.plans ? { plans: c.plans.myPlans(me.id) } : {}),
-            ...(c.kitPlans ? { kitPlans: c.kitPlans.myPlans(me.id) } : {}),
+            ...(c.kitPlans ? { kitPlans: c.kitPlans.myPlans(me.id), doneKitPlans: c.kitPlans.recentPlans({ plMemberId: me.id }) } : {}),
           };
           return html(res, 200, storyPages.home(me, s.csrf, work, o, { ...ch, live: true }));
         }

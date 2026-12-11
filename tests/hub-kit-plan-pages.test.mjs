@@ -295,6 +295,9 @@ test("E3–E5, H5: the kit's words verbatim, the answer box and the buttons for 
   assert.ok(text.includes(`<h4>kit의 최종 리뷰 <code class="wrap">docs/stories/coupon.review.md</code></h4><div class="kittext">${reviewText}</div>`));
   const reviewPath = `/plans/${id}/shares/${share.id}/review`;
   for (const label of [">수락</button>", 'name="verdict" value="fix">고쳐서 수락</button>', 'name="verdict" value="redirect">방향이 다름</button>']) assert.ok(text.includes(label), label);
+  // kit-plans-done-archive E10: the accept line names the share's repo and base branch, and no next share.
+  assert.ok(text.includes('<input type="hidden" name="verdict" value="accept"><p>수락하면 app-be의 main에 바로 머지됩니다.</p><div class="row"><button>수락</button></div>'));
+  assert.ok(!text.includes("다음 레포 몫을 시작합니다"));
   assert.ok(!text.includes(sendPath), "the final review is answered only with its three calls");
   assert.equal(count(await w.page(id, w.b), reviewPath), 0);
   // 고쳐서 수락 with no note: refused, and the page says why.
@@ -677,15 +680,16 @@ test("F7: a failed merge of an accepted share stays on the board, in the PL's �
   assert.ok(!box.includes("kit 대화"));
   assert.ok((await w.get("/me", w.pl)).text.includes(mine(id, "머지 실패", "stop", "쿠폰 개편 · app-be 레포 몫")));
 
-  // 다시 하기: the merge is the Office's again, and the done plan leaves 기획 중, 확인할 것 and /me for the 완료 column
-  // (kit-plans-done-archive E1, D3: no PR link while the merge is still to report).
+  // 다시 하기: the merge is the Office's again, and the done plan leaves 기획 중 and 확인할 것 for the 완료 column
+  // (kit-plans-done-archive E1, D3: no PR link while the merge is still to report) and stays on /me as 완료 (E9).
   const s = w.view(id).shares[0];
   w.kitPlans().retryShare(w.pl.member, s.id, s.turn);
   text = await board();
   assert.ok(!text.includes(card(id, "머지 실패", "stop", "app-be")) && !needs(text).includes(`/plans/${id}`));
   assert.ok(text.includes(`<li class="scard done" data-plan="${id}"><p class="kind">웹 기획</p><a class="stitle" href="/plans/${id}">쿠폰 발급</a><p><span class="pill done">완료</span></p><p class="speople">`));
   assert.equal(text.split(`href="/plans/${id}"`).length - 1, 1, "once, in 완료");
-  assert.ok(!(await w.get("/me", w.pl)).text.includes(`/plans/${id}`));
+  const me = (await w.get("/me", w.pl)).text;
+  assert.ok(me.includes(mine(id, "완료", "done", "쿠폰 개편")) && !me.includes("머지 실패"));
 });
 
 // kit-plans-done-archive T2: the board's 완료 column and /archive.
@@ -792,4 +796,36 @@ test("kit-plans-done-archive: /archive has the board's gates", async (t) => {
   const out = await w.call("GET", "/archive");
   assert.equal(out.status, (await w.call("GET", "/board")).status);
   assert.ok(!out.text.includes("<h1>보관함</h1>"), "signed out");
+});
+
+test("kit-plans-done-archive E9: /me's 내가 쓰는 Story shows the member's kit plans done in the last 7 days as 완료, then not", async (t) => {
+  const skew = { ms: 0 };
+  const w = await world(t, { now: () => Date.now() + skew.ms });
+  const item = (id, title) => `<li><p><a href="/plans/${id}">${title}</a> <span class="pill done">완료</span></p><p class="muted">쿠폰 개편</p></li>`;
+  const id = donePlan(w, "쿠폰 발급", { "app-be": "https://github.example.com/team/app-be/pull/8", "app-fe": "https://github.example.com/team/app-fe/pull/9" });
+  let text = (await w.get("/me", w.pl)).text;
+  assert.ok(text.includes(`<section><h2>내가 쓰는 Story</h2><ul class="work">${item(id, "쿠폰 발급")}</ul></section>`));
+  assert.ok(!(await w.get("/me", w.b)).text.includes("내가 쓰는 Story"), "only the PL's own plans");
+
+  // One that finished later comes first, its title escaped.
+  skew.ms += 1000;
+  const evil = donePlan(w, EVIL);
+  text = (await w.get("/me", w.pl)).text;
+  assert.ok(text.includes(`${item(evil, SAFE)}${item(id, "쿠폰 발급")}`) && !text.includes(EVIL));
+
+  // A running plan that changed after them comes first; a cancelled one is not there (E8 keeps it to /archive).
+  skew.ms += 1000;
+  const running = w.running();
+  const gone = w.running();
+  w.kitPlans().cancel({ member: w.pl.member }, gone, w.view(gone).revision);
+  text = (await w.get("/me", w.pl)).text;
+  assert.ok(text.indexOf(`href="/plans/${running}"`) < text.indexOf(item(evil, SAFE)));
+  assert.ok(!text.includes(`/plans/${gone}`));
+
+  // 7 days after the first finished: off /me, on /archive; the later one stays its 7 days.
+  skew.ms += 7 * DAY - 2000;
+  text = (await w.get("/me", w.pl)).text;
+  assert.ok(!text.includes(`/plans/${id}`));
+  assert.ok(text.includes(item(evil, SAFE)));
+  assert.ok((await w.get("/archive", w.pl)).text.includes(`data-plan="${id}"`));
 });
