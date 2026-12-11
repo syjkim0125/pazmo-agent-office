@@ -27,7 +27,8 @@ reject() { local out code body; out=$(fetch "$2") || { echo "FAIL $1 $2: request
   else echo "PASS $1 $2: no \"$4\""; fi; }
 # part <path> <what>: one part of a page, printed. what: stage:<project name>:<stage> (one Story stage of a project on
 # a board), card:<plan id> (a kit card on a board), archive:<project id> (a project's section on /archive),
-# item:<plan id>|story:<number> (one entry of /archive).
+# item:<plan id>|story:<number> (one entry of /archive), me:<plan id> (that plan's entry under "내가 쓰는 Story" on
+# /me), me:section (that whole section).
 part() { local out; out=$(fetch "$1") || return 1
   node -e '
 const [what] = process.argv.slice(1); let html = require("fs").readFileSync(0, "utf8"); html = html.slice(0, html.lastIndexOf("\n"));
@@ -42,6 +43,11 @@ if (kind === "stage") {
 else if (kind === "archive") out = cut(html.indexOf(`id="archive-${a}"`), ["</section>"]);
 else if (kind === "item") out = cut(html.indexOf(`<li data-plan="${a}"`), ["<li data-", "</section>"]);
 else if (kind === "story") out = cut(html.indexOf(`<li data-story="${a}"`), ["<li data-", "</section>"]);
+else if (kind === "me") {
+  const at = html.indexOf("<h2>내가 쓰는 Story</h2>"); const sec = at < 0 ? "" : html.slice(at, html.indexOf("</section>", at));
+  if (a === "section") out = sec;
+  else { const li = sec.lastIndexOf("<li>", sec.indexOf(`href="/plans/${a}"`)); out = sec.indexOf(`href="/plans/${a}"`) < 0 ? "" : sec.slice(li, sec.indexOf("</li>", li) + 5); }
+}
 process.stdout.write(out);' "$2" <<<"$out"; }
 # within <id> <path> <what> <text>: the part holds the text. without: it does not. before <id> <path> <what> <a> <b>: a comes before b in it.
 within() { local p; p=$(part "$2" "$3") || { echo "FAIL $1 $2: request failed"; failed=1; return; }
@@ -160,6 +166,21 @@ reject E8 "/?cancelled=1" 200 "/plans/$K5"
 within U1 / "stage:$P:planning" "href=\"/plans/$K7\""
 expect U1 "/plans/$K4" 200 '<button>다시 하기</button>'
 expect U2 "/plans/$K1" 200 "$K1_TITLE"
+# E9: /me, 내가 쓰는 Story: my kit plans done in the last 7 days as 완료 (K1 now, K2 2 days ago); one done 8 days ago
+# (K3) is gone; another member's done plan (K6) is only on theirs.
+within E9 /me "me:$K1" "<a href=\"/plans/$K1\">$K1_TITLE</a> <span class=\"pill done\">완료</span>"
+within E9 /me "me:$K2" "<a href=\"/plans/$K2\">$K2_TITLE</a> <span class=\"pill done\">완료</span>"
+before E9 /me "me:section" "href=\"/plans/$K1\"" "href=\"/plans/$K2\""
+without E9 /me "me:section" "href=\"/plans/$K3\""
+without E9 /me "me:section" "href=\"/plans/$K6\""
+AS=m2
+within E9 /me "me:$K6" "<a href=\"/plans/$K6\">$K6_TITLE</a> <span class=\"pill done\">완료</span>"
+without E9 /me "me:section" "href=\"/plans/$K1\""
+AS=pl
+# E10: the line above 수락 in a share's final review names the repo and its base branch; no "다음 레포 몫을 시작합니다".
+expect E10 "/plans/$K8" 200 '수락하면 app-fe의 main에 바로 머지됩니다.'
+expect E10 "/plans/$K8" 200 '<button>수락</button>'
+reject E10 "/plans/$K8" 200 '다음 레포 몫을 시작합니다'
 # Quality: states (the archive with entries), a11y scans of the board with a done kit card and of the archive list.
 expect states:list /archive 200 '<ul class="alist">'
 a11y a11y:board /

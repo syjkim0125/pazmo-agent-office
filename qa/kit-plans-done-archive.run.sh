@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -u
-# Whole QA run for docs/stories/kit-plans-done-archive.md (E1–E8), no model needed.
+# Whole QA run for docs/stories/kit-plans-done-archive.md (E1–E10), no model needed.
 # Run: [QA_KIT_SOURCE=<a local git copy of the public kit>] bash qa/kit-plans-done-archive.run.sh [--serve]
 #   One local Hub (`pazmo-office hub`, its own CA) on a fresh empty data folder whose kit source is a clone of
 #   QA_KIT_SOURCE (default: this Mac's installed pazmo-story-to-dev marketplace copy; never the network). Test data
@@ -10,7 +10,7 @@ set -u
 #   (split proposal, 이대로 시작, kit turns with fixed texts, 수락 on the web, the merge report); no kit, no claude:
 #     K1 three repos merged (long title)        K2 app-be merged, finished 2 days ago   K3 app-be merged, 8 days ago
 #     K4 app-be accepted, merge failed, 8 days  K5 app-be merged, then cancelled       K6 QA 둘째's, app-be merged
-#     K7 still running (Unchanged: 기획 중)
+#     K7 still running (Unchanged: 기획 중)    K8 app-fe waiting on the PL's final review (E10's accept line)
 #   Old-way Stories through the link API as `team upload` and the PL Office do (publish, open, claim, merged, Story
 #   check, approval, merge report, complete): S1 done now, S2 done 9 days ago.
 #   "Finished N days ago" is test data: that plan's or Story's stored times are moved N days back in this Hub's own
@@ -208,6 +208,7 @@ await c.runFixture(async () => {
       if (end === "running" || (end === "cancel" && i === 1)) break;
       await plForm(M, plan, l.share.shareId, "send", { text: "계속해 주세요." });
       await kitReport(M, link, l.share.shareId, { stage: "review", message: K.report, review: { path: "kit의 보고(최종 리뷰 파일 없음)", text: K.report } });
+      if (end === "review") break;
       await plForm(M, plan, l.share.shareId, "review", { verdict: "accept" });
       await kitReport(M, link, l.share.shareId, { stage: "accepted", message: "수락을 받았습니다.", commit: sha(`accepted ${l.share.shareId}`) });
       const fresh = (await c.storyCall(t, link, "POST", "/api/link/story/kit-share-next", { holder: M.holder })).lease ?? c.refuse("no lease to merge");
@@ -282,6 +283,7 @@ fixture plan.K5 plan K5 pl "QA 취소한 기획" app-be,app-fe cancel 51
 fixture plan.K6 plan K6 m2 "QA 둘째가 끝낸 기획" app-be done 61
 fixture plan.K1 plan K1 pl "QA 방금 끝난 기획: 쿠폰 만료 알림을 레포 세 곳에 걸쳐 보내는 아주 긴 제목의 기획입니다" app-be,app-fe,app-ops done 11
 fixture plan.K7 plan K7 pl "QA 아직 진행 중인 기획" app-be running 71
+fixture plan.K8 plan K8 pl "QA 최종 리뷰를 기다리는 기획" app-fe review 81
 # E6: the plan and Story pages and the stored rows before anything is moved to the archive.
 fixture beat beat
 checks before || status=1
