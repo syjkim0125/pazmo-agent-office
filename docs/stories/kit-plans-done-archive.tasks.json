@@ -86,8 +86,10 @@
         "E9",
         "E10"
       ],
-      "status": "todo",
-      "commits": [],
+      "status": "built",
+      "commits": [
+        "3ed0de9"
+      ],
       "note": "src/hub/story-pages.ts (/me), src/hub/kit-plan-pages.ts:356."
     }
   ]
