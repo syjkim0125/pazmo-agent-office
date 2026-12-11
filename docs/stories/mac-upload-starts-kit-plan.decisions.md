@@ -46,6 +46,22 @@ D4. The Office link contract for T3: `POST /api/link/story/kit-plan-start` {proj
 - To reverse: costly (Office versions in the field depend on the shapes)
 - Kept true by: test "link API: kit-plan-start from the PL's current Mac; projects say where the member may start one (E3)…" in tests/hub-kit-plan-store.test.mjs
 
+D5. The Office link contract for the PL's claude reading and answering kit plans (T3): `GET /api/link/story/kit-plans` → {plans}; `POST /api/link/story/kit-plan-send` {shareId, turn, text}, `kit-plan-approve` {shareId, turn, hash}, `kit-plan-review` {shareId, turn, verdict, note} → {ok, planId, path}          Status: proposed
+- Chosen: all four take only a link the PL's current Mac minted, the read too (H3 (가); a replaced or released Mac's link gets 403 NOT_YOUR_MAC on each, before any field), then the web's own checks unchanged (the plan's PL, the turn shown, the plan text's sha256, the share's stage); STALE and STATE keep their codes and say "그사이 기획이 바뀌었습니다." (E13); the list is every plan of the PL the board lists, web or Mac (unfinished, and done with a failed merge), the one changed last first, at most 20, each with its address, the board card's word and repo, and per share waiting on the PL's word the kit's words of that turn, the plan text with its hash, or the final review text; a Hub without kit plans answers 404 on all four. Shapes in `kit-plan-protocol.ts` (`KitPlanSummary`, `KitPlanWait`, `KitPlanReplied`, `KIT_PLAN_CHANGED`)
+- Instead of: one reply route with a kind; the read open to any of the PL's links (claude could read on a Mac it cannot answer from); the web's "화면을 새로 고쳐 확인하세요" sentences on these routes; a share's whole conversation in the list
+- Because: E10 needs each plan's state and what waits per repo; E11–E12 keep the web's checks so the same turn is never recorded twice (E13); H3 (가) and E6 allow only the PL's current Mac
+- You would notice it is wrong if: claude shows a kit question the plan page no longer asks, or says "그사이 기획이 바뀌었습니다." while the plan page still waits on the same question
+- To reverse: costly (Office versions in the field depend on the shapes)
+- Kept true by: tests "H3 (가), E10: the PL's claude reads the PL's plans…", "E13, E6: a reply from the conversation to a turn that moved on…" and "link API: the PL's plans and the PL's answer, 계획 승인 and final review from the PL's current Mac…" in tests/hub-kit-plan-store.test.mjs
+
+D6. A word from the conversation is stored as the web's word plus the Mac it came from: a row in a new table `hub_kit_message_macs` (the message, Mac id, Mac name as it was), `mac` in the stored 계획 승인 and review call, and the event detail `{kind | verdict, source: "mac", mac}`; the web's records stay as they are          Status: proposed
+- Chosen: a side table created with `CREATE TABLE IF NOT EXISTS`, like D1; the plan page adds "· Mac <name>에서" after the kind on that word's line and on the "계획 승인:" and "최종 리뷰 판단:" lines; a web word's `pl_answer` and `review_verdict` events keep their plain detail (`answer`, `accept`, …), which reads as web, as every event before
+- Instead of: a column on `hub_kit_messages` (an `ALTER TABLE` on every Hub's data); a JSON detail with `source: "web"` on web events too (changes what every web answer stores, while the plain rows before stay plain anyway); the Mac only in events (the page could not show it per word)
+- Because: E12 asks for "Mac <이름>에서" on the plan page; Success after launch asks for the source and Mac name on the answer, 계획 승인 and final review records
+- You would notice it is wrong if: an answer typed on the web shows "Mac … 에서" on the plan page, or one sent from the conversation shows no Mac
+- To reverse: costly (the table holds every conversation word's Mac once deployed)
+- Kept true by: test "H3 (가), E11, E12: the PL's answer, 계획 승인 and final review from the conversation go as the web's do, recorded with the Mac…" in tests/hub-kit-plan-store.test.mjs; test "mac-upload-starts-kit-plan E11, E12: … say Mac <name>에서 on the plan page…" in tests/hub-kit-plan-pages.test.mjs
+
 ## Flags
 
 F1. E1 and E7 disagree on a Mac-started plan's split (raised by the T1 builder). E1's third bullet says the plan page shows

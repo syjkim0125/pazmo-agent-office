@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { setup } from "./hub-story-fixture.mjs";
 import { startTestHub } from "./hub-fixture.mjs";
 import { KitPlanBoard } from "../src/hub/kit-plan-store.ts";
-import { KIT_PLAN_LIMITS, kitVerdictText } from "../src/hub/kit-plan-protocol.ts";
+import { KIT_PLAN_CHANGED, KIT_PLAN_LIMITS, kitVerdictText } from "../src/hub/kit-plan-protocol.ts";
 import { repoSplitPacket } from "../src/runners/repo-split.ts";
 
 // The hubs these tests start never look for the kit on the network (hub-story-runs-on-kit D10).
@@ -825,6 +825,251 @@ test("link API: kit-plan-start from the PL's current Mac; projects say where the
   assert.equal((await bare.api("POST", "/api/link/story/kit-plan-start", { token: bareToken, protocol: "3", body: {} })).status, 404);
   const [project] = (await bare.api("GET", "/api/link/story/projects", { token: bareToken, protocol: "3" })).json.projects;
   assert.equal("canPlan" in project, false, "a Hub that cannot start a plan from a Mac does not say canPlan");
+});
+
+/** B's Mac, linked to app-fe in place of B's connection-string link (a repo is linked one way at a time). */
+function bMacLink(w) {
+  w.store.revokeLink(w.b, w.links.bFe.id);
+  return w.store.link(pairMac(w.store, w.b, "B Mac").token(w.fe));
+}
+/** A Mac plan running its first share (app-be, run by C's Office). */
+function macRunning(w, o = {}) {
+  const id = w.start(o).planId;
+  w.split(id);
+  const lease = w.kitPlans.shareNext(w.links.cBe, H);
+  const report = (turn, r) => w.kitPlans.report(w.links.cBe, H, lease.share.shareId, lease.leaseId, turn, r);
+  return { id, shareId: lease.share.shareId, report };
+}
+/** The PL's claude: the plans and the three replies through the PL's current Mac's link to app-be. */
+const claude = (w, link = w.links.plBe, mac = w.store.currentMac(link.member.id)) => ({
+  plans: () => w.kitPlans.macPlans(link, mac),
+  send: (shareId, turn, text) => w.kitPlans.sendFromMac(link, mac, { shareId, turn, text }),
+  approve: (shareId, turn, hash) => w.kitPlans.approveFromMac(link, mac, { shareId, turn, hash }),
+  review: (shareId, turn, verdict, note) => w.kitPlans.reviewFromMac(link, mac, { shareId, turn, verdict, note }),
+});
+const CHANGED_HERE = { message: KIT_PLAN_CHANGED };
+
+test("H3 (가), E10: the PL's claude reads the PL's plans as their board cards say them, and what waits on the PL: the kit's words of the turn, the plan to approve, the final review", () => {
+  const w = macWorld();
+  const pl = claude(w);
+  assert.deepEqual(pl.plans(), [], "no plan yet");
+  const run = macRunning(w);
+  // The Office has the turn: the plan says so, nothing waits on the PL.
+  let [p] = pl.plans();
+  assert.deepEqual([p.id, p.title, p.state, p.direct, p.macName, p.project.name, p.waiting], [run.id, "쿠폰 발급", "running", false, MAC_NAME, "쿠폰 개편", []]);
+  assert.deepEqual([p.current.repoName, p.current.stage], ["app-be", "starting"]);
+  // Turn 1: the kit's words of the turn, in order and exact; the Office's request is not the kit's.
+  run.report(1, { stage: "talking", request: "/story 쿠폰", before: ["크기: 중간\n"], message: "  Q1. 쿠폰은 몇 번 쓰나요?  " });
+  [p] = pl.plans();
+  assert.deepEqual(p.waiting, [{
+    shareId: run.shareId, position: 1, repo: "app-be", turn: 1, stage: "talking",
+    actions: { send: true, approve: false, review: false }, messages: ["크기: 중간\n", "  Q1. 쿠폰은 몇 번 쓰나요?  "], plan: null, review: null,
+  }]);
+  // A web plan waiting at 나누기 확인 waits on the web's 이대로 시작, not on a word (E6); the latest changed comes first.
+  w.tick(1000);
+  const web = w.kitPlans.createPlan(w.pl, w.input({ title: "웹 기획" })).planId;
+  w.split(web);
+  assert.deepEqual(pl.plans().map((x) => [x.id, x.state, x.waiting.length]), [[web, "proposed", 0], [run.id, "running", 1]]);
+  // Turn 2: the plan waits for 계획 승인, with the hash it sends back; only the kit's words of this turn.
+  pl.send(run.shareId, 1, "한 번만 씁니다.");
+  run.report(2, { stage: "plan", message: "계획을 썼습니다.", plan: PLAN_DOC });
+  let wait = pl.plans().find((x) => x.id === run.id).waiting[0];
+  assert.deepEqual([wait.turn, wait.stage, wait.actions, wait.messages], [2, "plan", { send: true, approve: true, review: false }, ["계획을 썼습니다."]]);
+  assert.deepEqual(wait.plan, { ...PLAN_DOC, hash: sha256(PLAN_DOC.text) });
+  pl.approve(run.shareId, 2, wait.plan.hash);
+  assert.deepEqual(pl.plans().find((x) => x.id === run.id).waiting, [], "the kit builds");
+  // The final review: its text, and only the three calls.
+  run.report(3, { stage: "review", message: "최종 리뷰입니다.", review: REVIEW_DOC });
+  wait = pl.plans().find((x) => x.id === run.id).waiting[0];
+  assert.deepEqual([wait.stage, wait.actions, wait.plan, wait.review], ["review", { send: false, approve: false, review: true }, null, REVIEW_DOC]);
+  // Finished plans are not listed; another member reads only their own plans.
+  w.kitPlans.cancel({ member: w.pl }, web, w.view(web).revision);
+  assert.deepEqual(pl.plans().map((x) => x.id), [run.id]);
+  assert.deepEqual(claude(w, bMacLink(w)).plans(), []);
+  // H3 (가): only the PL's current Mac reads them.
+  const notYourMac = { code: "NOT_YOUR_MAC", status: 403, message: NOT_YOUR_MAC };
+  assert.throws(() => claude(w, w.linkOf(w.pl, w.fe)).plans(), notYourMac, "a connection-string link");
+  assert.throws(() => claude(w, w.links.plBe, null).plans(), notYourMac);
+});
+
+test("H3 (가), E11, E12: the PL's answer, 계획 승인 and final review from the conversation go as the web's do, recorded with the Mac; a web word names none", () => {
+  const w = macWorld();
+  const pl = claude(w);
+  const run = macRunning(w);
+  run.report(1, { stage: "talking", message: "Q1. 쿠폰은 몇 번 쓰나요?" });
+  // E11: the answer goes to the Office exactly as the web's.
+  assert.deepEqual(pl.send(run.shareId, 1, "한 번만\r\n씁니다. "), { ok: true, planId: run.id });
+  let rec = w.kitPlans.shareNext(w.links.cBe, H).share;
+  assert.deepEqual([rec.turn, rec.work, rec.input], [2, "turn", { kind: "answer", text: "한 번만\n씁니다." }]);
+  assert.equal("mac" in rec.messages.at(-1), false, "the Office's record is as before");
+  let s = w.view(run.id).shares[0];
+  assert.deepEqual(s.messages.map((m) => [m.author, m.kind, m.mac]), [["kit", "kit", null], ["pl", "answer", MAC_NAME]]);
+  // E12: 계획 승인 for the plan text shown, then a fix and 수락.
+  run.report(2, { stage: "plan", message: "계획을 썼습니다.", plan: PLAN_DOC });
+  pl.approve(run.shareId, 2, sha256(PLAN_DOC.text));
+  s = w.view(run.id).shares[0];
+  assert.deepEqual([s.stage, s.waitingOn, s.approval.mac, s.approval.memberId, s.approval.textHash], ["building", "office", MAC_NAME, w.pl.id, sha256(PLAN_DOC.text)]);
+  assert.deepEqual(w.kitPlans.shareNext(w.links.cBe, H).share.input, { kind: "approve", text: "승인" });
+  run.report(3, { stage: "review", message: "최종 리뷰입니다.", review: REVIEW_DOC });
+  pl.review(run.shareId, 3, "fix", "버튼 글자를 키워 주세요.");
+  assert.deepEqual(w.kitPlans.shareNext(w.links.cBe, H).share.input, { kind: "fix", text: "고쳐서 수락: 버튼 글자를 키워 주세요." });
+  run.report(4, { stage: "review", message: "고쳤습니다.", review: REVIEW_DOC });
+  pl.review(run.shareId, 4, "accept", undefined);
+  s = w.view(run.id).shares[0];
+  assert.deepEqual([s.verdict.verdict, s.verdict.note, s.verdict.mac], ["accept", null, MAC_NAME]);
+  // 수락 goes on as on the web: the Office's accepted, then the next share.
+  run.report(5, { stage: "accepted", message: "수락했습니다.", commit: SHA1 });
+  assert.deepEqual(w.view(run.id).shares.map((x) => x.stage), ["accepted", "starting"]);
+  assert.deepEqual(w.view(run.id).shares[0].messages.filter((m) => m.author === "pl").map((m) => [m.kind, m.mac]), [
+    ["answer", MAC_NAME], ["approve", MAC_NAME], ["fix", MAC_NAME], ["accept", MAC_NAME],
+  ]);
+  // Success after launch: each word's event says it came from the Mac, and which.
+  const mac = (o) => JSON.stringify({ ...o, source: "mac", mac: MAC_NAME });
+  assert.deepEqual(w.events(run.id).filter((e) => e.kind === "pl_answer" || e.kind === "review_verdict").map((e) => [e.kind, e.member_id, e.detail]), [
+    ["pl_answer", w.pl.id, mac({ kind: "answer" })], ["pl_answer", w.pl.id, mac({ kind: "approve" })],
+    ["pl_answer", w.pl.id, mac({ kind: "fix" })], ["review_verdict", w.pl.id, mac({ verdict: "fix" })],
+    ["pl_answer", w.pl.id, mac({ kind: "accept" })], ["review_verdict", w.pl.id, mac({ verdict: "accept" })],
+  ]);
+  // The web's words name no Mac, and their events stay as they were.
+  const fe = w.view(run.id).shares[1];
+  const bFe = w.kitPlans.shareNext(w.links.bFe, H);
+  w.kitPlans.report(w.links.bFe, H, bFe.share.shareId, bFe.leaseId, 1, { stage: "plan", message: "계획", plan: PLAN_DOC });
+  w.kitPlans.approvePlan(w.pl, fe.id, 1, sha256(PLAN_DOC.text));
+  const shown = w.view(run.id).shares[1];
+  assert.deepEqual([shown.messages.at(-1).mac, shown.approval.mac], [null, null]);
+  assert.equal(w.events(run.id).at(-1).detail, "approve");
+});
+
+test("E13, E6: a reply from the conversation to a turn that moved on, a plan text that changed or a plan that stopped is refused and records nothing; nor does another member's link or a link the current Mac did not mint", () => {
+  const w = macWorld();
+  const pl = claude(w);
+  const run = macRunning(w);
+  run.report(1, { stage: "talking", message: "Q1" });
+  const recorded = () => [
+    w.db.prepare("SELECT COUNT(*) n FROM hub_kit_messages").get().n,
+    w.db.prepare("SELECT COUNT(*) n FROM hub_kit_message_macs").get().n,
+    w.db.prepare("SELECT COUNT(*) n FROM hub_kit_plan_events").get().n,
+    w.view(run.id).shares[0].turn,
+  ];
+  let before = recorded();
+  // E6: B's own current Mac, the PL's connection-string link, a Mac that is not the PL's newest.
+  assert.throws(() => claude(w, bMacLink(w)).send(run.shareId, 1, "B의 답"), { code: "FORBIDDEN", message: "이 Story를 쓰는 PL만 할 수 있습니다." });
+  const notYourMac = { code: "NOT_YOUR_MAC", status: 403, message: NOT_YOUR_MAC };
+  assert.throws(() => claude(w, w.linkOf(w.pl, w.fe)).send(run.shareId, 1, "답"), notYourMac);
+  assert.throws(() => claude(w, w.links.plBe, { id: "newer", name: "새 Mac" }).send(run.shareId, 1, "답"), notYourMac);
+  assert.throws(() => claude(w, w.links.plBe, null).review(run.shareId, 1, "accept"), notYourMac);
+  // What was typed is checked as on the web.
+  assert.throws(() => pl.send(run.shareId, 1, "  "), code("INVALID"));
+  assert.throws(() => pl.send(run.shareId, "1", "답"), code("INVALID"));
+  assert.throws(() => pl.send("nope", 1, "답"), code("NOT_FOUND"));
+  assert.deepEqual(recorded(), before);
+
+  // E13: the web answered first; the same turn from the conversation is refused in the conversation's words.
+  w.kitPlans.send(w.pl, run.shareId, 1, "웹에서 먼저");
+  before = recorded();
+  assert.throws(() => pl.send(run.shareId, 1, "대화에서"), { code: "STALE", status: 409, ...CHANGED_HERE });
+  // Lost the Hub's answer and sent again: the turn moved on with the first, so the second is not recorded.
+  run.report(2, { stage: "talking", message: "Q2" });
+  pl.send(run.shareId, 2, "대화의 답");
+  before = recorded();
+  assert.throws(() => pl.send(run.shareId, 2, "대화의 답"), { code: "STALE", ...CHANGED_HERE });
+  assert.deepEqual(recorded(), before);
+  // The kit rewrote its plan after the conversation read it: 계획 승인 for the text read is refused.
+  run.report(3, { stage: "plan", message: "계획", plan: PLAN_DOC });
+  const read = pl.plans()[0].waiting[0].plan.hash;
+  w.kitPlans.send(w.pl, run.shareId, 3, "범위를 줄여 주세요.");
+  run.report(4, { stage: "plan", message: "고친 계획", plan: { ...PLAN_DOC, text: `${PLAN_DOC.text}\n- 범위 줄임` } });
+  before = recorded();
+  assert.throws(() => pl.approve(run.shareId, 4, read), { code: "STALE", ...CHANGED_HERE });
+  assert.throws(() => pl.approve(run.shareId, 4, 7), code("INVALID"));
+  // Not what waits now: the plan is not a final review.
+  assert.throws(() => pl.review(run.shareId, 4, "accept"), { code: "STATE", ...CHANGED_HERE });
+  assert.deepEqual(recorded(), before);
+  // The plan was cancelled on the web meanwhile.
+  w.kitPlans.cancel({ member: w.pl }, run.id, w.view(run.id).revision);
+  before = recorded();
+  assert.throws(() => pl.send(run.shareId, 4, "답"), { code: "STATE", ...CHANGED_HERE });
+  assert.deepEqual(recorded(), before);
+});
+
+test("link API: the PL's plans and the PL's answer, 계획 승인 and final review from the PL's current Mac (E10–E13); another member's link records nothing, a replaced Mac's link is NOT_YOUR_MAC (E6); absent without kit plans", async (t) => {
+  const kit = { now: K1, current: () => kit.now };
+  let kitPlans;
+  const hub = await startTestHub(t, { kitPlans: (db, board, clock) => (kitPlans = new KitPlanBoard(db, board, kit, clock)) });
+  const { store, board } = hub;
+  const admin = store.acceptInvite(store.bootstrapAdmin(), "mac").member;
+  const join = (name) => store.acceptInvite(store.createInvite(admin, name), name).member;
+  const pl = join("PL"), c = join("C");
+  const be = store.addRepo(admin, "app-be", "git@github.example.com:team/app-be.git");
+  for (const m of [pl, c]) store.addOwner(admin, be, m.id);
+  const { projectId } = board.createProject({ member: pl }, "쿠폰 개편", [{ repoId: be, baseBranch: "main" }]);
+  const mac = pairMac(store, pl, MAC_NAME);
+  const token = mac.token(be);
+  const cToken = pairMac(store, c, "C Mac").token(be);
+  const get = (tk) => hub.api("GET", "/api/link/story/kit-plans", { token: tk, protocol: "3" });
+  const post = (tk, route, body) => hub.api("POST", `/api/link/story/${route}`, { token: tk, protocol: "3", body });
+  assert.deepEqual((await get(token)).json, { plans: [] });
+
+  // A Mac plan whose app-be share C's Office runs; the kit asks the PL.
+  const { planId } = (await post(token, "kit-plan-start", { projectId, title: "쿠폰 발급", intent: "쿠폰을 한 번에 발급하고 싶어요.", direct: false })).json;
+  const cLink = store.link(cToken);
+  const split = kitPlans.splitNext(store.link(token), H);
+  kitPlans.splitResult(store.link(token), H, planId, split.leaseId, split.revision, { kind: "proposal", shares: [{ repoId: be, text: "발급 API" }] });
+  const lease = kitPlans.shareNext(cLink, H);
+  const shareId = lease.share.shareId;
+  const report = (turn, r) => kitPlans.report(cLink, H, shareId, lease.leaseId, turn, r);
+  report(1, { stage: "talking", message: "Q1. 쿠폰은 몇 번 쓰나요?" });
+
+  // E10: what the board card says, the plan's address, and what waits on the PL.
+  const listed = await get(token);
+  assert.equal(listed.status, 200, listed.text);
+  const [p] = listed.json.plans;
+  assert.deepEqual(Object.keys(p).sort(), ["direct", "id", "macName", "path", "project", "repo", "state", "title", "updatedAt", "waiting", "word"]);
+  assert.deepEqual([p.id, p.title, p.path, p.project.name, p.direct, p.macName, p.state, p.word, p.repo], [planId, "쿠폰 발급", `/plans/${planId}`, "쿠폰 개편", false, MAC_NAME, "running", "kit 대화", "app-be"]);
+  assert.deepEqual(p.waiting, [{
+    shareId, position: 1, repo: "app-be", turn: 1, stage: "talking", actions: { send: true, approve: false, review: false },
+    messages: ["Q1. 쿠폰은 몇 번 쓰나요?"], plan: null, review: null,
+  }]);
+  assert.deepEqual((await get(cToken)).json, { plans: [] }, "C runs the share but is not its PL");
+
+  // E6: C's link records nothing; wrong types are refused after the Mac rule.
+  const byC = await post(cToken, "kit-plan-send", { shareId, turn: 1, text: "C의 답" });
+  assert.deepEqual([byC.status, byC.json.error], [403, "FORBIDDEN"]);
+  assert.deepEqual([(await post(token, "kit-plan-send", { shareId, turn: "1", text: "답" })).status, (await post(token, "kit-plan-review", { shareId, turn: 1, verdict: "maybe" })).status], [400, 409]);
+  assert.equal(kitPlans.plan({ member: pl }, planId).shares[0].turn, 1);
+
+  // E11: the answer; the same request sent again is E13's refusal, in the conversation's words.
+  const sent = await post(token, "kit-plan-send", { shareId, turn: 1, text: "한 번만 씁니다." });
+  assert.deepEqual([sent.status, sent.json], [200, { ok: true, planId, path: `/plans/${planId}` }]);
+  const again = await post(token, "kit-plan-send", { shareId, turn: 1, text: "한 번만 씁니다." });
+  assert.deepEqual([again.status, again.json], [409, { error: "STALE", message: KIT_PLAN_CHANGED }]);
+  assert.deepEqual((await get(token)).json.plans[0].waiting, [], "the Office has the turn");
+  // E12: 계획 승인 for the text read, then the final review's 수락.
+  report(2, { stage: "plan", message: "계획을 썼습니다.", plan: PLAN_DOC });
+  const toApprove = (await get(token)).json.plans[0].waiting[0];
+  assert.deepEqual([toApprove.stage, toApprove.plan], ["plan", { ...PLAN_DOC, hash: sha256(PLAN_DOC.text) }]);
+  assert.equal((await post(token, "kit-plan-approve", { shareId, turn: 2, hash: toApprove.plan.hash })).status, 200);
+  report(3, { stage: "review", message: "최종 리뷰입니다.", review: REVIEW_DOC });
+  const toReview = (await get(token)).json.plans[0].waiting[0];
+  assert.deepEqual([toReview.stage, toReview.review, toReview.actions], ["review", REVIEW_DOC, { send: false, approve: false, review: true }]);
+  assert.equal((await post(token, "kit-plan-review", { shareId, turn: 3, verdict: "accept" })).status, 200);
+  const s = kitPlans.plan({ member: pl }, planId).shares[0];
+  assert.deepEqual([s.approval.mac, s.verdict.verdict, s.verdict.mac], [MAC_NAME, "accept", MAC_NAME]);
+  assert.deepEqual(s.messages.filter((m) => m.author === "pl").map((m) => [m.kind, m.mac]), [["answer", MAC_NAME], ["approve", MAC_NAME], ["accept", MAC_NAME]]);
+
+  // The PL connects another Mac: the old Mac's link is told so on every one of these routes, even with no field.
+  const next = pairMac(store, pl, "새 Mac");
+  for (const [route, res] of [["kit-plans", await get(token)], ...await Promise.all(["kit-plan-send", "kit-plan-approve", "kit-plan-review"].map(async (r) => [r, await post(token, r, {})]))])
+    assert.deepEqual([res.status, res.json], [403, { error: "NOT_YOUR_MAC", message: NOT_YOUR_MAC }], route);
+  assert.equal((await get(next.token(be))).json.plans[0].id, planId);
+
+  const bare = await startTestHub(t, {});
+  const m = bare.store.acceptInvite(bare.store.bootstrapAdmin(), "mac").member;
+  const r = bare.store.addRepo(m, "app-x", "git@github.example.com:team/app-x.git");
+  const bareToken = pairMac(bare.store, m, "Mac").token(r);
+  assert.equal((await bare.api("GET", "/api/link/story/kit-plans", { token: bareToken, protocol: "3" })).status, 404);
+  for (const route of ["kit-plan-send", "kit-plan-approve", "kit-plan-review"])
+    assert.equal((await bare.api("POST", `/api/link/story/${route}`, { token: bareToken, protocol: "3", body: {} })).status, 404, route);
 });
 
 test("kitVerdictText speaks the kit's words", () => {
