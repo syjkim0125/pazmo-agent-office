@@ -3,35 +3,35 @@
   "base": "e8c50f7",
   "examples": {
     "E1": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E2": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E3": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E4": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E5": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E6": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E7": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E8": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E9": {
@@ -73,7 +73,7 @@
         "E7",
         "E8"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "551d79d"
       ],
