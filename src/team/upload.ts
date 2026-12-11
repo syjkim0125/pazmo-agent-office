@@ -379,7 +379,7 @@ export function uploadLink(cfg: HubLinkConfig, call: typeof hubCall = uploadCall
 }
 
 /** A failed Hub call as the command's error: the Hub's own code and sentence; a link the Hub ended is UPLOAD_LINK. */
-function hubFailure(error: unknown): OfficeError {
+export function hubFailure(error: unknown): OfficeError {
   if (error instanceof OfficeError) return error;
   const { status, code } = (isObject(error) ? error : {}) as Record<string, unknown>;
   const message = error instanceof Error ? error.message : String(error);
@@ -525,12 +525,12 @@ export async function runUpload(o: {
 /**
  * Why the Hub ended this Mac's link, asked only after a 401: the upload route answers a link of a released or
  * replaced Mac with NOT_YOUR_MAC (the Hub's own sentence) before reading any body, so an empty one is sent. Null when
- * the Hub says nothing more (any other ended link).
+ * the Hub says nothing more (any other ended link). `team plan` asks the same (kit-plan.ts).
  */
-async function retiredMac(cfg: HubLinkConfig, error: unknown): Promise<OfficeError | null> {
+export async function retiredMac(cfg: HubLinkConfig, error: unknown, call: typeof hubCall = uploadCall): Promise<OfficeError | null> {
   if ((isObject(error) ? error : {}).status !== 401) return null;
   try {
-    await uploadCall(cfg, "POST", "/api/link/story/upload", {}, HUB_STORY_PROTOCOL);
+    await call(cfg, "POST", "/api/link/story/upload", {}, HUB_STORY_PROTOCOL);
   } catch (second) {
     const { status, code } = (isObject(second) ? second : {}) as Record<string, unknown>;
     if (status === 403 && code === "NOT_YOUR_MAC") return hubFailure(second);

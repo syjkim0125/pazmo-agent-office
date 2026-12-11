@@ -390,6 +390,11 @@ PLIST_EOF
 #     pazmo-hub-finish; --guide prints them). They run in the Office container, which must be on, with its hub
 #     connection, repos and GitHub login. The Story and Task files go to it on standard input; the PL's approval record
 #     stays on this Mac, in ~/.pazmo/approvals, and goes to it on standard input for each run.
+#   ~/.pazmo/bin/pazmo-office team plan start|projects|status|answer|approve|review [options] [--text <file> | --text -]
+#     The PL's kit plans on the hub, which the PL's claude runs (its guide pazmo-hub-upload; team plan --guide prints
+#     it): start one from the conversation, list the projects one may start in, show the PL's plans and what waits on
+#     the PL, and send the PL's answer, plan approval or final review. They run in the Office container too, on its hub
+#     connection; the PL's words go to it byte for byte on standard input.
 BREW="\${PAZMO_BREW_PREFIX:-/opt/homebrew}"
 PROFILE=__NAME__
 CONTAINER=__NAME__
@@ -410,7 +415,12 @@ usage() {
   echo "사용법: ~/.pazmo/bin/pazmo-office mac disconnect | uninstall" >&2
   echo "        ~/.pazmo/bin/pazmo-office team upload --story <Story.md> --tasks <tasks.json> [--project <프로젝트 이름 또는 id>]" >&2
   echo "        ~/.pazmo/bin/pazmo-office team finish --story <Story 번호>" >&2
-  echo "        ~/.pazmo/bin/pazmo-office team upload --guide | team finish --guide" >&2
+  echo "        ~/.pazmo/bin/pazmo-office team plan start --title <제목> --text <파일 또는 -> [--project <프로젝트 이름 또는 id>] [--direct]" >&2
+  echo "        ~/.pazmo/bin/pazmo-office team plan projects | team plan status" >&2
+  echo "        ~/.pazmo/bin/pazmo-office team plan answer --share <shareId> --turn <turn> --text <파일 또는 ->" >&2
+  echo "        ~/.pazmo/bin/pazmo-office team plan approve --share <shareId> --turn <turn> --hash <계획 hash>" >&2
+  echo "        ~/.pazmo/bin/pazmo-office team plan review --share <shareId> --turn <turn> --verdict accept|fix|redirect [--text <파일 또는 ->]" >&2
+  echo "        ~/.pazmo/bin/pazmo-office team upload --guide | team finish --guide | team plan --guide" >&2
   exit 2
 }
 
@@ -536,11 +546,70 @@ team_finish() {
   return "$CODE"
 }
 
+# team plan: the PL's kit plans on the hub (mac-upload-starts-kit-plan). The PL's words (the request, an answer, a note)
+# go to the Office byte for byte on standard input: the file --text names, or with --text - this command's own standard
+# input; without --text, none. Every other option goes to the Office as it came, which checks it; each is taken once.
+team_plan() {
+  if [ "\${1:-}" = --guide ]; then
+    [ $# -eq 1 ] || usage
+    office_on
+    office_docker exec "$CONTAINER" pazmo-office team plan --guide
+    return
+  fi
+  ACTION="\${1:-}"
+  case "$ACTION" in
+    start) TAKES=" --title --project --text " ;;
+    projects | status) TAKES=" " ;;
+    answer) TAKES=" --share --turn --text " ;;
+    approve) TAKES=" --share --turn --hash " ;;
+    review) TAKES=" --share --turn --verdict --text " ;;
+    *) usage ;;
+  esac
+  shift
+  TEXT="" SEEN=" " LEFT=$#
+  # What goes to the Office is put back on the argument list, in order, without --text.
+  while [ "$LEFT" -gt 0 ]; do
+    OPT="$1"
+    shift
+    LEFT=$((LEFT - 1))
+    case "$OPT" in --*) ;; *) usage ;; esac
+    case "$SEEN" in *" $OPT "*) usage ;; esac
+    SEEN="$SEEN$OPT "
+    if [ "$ACTION $OPT" = "start --direct" ]; then
+      set -- "$@" "$OPT"
+      continue
+    fi
+    case "$TAKES" in *" $OPT "*) ;; *) usage ;; esac
+    if [ "$LEFT" -lt 1 ] || [ -z "$1" ]; then usage; fi
+    if [ "$OPT" = --text ]; then TEXT="$1"; else set -- "$@" "$OPT" "$1"; fi
+    shift
+    LEFT=$((LEFT - 1))
+  done
+  if [ -n "$TEXT" ] && [ "$TEXT" != - ] && { [ ! -f "$TEXT" ] || [ ! -r "$TEXT" ]; }; then
+    refuse PLAN_TEXT "글 파일(--text)을 읽을 수 없습니다. 경로를 확인한 뒤 다시 실행하세요."
+  fi
+  office_on
+  case "$TAKES" in
+    *" --text "*) ;;
+    *)
+      office_docker exec "$CONTAINER" pazmo-office container plan "$ACTION" "$@"
+      return ;;
+  esac
+  if [ -z "$TEXT" ]; then
+    office_docker exec -i "$CONTAINER" pazmo-office container plan "$ACTION" "$@"
+  elif [ "$TEXT" = - ]; then
+    office_docker_input exec -i "$CONTAINER" pazmo-office container plan "$ACTION" "$@"
+  else
+    office_docker_input exec -i "$CONTAINER" pazmo-office container plan "$ACTION" "$@" <"$TEXT"
+  fi
+}
+
 case "\${1:-}" in
   team)
     case "\${2:-}" in
       upload) shift 2; team_upload "$@" ;;
       finish) shift 2; team_finish "$@" ;;
+      plan) shift 2; team_plan "$@" ;;
       *) usage ;;
     esac
     exit ;;

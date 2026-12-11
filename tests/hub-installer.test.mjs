@@ -160,11 +160,15 @@ case "$name" in
             # The image's guide: FAKE_LOG.guide.<upload|finish> when a test wrote one, else a small one of that name.
             g="$5"
             if [ -f "$FAKE_LOG.guide.$g" ]; then cat "$FAKE_LOG.guide.$g"; else printf -- '---\nname: pazmo-hub-%s\ndescription: test guide\n---\n# %s\n' "$g" "$g"; fi ;;
+          # team plan --guide prints the upload's guide (mac-upload-starts-kit-plan T3).
+          *" team plan --guide") printf -- '---\nname: pazmo-hub-upload\ndescription: test guide\n---\n# upload\n' ;;
+          # What the Office printed for the Mac command's team plan that sends no words.
+          *" container plan "*) if [ -n "\${FAKE_EXEC_OUT:-}" ]; then echo "$FAKE_EXEC_OUT"; fi ;;
         esac ;;
       "exec -i")
-        # What the Office printed for the Mac command's team upload or finish.
+        # What the Office printed for the Mac command's team upload, finish or plan.
         case "$*" in
-          *" container upload"* | *" container finish "*) if [ -n "\${FAKE_EXEC_OUT:-}" ]; then echo "$FAKE_EXEC_OUT"; fi ;;
+          *" container upload"* | *" container finish "* | *" container plan "*) if [ -n "\${FAKE_EXEC_OUT:-}" ]; then echo "$FAKE_EXEC_OUT"; fi ;;
         esac ;;
     esac ;;
 esac
@@ -814,12 +818,13 @@ const startFiles = (w) => [join(w.home, "Library", "LaunchAgents", `${START_LABE
 
 /** What a person types in a Mac terminal: `~/.pazmo/bin/pazmo-office <args>`, run as itself (its #!/bin/sh), with the
  * fake tools. Only this run's calls are kept. */
-function command(w, args, env = {}) {
+/** `input`: what the command gets on its standard input (a pipe); none (/dev/null) when it is not given. */
+function command(w, args, env = {}, input) {
   writeFileSync(w.log, "");
   return new Promise((resolve, reject) => {
     const child = spawn(commandPath(w), args, {
       cwd: "/",
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       timeout: 30_000,
       env: { PATH: `${join(w.root, "fakebin")}:/usr/bin:/bin`, HOME: w.home, PAZMO_BREW_PREFIX: w.prefix, FAKE_LOG: w.log, ...env },
     });
@@ -829,6 +834,10 @@ function command(w, args, env = {}) {
     child.stderr.setEncoding("utf8").on("data", (c) => (stderr += c));
     child.on("error", reject);
     child.on("close", (code) => resolve({ code, stdout, stderr, text: stdout + stderr }));
+    if (input !== undefined) {
+      child.stdin.on("error", () => {});
+      child.stdin.end(input);
+    }
   });
 }
 /** The Office on, started from the hub's image. */
@@ -1157,6 +1166,100 @@ test("T9: team finish keeps the PL's record on the Mac in ~/.pazmo/approvals, ha
   for (const args of [["team", "finish"].concat(["--story"]), ["team", "finish", "--story", "7", "--record", "/x"], ["team", "finish", "--guide", "--story", "7"]]) {
     const usage = await command(w, args, ON);
     assert.equal(usage.code, 2, args.join(" "));
+  }
+});
+
+// ---- mac-upload-starts-kit-plan T3: the PL's kit plans from the Mac ----
+
+const PLAN = "docker exec -i pazmo-office pazmo-office container plan";
+const PLAN_PLAIN = "docker exec pazmo-office pazmo-office container plan";
+
+test("mac-upload-starts-kit-plan T3: team plan hands the PL's words to the Office container on its standard input byte for byte, the rest as options, and prints what the Office answered", async (t) => {
+  const w = await installed(t);
+  const words = "쿠폰을 한 번에 발급하고 싶어요.\r\n\n- 남은 질문: 만료일 \"따옴표\" $HOME `x`\n";
+  const file = join(w.root, "요청 글.md");
+  writeFileSync(file, words);
+  const answer = '{"planId":"p-1","title":"쿠폰 발급","url":"https://hub.example.com/plans/p-1","already":false}';
+  const r = await command(w, ["team", "plan", "start", "--title", "쿠폰 발급 \"새\"", "--text", file, "--project", "팀 프로젝트", "--direct"], { ...ON, FAKE_EXEC_OUT: answer });
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.stdout, `${answer}\n`);
+  assert.deepEqual(w.docker(), ["docker container inspect --format {{.State.Running}} pazmo-office", `${PLAN} start --title 쿠폰 발급 "새" --project 팀 프로젝트 --direct`]);
+  assert.equal(w.input("docker"), words, "the file byte for byte");
+  assert.equal(w.calls().some((c) => /^(node|git|gh|claude) /.test(c)), false);
+
+  // --text -: this command's own standard input, byte for byte.
+  const piped = await command(w, ["team", "plan", "answer", "--share", "s-1", "--turn", "3", "--text", "-"], { ...ON, FAKE_EXEC_OUT: '{"ok":true}' }, words);
+  assert.equal(piped.code, 0, piped.text);
+  assert.deepEqual(w.docker().slice(1), [`${PLAN} answer --share s-1 --turn 3`]);
+  assert.equal(w.input("docker"), words);
+  // Without --text the Office gets nothing (수락 takes no words).
+  rmSync(`${w.log}.in.docker`);
+  const accept = await command(w, ["team", "plan", "review", "--share", "s-1", "--turn", "4", "--verdict", "accept"], ON);
+  assert.equal(accept.code, 0, accept.text);
+  assert.deepEqual(w.docker().slice(1), [`${PLAN} review --share s-1 --turn 4 --verdict accept`]);
+  assert.equal(existsSync(`${w.log}.in.docker`), false);
+  // The actions that take no words get no standard input.
+  for (const [args, sent] of [
+    [["status"], "status"],
+    [["projects"], "projects"],
+    [["approve", "--share", "s-1", "--turn", "2", "--hash", "f".repeat(64)], `approve --share s-1 --turn 2 --hash ${"f".repeat(64)}`],
+  ]) {
+    const plain = await command(w, ["team", "plan", ...args], { ...ON, FAKE_EXEC_OUT: '{"plans":[]}' });
+    assert.equal(plain.code, 0, plain.text);
+    assert.equal(plain.stdout, '{"plans":[]}\n');
+    assert.deepEqual(w.docker().slice(1), [`${PLAN_PLAIN} ${sent}`]);
+  }
+  // A refusal the Office prints is passed on with its exit status.
+  const refused = await command(w, ["team", "plan", "status"], { ...ON, FAKE_FAIL_IN: "container plan" });
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /fake docker failed/);
+  // The guide comes from the Office: the upload's.
+  const guide = await command(w, ["team", "plan", "--guide"], ON);
+  assert.equal(guide.code, 0, guide.text);
+  assert.match(guide.stdout, /^---\nname: pazmo-hub-upload\n/);
+  assert.deepEqual(w.docker().slice(1), ["docker exec pazmo-office pazmo-office team plan --guide"]);
+});
+
+test("mac-upload-starts-kit-plan T3: team plan refuses before sending anything: no Office on, a --text file it cannot read; an action or option it does not know, an option twice or without its value is the usage", async (t) => {
+  const w = await installed(t);
+  const file = join(w.root, "words.md");
+  writeFileSync(file, "x\n");
+  const sent = () => w.docker().some((c) => c.startsWith("docker exec"));
+  const json = (text) => JSON.parse(text.trim());
+  const off = await command(w, ["team", "plan", "start", "--title", "x", "--text", file], { FAKE_STATES: "pazmo-office=false" });
+  assert.equal(off.code, 1);
+  assert.equal(json(off.stderr).code, "OFFICE_OFF");
+  const offStatus = await command(w, ["team", "plan", "status"], { FAKE_STATES: "" });
+  assert.equal(json(offStatus.stderr).code, "OFFICE_OFF");
+  for (const missing of [join(w.root, "none.md"), w.root]) {
+    const noFile = await command(w, ["team", "plan", "answer", "--share", "s", "--turn", "1", "--text", missing], ON);
+    assert.equal(noFile.code, 1);
+    assert.equal(json(noFile.stderr).code, "PLAN_TEXT");
+    assert.match(json(noFile.stderr).error, /글 파일\(--text\)을 읽을 수 없습니다/);
+  }
+  assert.equal(sent(), false);
+  for (const args of [
+    ["team", "plan"],
+    ["team", "plan", "later"],
+    ["team", "plan", "start", "--title"],
+    ["team", "plan", "start", "--title", ""],
+    ["team", "plan", "start", "--title", "x", "--title", "y"],
+    ["team", "plan", "start", "--direct", "--direct"],
+    ["team", "plan", "start", "--text", file, "--text", file],
+    ["team", "plan", "start", "title"],
+    ["team", "plan", "status", "--project", "p"],
+    ["team", "plan", "projects", "--text", file],
+    ["team", "plan", "answer", "--direct"],
+    ["team", "plan", "approve", "--share", "s", "--turn", "1", "--hash", "h", "--text", file],
+    ["team", "plan", "review", "--verdict", "fix", "--note", "x"],
+    ["team", "plan", "--guide", "status"],
+    ["team", "plan", "status", "--guide"],
+    ["team", "plan", "status", "--data-dir", "/x"],
+  ]) {
+    const usage = await command(w, args, ON);
+    assert.equal(usage.code, 2, args.join(" "));
+    assert.match(usage.stderr, /team plan start --title <제목> --text <파일 또는 ->/);
+    assert.deepEqual(w.calls(), [], "a command it does not know touches nothing");
   }
 });
 
