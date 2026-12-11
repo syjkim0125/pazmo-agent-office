@@ -1,3 +1,14 @@
+# 2026-12-11 끝난 기획이 완료 칸에 남고, 7일 뒤 보관함으로 갑니다 ([Story](stories/kit-plans-done-archive.md), [최종 리뷰](stories/kit-plans-done-archive.review.md), [결정](stories/kit-plans-done-archive.decisions.md))
+
+- 수락·머지가 끝난 kit 기획이 보드에서 사라지지 않고 그 프로젝트의 완료 칸에 보입니다: 제목(기획 화면 링크), "완료", 레포마다 머지된 PR 링크("<레포> PR #<번호>"), PL. 옛 방식 Story와 함께 끝난 시각 최신순이고, 지금처럼 최근 5개 아래는 "이전 완료 보기"로 접힙니다. 끝난 시각은 마지막 수락과 마지막 머지 중 늦은 쪽입니다.
+- 끝난 지 7일이 지난 kit 기획과 옛 Story는 완료 칸에서 빠지고, 완료 칸 아래 "보관함 보기(<n>)"로 가는 새 보관함 페이지(`/archive`)에 프로젝트별 최신순으로 있습니다. 취소한 kit 기획은 바로 보관함에 "취소"로 갑니다. 머지가 실패한 기획은 지금처럼 기획 중 칸에 남습니다. 기록은 지우지 않습니다.
+- 내 할 일(`/me`)의 내가 쓰는 Story에 7일 안에 끝난 내 kit 기획이 "완료"로 보입니다.
+- 레포 몫의 최종 리뷰에서 수락 버튼 위 문장이 "수락하면 <레포>의 <기준 브랜치>에 바로 머지됩니다."입니다.
+- story-to-dev 0.5.3 `/story`(큰 작업, Epic)로 만들었습니다.
+- **확인:** QA 허브에서 E1~E10 모두 통과(QA 스크립트 69/69, 고친 뒤 다시 69/69). 전체 시험 2430/2435(Node 24, 건너뜀 1), 새로 깨짐 0, 기준 커밋에서도 실패 4. 타입 검사 경고 0. 보안 지적 없음. 리뷰 6건 중 1건 고침(보드는 보관함 수만 셈).
+- **남은 것:** 화면 읽기 프로그램으로 따라가 보기는 사람 몫. 실제 허브에서 보드가 뜨는 시간과 성공 지표("사라졌다"는 문의가 다시 없음)는 배포 뒤에 압니다. `/archive`에는 페이지 나눔이 없습니다. 회사 허브 배포는 머지 뒤 따로입니다.
+- **승인:** 사용자가 2026-12-11 최종 리뷰에 "고쳐서 수락(수 세기)"을 고른 뒤, 고친 결과를 보고 "수락"을 골랐습니다.
+
 # 2026-12-09 Office 이미지에 실리는 프로그램의 라이선스를 고지합니다 ([Story](stories/image-third-party-notices.md), [최종 리뷰](stories/image-third-party-notices.review.md), [결정](stories/image-third-party-notices.decisions.md))
 
 - `THIRD_PARTY_NOTICES.md`에 "Programs in the Office image" 절이 생겼습니다: Node.js(npm·corepack 포함), Yarn, Docker CLI, gh, codex-exec-server, Claude Code, gitleaks, opengrep마다 Dockerfile이 고정한 버전, 라이선스, 그 버전의 소스 링크, 이미지 안 위치. Codex 문장은 이미지가 codex-exec-server를 싣는다고 바르게 말하고, `LICENSING.md` 표에도 한 줄이 생겼습니다.
