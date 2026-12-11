@@ -388,9 +388,11 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
           const projects = board.board(actor, { mine: url.searchParams.get("mine") === "1", cancelled: url.searchParams.get("cancelled") === "1" });
           // kit-plans-done-archive: the Story board's 완료 column and its "보관함 보기(<n>)" (E1, E2, E7); /tasks has neither.
           const storyBoard = path !== "/tasks";
+          // Per project, how many plans and Stories /archive lists, counted without reading them (every board load).
           const archived = new Map<string, number>();
           if (storyBoard)
-            for (const x of [...board.archivedStories(), ...(c.kitPlans?.archivedPlans() ?? [])]) archived.set(x.project.id, (archived.get(x.project.id) ?? 0) + 1);
+            for (const counts of [board.archivedStoryCounts(), c.kitPlans?.archivedCounts() ?? new Map<string, number>()])
+              for (const [projectId, n] of counts) archived.set(projectId, (archived.get(projectId) ?? 0) + n);
           const v = {
             projects,
             plans: plans ? projects.flatMap((p) => plans.projectPlans(p.project.id)) : [],

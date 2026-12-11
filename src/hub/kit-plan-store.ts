@@ -249,6 +249,11 @@ const ON_BOARD = `(p.state NOT IN ('done','cancelled') OR (p.state='done' AND EX
 const FINISHED_AT = `MAX(
   COALESCE((SELECT MAX(e.at) FROM hub_kit_plan_events e WHERE e.plan_id=p.id AND e.kind=p.state AND e.share_id IS NULL),p.updated_at),
   COALESCE((SELECT MAX(json_extract(s.merge,'$.at')) FROM hub_kit_shares s WHERE s.plan_id=p.id AND json_extract(s.merge,'$.state')='merged'),0))`;
+/** Every finished plan (not ON_BOARD) as `p`, with its project's and PL's names and `finished_at` (FINISHED_AT). */
+const FINISHED_PLANS = `(SELECT p.*,j.name project_name,m.name pl_name,${FINISHED_AT} finished_at FROM hub_kit_plans p
+  JOIN hub_projects j ON j.id=p.project_id JOIN hub_members m ON m.id=p.pl_member_id WHERE NOT ${ON_BOARD}) p`;
+/** Of FINISHED_PLANS, the archive's (`archivedPlans`): cancelled, or finished at or before the cutoff `?` (now - DONE_SHOWN_MS). */
+const IN_ARCHIVE = "(p.state='cancelled' OR p.finished_at<=?)";
 
 const MESSAGES = {
   createForbidden: "프로젝트의 모든 레포 담당자만 새 Story를 만들 수 있습니다.",
@@ -844,9 +849,7 @@ export class KitPlanBoard {
    */
   #finished(where: string, ...args: Arg[]): FinishedKitPlan[] {
     const rows = this.#all<NamedPlanRow & { finished_at: number }>(
-      `SELECT * FROM (SELECT p.*,j.name project_name,m.name pl_name,${FINISHED_AT} finished_at FROM hub_kit_plans p
-       JOIN hub_projects j ON j.id=p.project_id JOIN hub_members m ON m.id=p.pl_member_id WHERE NOT ${ON_BOARD}) p
-       WHERE ${where} ORDER BY p.finished_at DESC,p.id`,
+      `SELECT * FROM ${FINISHED_PLANS} WHERE ${where} ORDER BY p.finished_at DESC,p.id`,
       ...args,
     );
     const repos = new Map<string, FinishedKitPlan["repos"]>();
@@ -885,7 +888,19 @@ export class KitPlanBoard {
    * A done plan with a failed merge is not here (F7, E4). Read only: nothing is moved or deleted (E6).
    */
   archivedPlans(): FinishedKitPlan[] {
-    return this.#finished("(p.state='cancelled' OR p.finished_at<=?)", this.#now() - DONE_SHOWN_MS);
+    return this.#finished(IN_ARCHIVE, this.#now() - DONE_SHOWN_MS);
+  }
+  /**
+   * How many plans `archivedPlans` lists per project id (projects with none are absent), counted in one query without
+   * reading the plans: the board's "보관함 보기(<n>)" on every load.
+   */
+  archivedCounts(): Map<string, number> {
+    return new Map(
+      this.#all<{ project_id: string; n: number }>(
+        `SELECT p.project_id,COUNT(*) n FROM ${FINISHED_PLANS} WHERE ${IN_ARCHIVE} GROUP BY p.project_id`,
+        this.#now() - DONE_SHOWN_MS,
+      ).map((r) => [r.project_id, r.n]),
+    );
   }
 
   // ---- The PL's Office: the repo-split step (D4).

@@ -82,6 +82,9 @@ export type BoardProject = { project: ProjectView; stories: BoardStory[] };
 export const DONE_SHOWN_MS = 7 * 24 * 60 * 60 * 1000;
 /** Whether something that finished at `finishedAt` belongs in the archive at `now`: DONE_SHOWN_MS or longer ago. */
 export const doneArchived = (finishedAt: number, now: number): boolean => finishedAt <= now - DONE_SHOWN_MS;
+/** The archive's old-way Stories as `s` (`archivedStories`): done at or before the cutoff `?` (now - DONE_SHOWN_MS). */
+const ARCHIVED_STORIES = `FROM hub_stories s JOIN hub_projects j ON j.id=s.project_id JOIN hub_members m ON m.id=s.pl_member_id
+       WHERE s.state='done' AND s.updated_at<=?`;
 /**
  * When a done Story finished: its `updated_at`. Every write of `hub_stories.updated_at` also sets the state, and
  * nothing writes a done Story's row unless it leaves done, so on a done row it is the moment it became done (the same
@@ -853,8 +856,7 @@ export class StoryBoard {
   archivedStories(): ArchivedStory[] {
     return this.#all<{ id: string; number: number; title: string; project_id: string; project_name: string; pl_member_id: string; pl_name: string; updated_at: number }>(
       `SELECT s.id,s.number,s.title,s.project_id,j.name project_name,s.pl_member_id,m.name pl_name,s.updated_at
-       FROM hub_stories s JOIN hub_projects j ON j.id=s.project_id JOIN hub_members m ON m.id=s.pl_member_id
-       WHERE s.state='done' AND s.updated_at<=? ORDER BY s.updated_at DESC,s.number DESC`,
+       ${ARCHIVED_STORIES} ORDER BY s.updated_at DESC,s.number DESC`,
       this.#now() - DONE_SHOWN_MS,
     ).map((r) => ({
       id: r.id,
@@ -864,6 +866,18 @@ export class StoryBoard {
       pl: { id: r.pl_member_id, name: r.pl_name },
       finishedAt: r.updated_at,
     }));
+  }
+  /**
+   * How many Stories `archivedStories` lists per project id (projects with none are absent), counted in one query
+   * without reading the Stories: the board's "보관함 보기(<n>)" on every load.
+   */
+  archivedStoryCounts(): Map<string, number> {
+    return new Map(
+      this.#all<{ project_id: string; n: number }>(
+        `SELECT s.project_id,COUNT(*) n ${ARCHIVED_STORIES} GROUP BY s.project_id`,
+        this.#now() - DONE_SHOWN_MS,
+      ).map((r) => [r.project_id, r.n]),
+    );
   }
 
   /** Each member's open Task (claimed or failed), by member id: what the team page says they are on. */
