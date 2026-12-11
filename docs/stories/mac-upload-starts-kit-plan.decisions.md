@@ -47,3 +47,10 @@ D4. The Office link contract for T3: `POST /api/link/story/kit-plan-start` {proj
 - Kept true by: test "link API: kit-plan-start from the PL's current Mac; projects say where the member may start one (E3)…" in tests/hub-kit-plan-store.test.mjs
 
 ## Flags
+
+F1. E1 and E7 disagree on a Mac-started plan's split (raised by the T1 builder). E1's third bullet says the plan page shows
+"나누기 확인" and [이대로 시작] once the PL's Office proposes the split; E7 (S1, chosen by the person) says a Mac plan starts
+its first share with no [이대로 시작]. E1 was written before S1 was chosen. T1 built E7.
+- Options: (a) E1's bullet is replaced by E7: the page goes from 레포 나누기 straight to 레포별 kit 진행 (나누기 확인 only in
+  D3's edge case); (b) Mac plans wait at 나누기 확인, which drops S1/E7.
+- Blocks: QA of E1's "나누기 확인과 [이대로 시작]" bullet. Parks no task.
