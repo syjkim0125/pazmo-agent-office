@@ -8,6 +8,8 @@
  *    (`kit-split-result`): one line per repo, in order. A failed proposal is `failed` until the PL retries.
  * 2. `proposed`: the PL removes, adds and orders repos and confirms (이대로 시작). Each repo becomes a share with its
  *    executor: the repo's owner other than the PL, or the PL when 직접 수행 was on (E6) or the PL is its only owner.
+ *    A plan the PL's claude started from a Mac (`kit-plan-start`, mac-upload-starts-kit-plan S1) does not wait here:
+ *    the Hub starts the proposal as it came when it arrives, unless it names a repo the PL no longer owns.
  * 3. `running`: shares run one at a time in that order (E5). A share is one kit session in its repo, on the kit commit
  *    the plan started with (E7). The executor's Office leases it (`kit-share-next`, on its link for the share's repo),
  *    keeps the lease alive (`kit-share-heartbeat`), runs a turn whenever the share waits on the Office, and reports

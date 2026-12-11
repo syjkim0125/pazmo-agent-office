@@ -238,7 +238,7 @@ export function kitPlanPage(
       stateText = "취소됐습니다.";
       break;
   }
-  const head = `<section class="head"><p class="muted"><a href="/board">${esc(v.project.name)}</a> · 새 Story</p><h1>${esc(v.title)}</h1><p class="muted wrap">PL ${esc(v.pl.name)} · kit ${esc(v.kit.version)}${v.direct ? " · 직접 수행" : ""}</p>${stepsList(KIT_STEPS, step)}<p>${tonePill(planTone(v), kitPlanStateLabel(v.state, v.leased))} ${say(stateText)}</p>${macLine ? `<p>${say(macLine)}</p>` : ""}${alertLine(o.error)}<p class="muted"><a class="refresh" href="${esc(base)}">새로 고침</a><span class="live-note">저절로 업데이트</span></p></section>`;
+  const head = `<section class="head"><p class="muted"><a href="/board">${esc(v.project.name)}</a> · 새 Story</p><h1>${esc(v.title)}</h1><p class="muted wrap">PL ${esc(v.pl.name)} · kit ${esc(v.kit.version)}${v.direct ? " · 직접 수행" : ""}${v.macName === null ? "" : ` · Mac ${esc(v.macName)}의 claude에서 시작`}</p>${stepsList(KIT_STEPS, step)}<p>${tonePill(planTone(v), kitPlanStateLabel(v.state, v.leased))} ${say(stateText)}</p>${macLine ? `<p>${say(macLine)}</p>` : ""}${alertLine(o.error)}<p class="muted"><a class="refresh" href="${esc(base)}">새로 고침</a><span class="live-note">저절로 업데이트</span></p></section>`;
 
   // ---- The repo split: Office work, its failure, the proposal to confirm.
   const choiceOf = new Map(v.choices.map((c) => [c.repo.id, c]));

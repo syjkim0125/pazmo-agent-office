@@ -27,7 +27,7 @@ import {
   type KitWaitingOn,
 } from "./kit-plan-protocol.ts";
 import { HubError, type Link, type Member } from "./store.ts";
-import type { Actor, StoryBoard } from "./story-store.ts";
+import { NOT_YOUR_MAC_MESSAGE, type Actor, type StoryBoard } from "./story-store.ts";
 import { isObject } from "./story-protocol.ts";
 
 /** The kit new plans start on: `HubKit` in the Hub, a fake in tests. */
@@ -95,6 +95,11 @@ export type KitPlanView = {
   intent: string;
   /** 직접 수행: every share runs on the PL's Office (E6). */
   direct: boolean;
+  /**
+   * mac-upload-starts-kit-plan S3, E8: the name of the PL's Mac whose claude started the plan, as it was then; null for
+   * a plan started on the web's 새 Story.
+   */
+  macName: string | null;
   /** The kit every share of this plan runs on: the Hub's current kit when the plan started (E7). */
   kit: { version: string; commit: string };
   state: KitPlanState;
@@ -118,6 +123,8 @@ export type KitPlanCard = {
   title: string;
   project: { id: string; name: string };
   pl: { id: string; name: string };
+  /** The PL's Mac whose claude started the plan (S3, E8); null for a web plan. */
+  macName: string | null;
   state: KitPlanState;
   /** A live lease on the split step: the PL's Office is proposing now. */
   leased: boolean;
@@ -186,8 +193,12 @@ type PlanColumn = Exclude<keyof PlanRow, "id" | "revision" | "created_at" | "upd
  * each with its repo, base branch and executor as they were at 이대로 시작. Messages are every word of a share's kit
  * session (the kit's, the Office's own requests, the PL's), in `seq` order. The split step's lease lives on the plan
  * row, a share's on the share row; both are held by one Office instance (`holder`) and end after `leaseMs` without a
- * heartbeat. Events are what the success metrics count (split confirmed, session started, waiting on the PL, the PL's
- * answers and calls, accepted, merged).
+ * heartbeat. Events are what the success metrics count (created, with where it started; split confirmed, session
+ * started, waiting on the PL, the PL's answers and calls, accepted, merged).
+ *
+ * mac-upload-starts-kit-plan: a plan the PL's claude started through the Office's link has a row in `hub_kit_plan_macs`
+ * (none for a web plan): the PL's current Mac then, its name as it was, and the hash of the request (project, title,
+ * text, 직접 수행) that makes a resend of the same request find the first plan (E5).
  */
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS hub_kit_plans(id TEXT PRIMARY KEY,project_id TEXT NOT NULL REFERENCES hub_projects(id),pl_member_id TEXT NOT NULL REFERENCES hub_members(id),title TEXT NOT NULL,intent TEXT NOT NULL,direct INTEGER NOT NULL CHECK(direct IN (0,1)),kit_version TEXT NOT NULL,kit_commit TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('splitting','proposed','running','done','failed','cancelled')),revision INTEGER NOT NULL,proposal TEXT,failure TEXT,lease_id TEXT,leased_at INTEGER,heartbeat_at INTEGER,holder TEXT,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL);
@@ -195,6 +206,8 @@ CREATE TABLE IF NOT EXISTS hub_kit_shares(id TEXT PRIMARY KEY,plan_id TEXT NOT N
 CREATE INDEX IF NOT EXISTS hub_kit_shares_executor ON hub_kit_shares(executor_member_id,repo_id,stage);
 CREATE TABLE IF NOT EXISTS hub_kit_messages(share_id TEXT NOT NULL REFERENCES hub_kit_shares(id),seq INTEGER NOT NULL,turn INTEGER NOT NULL,author TEXT NOT NULL CHECK(author IN ('kit','office','pl')),kind TEXT NOT NULL,text TEXT NOT NULL,member_id TEXT REFERENCES hub_members(id),at INTEGER NOT NULL,PRIMARY KEY(share_id,seq));
 CREATE TABLE IF NOT EXISTS hub_kit_plan_events(id INTEGER PRIMARY KEY AUTOINCREMENT,plan_id TEXT NOT NULL REFERENCES hub_kit_plans(id),share_id TEXT REFERENCES hub_kit_shares(id),member_id TEXT REFERENCES hub_members(id),kind TEXT NOT NULL,detail TEXT,at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS hub_kit_plan_macs(plan_id TEXT PRIMARY KEY REFERENCES hub_kit_plans(id),mac_id TEXT NOT NULL REFERENCES hub_macs(id),mac_name TEXT NOT NULL,request_hash TEXT NOT NULL,created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS hub_kit_plan_macs_request ON hub_kit_plan_macs(request_hash);
 `;
 
 const FINISHED: readonly KitPlanState[] = ["done", "cancelled"];
@@ -209,9 +222,11 @@ const VERDICTS: readonly string[] = ["accept", "fix", "redirect"];
 const SHA = /^[0-9a-f]{40}$/;
 const LEASE_CLEARED = { lease_id: null, leased_at: null, heartbeat_at: null, holder: null } as const;
 const MY_PLANS_MAX = 20;
-const PLAN_SELECT = `SELECT p.*,j.name project_name,m.name pl_name FROM hub_kit_plans p
-  JOIN hub_projects j ON j.id=p.project_id JOIN hub_members m ON m.id=p.pl_member_id`;
-type NamedPlanRow = PlanRow & { project_name: string; pl_name: string };
+const PLAN_SELECT = `SELECT p.*,j.name project_name,m.name pl_name,k.mac_name FROM hub_kit_plans p
+  JOIN hub_projects j ON j.id=p.project_id JOIN hub_members m ON m.id=p.pl_member_id LEFT JOIN hub_kit_plan_macs k ON k.plan_id=p.id`;
+type NamedPlanRow = PlanRow & { project_name: string; pl_name: string; mac_name: string | null };
+/** A new plan's fields, as the web's 새 Story and the Office's link send them; each is checked, never coerced. */
+type PlanInput = { projectId: unknown; title: unknown; intent: unknown; direct: unknown };
 /** The accepted shares of plan `plan` (an SQL term) whose merge failed (F7): the PL retries them from the plan page, even after the plan is done. */
 const mergeFailedIn = (plan: string) =>
   `SELECT s.repo_name FROM hub_kit_shares s WHERE s.plan_id=${plan} AND s.stage='accepted' AND json_extract(s.merge,'$.state')='failed'`;
@@ -475,31 +490,75 @@ export class KitPlanBoard {
    * 직접 수행 (E6). The PL's Office then proposes the split.
    */
   createPlan(member: Member, input: { projectId: string; title: string; intent: string; direct: boolean }): { planId: string } {
+    return transaction(this.#db, () => ({ planId: this.#insertPlan(member, this.#planInput(member, input), { source: "web" }) }));
+  }
+
+  /**
+   * mac-upload-starts-kit-plan H1 (가), E1–E5: a new Story the PL's claude starts through the Office's link, by the web's
+   * rules (every repo of the project the PL's, a kit to start on) and the upload's Mac rule first: the link was minted
+   * by the member's current Mac (`mac`, from HubStore.currentMac); a connection-string link has none. The plan keeps
+   * that Mac's name (S3, E8) and starts its first share as soon as the split arrives (S1, E7). One plan per request:
+   * the same project, title, text and 직접 수행 sent again by the same PL answers the first plan (`already`), unless it
+   * was cancelled (E5).
+   */
+  startFromMac(l: Link, mac: { id: string; name: string } | null, input: PlanInput): { planId: string; title: string; already: boolean } {
     return transaction(this.#db, () => {
-      const project =
-        typeof input?.projectId === "string" ? this.#get<{ id: string }>("SELECT id FROM hub_projects WHERE id=?", input.projectId) : undefined;
-      if (!project) fail("NOT_FOUND", 404, "프로젝트를 찾을 수 없습니다.");
-      if (!this.#board.ownsProject(member.id, project.id)) fail("FORBIDDEN", 403, MESSAGES.createForbidden);
-      // A pasted tab or line break is a space: the split's packet takes no control characters in a title.
-      const title = typeof input.title === "string" ? input.title.replace(/[\x00-\x1f\x7f]/g, " ").trim() : "";
-      if (title.length < 1 || title.length > L.titleMax) invalid(`제목은 1~${L.titleMax}자로 적어 주세요.`);
-      const intent = typeof input.intent === "string" ? lf(input.intent).trim() : "";
-      if (intent.length < 1) invalid("하고 싶은 일을 적어 주세요.");
-      if (intent.includes("\u0000")) invalid("하고 싶은 일에 쓸 수 없는 글자가 들어 있습니다.");
-      if (bytes(intent) > L.intentBytes) invalid(MESSAGES.intentBytes);
-      if (typeof input.direct !== "boolean") invalid("직접 수행을 켜거나 끄세요.");
-      const kit = this.#kit.current();
-      if (!kit) fail("NO_KIT", 409, MESSAGES.noKit);
-      const id = randomUUID();
-      const now = this.#now();
-      this.#run(
-        `INSERT INTO hub_kit_plans(id,project_id,pl_member_id,title,intent,direct,kit_version,kit_commit,state,revision,created_at,updated_at)
-         VALUES (?,?,?,?,?,?,?,?,'splitting',1,?,?)`,
-        id, project.id, member.id, title, intent, input.direct ? 1 : 0, kit.version, kit.commit, now, now,
+      if (l.macId === null || mac === null || l.macId !== mac.id) fail("NOT_YOUR_MAC", 403, NOT_YOUR_MAC_MESSAGE);
+      const p = this.#planInput(l.member, input);
+      const requestHash = sha256(JSON.stringify([p.projectId, p.title, p.intent, p.direct]));
+      const prior = this.#get<{ id: string; title: string }>(
+        `SELECT p.id,p.title FROM hub_kit_plans p JOIN hub_kit_plan_macs k ON k.plan_id=p.id
+         WHERE p.pl_member_id=? AND k.request_hash=? AND p.state<>'cancelled' ORDER BY p.created_at DESC,p.id LIMIT 1`,
+        l.member.id, requestHash,
       );
-      this.#event(id, null, member.id, "created", JSON.stringify({ direct: input.direct, kitVersion: kit.version, kitCommit: kit.commit }));
-      return { planId: id };
+      if (prior) return { planId: prior.id, title: prior.title, already: true };
+      const id = this.#insertPlan(l.member, p, { source: "mac", mac: mac.name });
+      this.#run(
+        "INSERT INTO hub_kit_plan_macs(plan_id,mac_id,mac_name,request_hash,created_at) VALUES (?,?,?,?,?)",
+        id, mac.id, mac.name, requestHash, this.#now(),
+      );
+      return { planId: id, title: p.title, already: false };
     });
+  }
+  /**
+   * A new plan's fields as 새 Story checks them: the project, the member owning every repo of it (as before), the title,
+   * the text and 직접 수행 (E6).
+   */
+  #planInput(member: Member, input: PlanInput): { projectId: string; title: string; intent: string; direct: boolean } {
+    const project =
+      typeof input?.projectId === "string" ? this.#get<{ id: string }>("SELECT id FROM hub_projects WHERE id=?", input.projectId) : undefined;
+    if (!project) fail("NOT_FOUND", 404, "프로젝트를 찾을 수 없습니다.");
+    if (!this.#board.ownsProject(member.id, project.id)) fail("FORBIDDEN", 403, MESSAGES.createForbidden);
+    // A pasted tab or line break is a space: the split's packet takes no control characters in a title.
+    const title = typeof input.title === "string" ? input.title.replace(/[\x00-\x1f\x7f]/g, " ").trim() : "";
+    if (title.length < 1 || title.length > L.titleMax) invalid(`제목은 1~${L.titleMax}자로 적어 주세요.`);
+    const intent = typeof input.intent === "string" ? lf(input.intent).trim() : "";
+    if (intent.length < 1) invalid("하고 싶은 일을 적어 주세요.");
+    if (intent.includes("\u0000")) invalid("하고 싶은 일에 쓸 수 없는 글자가 들어 있습니다.");
+    if (bytes(intent) > L.intentBytes) invalid(MESSAGES.intentBytes);
+    if (typeof input.direct !== "boolean") invalid("직접 수행을 켜거나 끄세요.");
+    return { projectId: project.id, title, intent, direct: input.direct as boolean };
+  }
+  /**
+   * The plan on the kit the Hub runs now (D15), waiting for the PL's Office to propose the split; with no accepted kit
+   * yet it cannot start. Its `created` event says where it started (`source` web or mac, and the Mac's name).
+   */
+  #insertPlan(member: Member, p: { projectId: string; title: string; intent: string; direct: boolean }, source: { source: "web" } | { source: "mac"; mac: string }): string {
+    const kit = this.#kit.current();
+    if (!kit) fail("NO_KIT", 409, MESSAGES.noKit);
+    const id = randomUUID();
+    const now = this.#now();
+    this.#run(
+      `INSERT INTO hub_kit_plans(id,project_id,pl_member_id,title,intent,direct,kit_version,kit_commit,state,revision,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,'splitting',1,?,?)`,
+      id, p.projectId, member.id, p.title, p.intent, p.direct ? 1 : 0, kit.version, kit.commit, now, now,
+    );
+    this.#event(id, null, member.id, "created", JSON.stringify({ direct: p.direct, kitVersion: kit.version, kitCommit: kit.commit, ...source }));
+    return id;
+  }
+  /** Whether the PL's claude started the plan from a Mac (mac-upload-starts-kit-plan). */
+  #fromMac(planId: string): boolean {
+    return !!this.#get("SELECT 1 FROM hub_kit_plan_macs WHERE plan_id=?", planId);
   }
 
   /**
@@ -513,20 +572,28 @@ export class KitPlanBoard {
       if (row.state !== "proposed") wrongState();
       const split = this.#splitOf(row.project_id, shares);
       for (const s of split) if (!this.#ownsRepo(member.id, s.repo.id)) fail("FORBIDDEN", 403, `레포 ${s.repo.name}: ${MESSAGES.notOwner}`);
-      const now = this.#now();
-      split.forEach((s, i) => {
-        const executor = this.#executor(row, s.repo.id);
-        const first = i === 0;
-        this.#run(
-          `INSERT INTO hub_kit_shares(id,plan_id,position,repo_id,repo_name,base_branch,text,executor_member_id,stage,turn,cause,waiting_on,created_at,updated_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-          randomUUID(), row.id, i + 1, s.repo.id, s.repo.name, s.repo.baseBranch, s.text, executor.id,
-          first ? "starting" : "waiting", first ? 1 : 0, first ? "start" : null, first ? "office" : null, now, now,
-        );
-      });
-      this.#advancePlan(row, member.id, "split_confirmed", { state: "running" }, split.map((s) => s.repo.name).join(","));
+      this.#startShares(row, split, member.id, "split_confirmed");
       return { ok: true as const };
     });
+  }
+  /**
+   * A split becomes the plan's shares in its order, each with its repo's base branch and executor fixed now; the first
+   * starts and the plan runs. `kind` is the event: `split_confirmed` for the PL's 이대로 시작, `split_started` (no
+   * member) where the Hub started a Mac plan's proposal itself (S1, E7). Answers the plan's new revision.
+   */
+  #startShares(row: PlanRow, split: { repo: KitRepo; text: string }[], memberId: string | null, kind: "split_confirmed" | "split_started"): number {
+    const now = this.#now();
+    split.forEach((s, i) => {
+      const executor = this.#executor(row, s.repo.id);
+      const first = i === 0;
+      this.#run(
+        `INSERT INTO hub_kit_shares(id,plan_id,position,repo_id,repo_name,base_branch,text,executor_member_id,stage,turn,cause,waiting_on,created_at,updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        randomUUID(), row.id, i + 1, s.repo.id, s.repo.name, s.repo.baseBranch, s.text, executor.id,
+        first ? "starting" : "waiting", first ? 1 : 0, first ? "start" : null, first ? "office" : null, now, now,
+      );
+    });
+    return this.#advancePlan(row, memberId, kind, { state: "running" }, split.map((s) => s.repo.name).join(","));
   }
   /** A split as the project has it now: 1..sharesMax distinct repos of the project, each with one line. */
   #splitOf(projectId: string, shares: unknown): { repo: KitRepo; text: string }[] {
@@ -742,6 +809,7 @@ export class KitPlanBoard {
       title: row.title,
       intent: row.intent,
       direct: row.direct === 1,
+      macName: row.mac_name ?? null,
       kit: { version: row.kit_version, commit: row.kit_commit },
       state: row.state,
       revision: row.revision,
@@ -776,6 +844,7 @@ export class KitPlanBoard {
       title: row.title,
       project: { id: row.project_id, name: row.project_name },
       pl: { id: row.pl_member_id, name: row.pl_name },
+      macName: row.mac_name ?? null,
       state: row.state,
       leased: this.#live(row),
       current: current
@@ -866,14 +935,22 @@ export class KitPlanBoard {
       return { ok: true as const };
     });
   }
-  /** The proposal (repos of the project, in order, one line each) or the failure; the lease ends with it. */
+  /**
+   * The proposal (repos of the project, in order, one line each) or the failure; the lease ends with it. A plan the PL's
+   * claude started from a Mac does not wait for 이대로 시작 (S1, E7): the Hub starts the proposal as it came, unless it
+   * names a repo the PL no longer owns, which leaves it for the PL to confirm on the web like any plan.
+   */
   splitResult(l: Link, holder: string, planId: string, leaseId: string, revision: number, r: KitSplitResult): { ok: true; revision: number } {
     return transaction(this.#db, () => {
       const row = this.#heldSplit(l, holder, planId, leaseId);
       if (revision !== row.revision) stale();
       if (isObject(r) && r.kind === "proposal") {
-        const shares = this.#splitOf(row.project_id, r.shares).map((s) => ({ repoId: s.repo.id, text: s.text }));
-        return { ok: true as const, revision: this.#advancePlan(row, l.member.id, "proposal", { state: "proposed", proposal: JSON.stringify(shares), ...LEASE_CLEARED }) };
+        const split = this.#splitOf(row.project_id, r.shares);
+        const shares = split.map((s) => ({ repoId: s.repo.id, text: s.text }));
+        const proposed = this.#advancePlan(row, l.member.id, "proposal", { state: "proposed", proposal: JSON.stringify(shares), ...LEASE_CLEARED });
+        if (this.#fromMac(row.id) && split.every((s) => this.#ownsRepo(row.pl_member_id, s.repo.id)))
+          return { ok: true as const, revision: this.#startShares(this.#plan(row.id)!, split, null, "split_started") };
+        return { ok: true as const, revision: proposed };
       }
       if (isObject(r) && r.kind === "failed") {
         const reason = plText(r.reason, L.failureMax, `실패 이유는 1~${L.failureMax}자여야 합니다.`);

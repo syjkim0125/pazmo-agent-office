@@ -93,6 +93,8 @@ const ROUTES: Record<string, readonly Method[]> = {
   "/api/link/story/kit-share-report": ["POST"],
   "/api/link/story/kit-share-progress": ["POST"],
   "/api/link/story/kit-share-merged": ["POST"],
+  // mac-upload-starts-kit-plan: a kit plan the PL's claude starts from the PL's current Mac (H1 (가)).
+  "/api/link/story/kit-plan-start": ["POST"],
 };
 const STORY_PREFIX = "/api/link/story/";
 /** Routes a Hub without a plan board does not have: they answer 404 like a Hub from before them. */
@@ -103,10 +105,13 @@ const KIT_ROUTES = new Set(["/api/link/story/kit", "/api/link/story/kit-files"])
 const KIT_PLAN_ROUTES = new Set([
   "/api/link/story/kit-split-next", "/api/link/story/kit-split-heartbeat", "/api/link/story/kit-split-result",
   "/api/link/story/kit-share-next", "/api/link/story/kit-share-heartbeat", "/api/link/story/kit-share-report",
-  "/api/link/story/kit-share-progress", "/api/link/story/kit-share-merged",
+  "/api/link/story/kit-share-progress", "/api/link/story/kit-share-merged", "/api/link/story/kit-plan-start",
 ]);
-/** Routes that answer a link from a released or replaced Mac with NOT_YOUR_MAC instead of the plain 401. */
-const UPLOAD_ROUTES = new Set(["/api/link/story/upload", "/api/link/story/upload-bases", "/api/link/story/approve"]);
+/**
+ * Routes that answer a link from a released or replaced Mac with NOT_YOUR_MAC instead of the plain 401: the commands a
+ * person runs on a Mac (upload, result approval, starting a kit plan).
+ */
+const UPLOAD_ROUTES = new Set(["/api/link/story/upload", "/api/link/story/upload-bases", "/api/link/story/approve", "/api/link/story/kit-plan-start"]);
 const noRoute = (): never => {
   throw new HubError("NOT_FOUND", 404, "찾을 수 없는 경로입니다.");
 };
@@ -153,7 +158,14 @@ async function storyRoute(store: HubStore, board: StoryBoard, plans: PlanBoard |
       if (!files) throw new HubError("NOT_FOUND", 404, "허브가 받아들인 kit 커밋이 아닙니다.");
       return files;
     }
-    case "GET /api/link/story/projects": return { projects: board.projects(link) };
+    case "GET /api/link/story/projects":
+      // On a Hub with kit plans, `canPlan`: the member may start a kit plan in the project (every repo theirs, E3). Its
+      // absence tells a command that the Hub cannot start one from a Mac.
+      return {
+        projects: kitPlans
+          ? board.projects(link).map((p) => ({ ...p, canPlan: board.ownsProject(link.member.id, p.id) }))
+          : board.projects(link),
+      };
     case "GET /api/link/story/stories": return { stories: board.stories(link, query(url, "projectId")) };
     case "GET /api/link/story/story": return board.story(link, query(url, "id"));
     case "GET /api/link/story/inbox": return board.inbox(link);
@@ -239,6 +251,13 @@ async function storyRoute(store: HubStore, board: StoryBoard, plans: PlanBoard |
       return (kitPlans ?? noRoute()).progress(link, str(body, "holder"), str(body, "shareId"), str(body, "leaseId"), num(body, "turn"), body.stage as KitProgressStage);
     case "POST /api/link/story/kit-share-merged":
       return (kitPlans ?? noRoute()).merged(link, str(body, "holder"), str(body, "shareId"), str(body, "leaseId"), body.result as KitMergeResult);
+    case "POST /api/link/story/kit-plan-start": {
+      // The Mac rule comes before any field: the kit plan board checks the fields' types itself, never coerced.
+      const started = (kitPlans ?? noRoute()).startFromMac(link, store.currentMac(link.member.id), {
+        projectId: body.projectId, title: body.title, intent: body.intent, direct: body.direct,
+      });
+      return { ...started, path: `/plans/${started.planId}` };
+    }
   }
   return noRoute();
 }

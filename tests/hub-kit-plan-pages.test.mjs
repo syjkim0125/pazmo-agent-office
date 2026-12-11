@@ -626,6 +626,48 @@ test("F4: kit plans show on the board's 기획 중 column, in the PL's 확인할
   assert.ok(!(await w.get("/me", w.pl)).text.includes("내가 쓰는 Story"));
 });
 
+test("mac-upload-starts-kit-plan S3, E8, E7, E2: a plan the PL's claude started says Mac 기획 on the board and Mac <name>의 claude에서 시작 in its head; it runs without 이대로 시작", async (t) => {
+  const w = await world(t);
+  // The PL's Mac, paired as `mac connect` does; its link to app-fe (app-be has the PL's connection-string link).
+  const { deviceCode, userCode } = w.store.startMac(EVIL);
+  w.store.approveMac(w.pl.member, userCode);
+  const poll = w.store.pollMac(deviceCode);
+  const macFe = w.store.link(w.store.macLink(w.store.mac(poll.macToken), w.fe).token);
+  const start = (title, direct = false) =>
+    w.kitPlans().startFromMac(macFe, w.store.currentMac(w.pl.member.id), { projectId: w.projectId, title, intent: "쿠폰을 한 번에 발급하고 싶어요.", direct }).planId;
+  const id = start("Mac 기획 Story");
+  // E7: the split arrives and the first share starts: the page is on 레포별 kit 진행, with no 이대로 시작. (Each split
+  // here is proposed before the next plan starts: the PL's Office takes the oldest plan first.)
+  w.propose(id);
+  let text = await w.page(id);
+  assert.ok(text.includes('<li class="now" aria-current="step"><span class="sn">레포별 kit 진행</span></li>'));
+  assert.ok(!text.includes("이대로 시작</button>"));
+  assert.ok(!text.includes(`/plans/${id}/confirm`));
+  assert.ok(text.includes("1. app-be 레포 몫을 진행하고 있습니다."));
+  // The web plan still waits for 이대로 시작.
+  const web = w.create();
+  w.propose(web);
+  assert.ok((await w.page(web)).includes(">이대로 시작</button>"));
+  const head = `PL PL · kit 0.5.2 · Mac ${SAFE}의 claude에서 시작</p>`;
+  text = await w.page(id);
+  assert.ok(text.includes(`<p class="muted wrap">${head}`), "the head line, the Mac's name escaped");
+  assert.ok(!text.includes(EVIL));
+  assert.ok((await w.page(id, w.b)).includes(head), "every member reads it");
+  assert.ok(!(await w.page(web)).includes("claude에서 시작"), "a web plan says nothing of a Mac");
+  // The board: Mac 기획 on this plan's card, 웹 기획 on the web's, for every member.
+  for (const who of [w.pl, w.b]) {
+    const board = (await w.get("/board", who)).text;
+    assert.ok(board.includes(`<li class="scard draft"><p class="kind">Mac 기획</p><a class="stitle" href="/plans/${id}">Mac 기획 Story</a>`), who.member.name);
+    assert.ok(board.includes(`<li class="scard draft"><p class="kind">웹 기획</p><a class="stitle" href="/plans/${web}">쿠폰 발급</a>`), who.member.name);
+  }
+  // E2: 직접 수행 with the Mac line; every repo's Office is the PL's.
+  const direct = start("직접 수행 Story", true);
+  w.propose(direct);
+  text = await w.page(direct);
+  assert.ok(text.includes(`PL PL · kit 0.5.2 · 직접 수행 · Mac ${SAFE}의 claude에서 시작</p>`));
+  assert.equal(count(text, "실행 Office: PL Office"), 2);
+});
+
 test("F7: a failed merge of an accepted share stays on the board, in the PL's 확인할 것 and on /me as 머지 실패, even once the plan is done", async (t) => {
   const w = await world(t);
   const needs = (text) => /<section class="needs" aria-labelledby="needs">([\s\S]*?)<\/section>/.exec(text)?.[1] ?? "";

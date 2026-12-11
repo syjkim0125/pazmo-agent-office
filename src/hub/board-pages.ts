@@ -208,10 +208,13 @@ const planCard = (me: Member) => (x: PlanCard) =>
 
 /** The repo after a kit plan's title: the running share's, or the one whose merge failed (F7). */
 const kitRepo = kitCardRepo;
-/** A kit plan (F4): a draft in 기획 중 like a web plan, its word the running share's stage (or 머지 실패, F7), with that share's repo. */
+/**
+ * A kit plan (F4): a draft in 기획 중 like a web plan, its word the running share's stage (or 머지 실패, F7), with that
+ * share's repo. Its kind says where it started: 웹 기획, or Mac 기획 for one the PL's claude started (S3, E8).
+ */
 const kitPlanCard = (me: Member) => (x: KitPlanCard) => {
   const repo = kitRepo(x);
-  return `<li class="scard draft"><p class="kind">웹 기획</p><a class="stitle" href="/plans/${esc(x.id)}">${esc(x.title)}</a><p>${pill(kitCardWord(x), kitCardTone(me, x))}</p>${repo ? `<p class="sprog">${esc(repo)} 레포 몫</p>` : ""}<p class="speople"><span class="lead">${avatar(x.pl)}PL ${esc(x.pl.name)}</span></p></li>`;
+  return `<li class="scard draft"><p class="kind">${x.macName === null ? "웹 기획" : "Mac 기획"}</p><a class="stitle" href="/plans/${esc(x.id)}">${esc(x.title)}</a><p>${pill(kitCardWord(x), kitCardTone(me, x))}</p>${repo ? `<p class="sprog">${esc(repo)} 레포 몫</p>` : ""}<p class="speople"><span class="lead">${avatar(x.pl)}PL ${esc(x.pl.name)}</span></p></li>`;
 };
 
 /** One thing that waits on the viewer: its kind (rank, tone, word), why it waits and the link to where they act. */

@@ -585,6 +585,248 @@ test("cancel: the PL or an admin stops the plan; the Office's heartbeat says can
   assert.throws(() => w.kitPlans.cancel({ member: w.pl }, id, v.revision), code("STATE"));
 });
 
+/** Pairs a Mac for `member` the way `mac connect` does (start, allow, first poll); its links are minted from it. */
+function pairMac(store, member, name) {
+  const { deviceCode, userCode } = store.startMac(name);
+  store.approveMac(member, userCode);
+  const poll = store.pollMac(deviceCode);
+  assert.equal(poll.state, "approved");
+  const auth = store.mac(poll.macToken);
+  return { id: poll.macId, name, token: (repo) => store.macLink(auth, repo).token };
+}
+const MAC_NAME = "지수 <b>MacBook</b>";
+const NOT_YOUR_MAC = "이 Mac은 지금 연결된 내 Mac이 아닙니다. 지금 연결된 Mac에서 다시 실행하세요.";
+const CREATE_FORBIDDEN = "프로젝트의 모든 레포 담당자만 새 Story를 만들 수 있습니다.";
+const NO_KIT = "아직 kit를 받지 못했습니다. 허브가 kit 저장소를 확인하면 새 Story를 시작할 수 있습니다.";
+
+/**
+ * mac-upload-starts-kit-plan: the story fixture with a kit plan board and the PL's Mac, whose link to app-be the PL's
+ * claude starts plans through. B and C keep their connection-string links.
+ */
+function macWorld() {
+  const ctx = setup();
+  const kit = { now: K1, current: () => kit.now };
+  const kitPlans = new KitPlanBoard(ctx.db, ctx.board, kit, () => ctx.tick(0));
+  const { projectId } = ctx.board.createProject({ member: ctx.pl }, "쿠폰 개편", [{ repoId: ctx.be, baseBranch: "main" }, { repoId: ctx.fe, baseBranch: "develop" }]);
+  const mac = pairMac(ctx.store, ctx.pl, MAC_NAME);
+  const plBe = ctx.store.link(mac.token(ctx.be));
+  const links = { plBe, bFe: ctx.linkOf(ctx.b, ctx.fe), cBe: ctx.linkOf(ctx.c, ctx.be) };
+  const input = (o = {}) => ({ projectId, title: "쿠폰 발급", intent: "쿠폰을 한 번에 발급하고 싶어요.", direct: false, ...o });
+  const start = (o = {}, link = plBe, current = ctx.store.currentMac(ctx.pl.id)) => kitPlans.startFromMac(link, current, input(o));
+  const view = (id, who = ctx.pl) => kitPlans.plan({ member: who }, id);
+  const split = (id, shares = [{ repoId: ctx.be, text: "발급 API" }, { repoId: ctx.fe, text: "발급 버튼" }]) => {
+    const lease = kitPlans.splitNext(plBe, H);
+    assert.equal(lease.plan.id, id);
+    return kitPlans.splitResult(plBe, H, id, lease.leaseId, lease.revision, { kind: "proposal", shares });
+  };
+  const plans = () => ctx.db.prepare("SELECT COUNT(*) n FROM hub_kit_plans").get().n;
+  const events = (id) => ctx.db.prepare("SELECT kind,member_id,detail FROM hub_kit_plan_events WHERE plan_id=? ORDER BY id").all(id).map((e) => ({ ...e }));
+  return { ...ctx, kit, kitPlans, projectId, mac, links, input, start, view, split, plans, events };
+}
+
+test("H1 (가), E1: the PL's claude starts a kit plan through the current Mac's link; it keeps the Mac's name and says so in its created event (S3)", () => {
+  const w = macWorld();
+  const started = w.start();
+  assert.deepEqual(Object.keys(started).sort(), ["already", "planId", "title"]);
+  assert.equal(started.already, false);
+  assert.equal(started.title, "쿠폰 발급");
+  const v = w.view(started.planId);
+  assert.equal(v.state, "splitting");
+  assert.equal(v.intent, "쿠폰을 한 번에 발급하고 싶어요.");
+  assert.equal(v.direct, false);
+  assert.deepEqual(v.kit, K1);
+  assert.equal(v.macName, MAC_NAME);
+  assert.equal(w.view(started.planId, w.b).macName, MAC_NAME, "every member sees where it started");
+  assert.deepEqual(w.kitPlans.myPlans(w.pl.id).map((c) => [c.id, c.macName]), [[started.planId, MAC_NAME]]);
+  assert.deepEqual(w.kitPlans.projectPlans(w.projectId).map((c) => c.macName), [MAC_NAME]);
+  const [created] = w.events(started.planId);
+  assert.equal(created.kind, "created");
+  assert.equal(created.member_id, w.pl.id);
+  assert.deepEqual(JSON.parse(created.detail), { direct: false, kitVersion: K1.version, kitCommit: K1.commit, source: "mac", mac: MAC_NAME });
+  // A plan started on the web's 새 Story says web and has no Mac.
+  const web = w.kitPlans.createPlan(w.pl, w.input({ title: "웹 기획" })).planId;
+  assert.equal(w.view(web).macName, null);
+  assert.deepEqual(JSON.parse(w.events(web)[0].detail), { direct: false, kitVersion: K1.version, kitCommit: K1.commit, source: "web" });
+  // 직접 수행 (E2): every repo's Office is the PL's.
+  const direct = w.start({ direct: true });
+  assert.equal(direct.already, false);
+  assert.equal(w.view(direct.planId).direct, true);
+  assert.deepEqual(w.view(direct.planId).choices.map((c) => [c.executor.name, c.executor.pl]), [["PL", true], ["PL", true]]);
+});
+
+test("H1 (가), E4, E6: no plan from a link the current Mac did not mint, from a member who does not own every repo, or without a kit; the Hub's sentences", () => {
+  const w = macWorld();
+  const notYourMac = { code: "NOT_YOUR_MAC", status: 403, message: NOT_YOUR_MAC };
+  // A connection-string link has no Mac; the Mac rule comes before any field.
+  const byString = w.linkOf(w.pl, w.fe);
+  assert.equal(byString.macId, null);
+  assert.throws(() => w.kitPlans.startFromMac(byString, w.store.currentMac(w.pl.id), {}), notYourMac);
+  assert.throws(() => w.start({}, w.links.plBe, null), notYourMac);
+  // A live Mac that is not the member's newest (old data from before Macs replaced each other).
+  assert.throws(() => w.start({}, w.links.plBe, { id: "newer", name: "새 Mac" }), notYourMac);
+  // B owns app-fe only: B's own current Mac does not make B the project's PL.
+  const bMac = pairMac(w.store, w.b, "B Mac");
+  const bLink = w.store.link(w.store.pair(w.store.createLinkCode(w.b, w.fe), "https://github.example.com/team/app-fe").token);
+  assert.equal(bLink.macId, null);
+  w.store.revokeLink(w.b, bLink.id);
+  const bFe = w.store.link(bMac.token(w.fe));
+  assert.throws(() => w.start({}, bFe, w.store.currentMac(w.b.id)), { code: "FORBIDDEN", status: 403, message: CREATE_FORBIDDEN });
+  // No kit accepted yet.
+  w.kit.now = null;
+  assert.throws(() => w.start(), { code: "NO_KIT", status: 409, message: NO_KIT });
+  w.kit.now = K1;
+  assert.throws(() => w.start({ projectId: "00000000-0000-4000-8000-000000000000" }), code("NOT_FOUND"));
+  assert.throws(() => w.start({ direct: "yes" }), code("INVALID"));
+  assert.throws(() => w.start({ title: 7 }), code("INVALID"));
+  assert.throws(() => w.start({ intent: " \n " }), code("INVALID"));
+  assert.throws(() => w.start({ intent: "가".repeat(KIT_PLAN_LIMITS.intentBytes) }), (e) => e.code === "INVALID" && /64KB/.test(e.message));
+  assert.equal(w.plans(), 0, "no refusal left a plan");
+  assert.equal(w.db.prepare("SELECT COUNT(*) n FROM hub_kit_plan_macs").get().n, 0);
+});
+
+test("E5: the same request sent again answers the first plan; a cancelled one does not count; another text, title or 직접 수행 is another plan", () => {
+  const w = macWorld();
+  const first = w.start();
+  const again = w.start();
+  assert.deepEqual(again, { planId: first.planId, title: "쿠폰 발급", already: true });
+  // The same request as the Hub keeps it: the title's spaces and the text's line ends do not make it another one.
+  assert.equal(w.start({ title: " 쿠폰 발급 ", intent: "쿠폰을 한 번에 발급하고 싶어요.\r\n" }).planId, first.planId);
+  assert.equal(w.plans(), 1);
+  assert.equal(w.events(first.planId).filter((e) => e.kind === "created").length, 1);
+  // A resend while the plan runs still answers it.
+  w.split(first.planId);
+  assert.equal(w.start().planId, first.planId);
+  const others = [w.start({ intent: "다른 일" }), w.start({ title: "다른 제목" }), w.start({ direct: true })];
+  assert.equal(new Set([first.planId, ...others.map((o) => o.planId)]).size, 4);
+  assert.ok(others.every((o) => o.already === false));
+  // A web plan with the same words is not a resend.
+  const web = w.kitPlans.createPlan(w.pl, w.input({ title: "웹에서 먼저" })).planId;
+  assert.notEqual(w.start({ title: "웹에서 먼저" }).planId, web);
+  // Cancelled: the same request starts a new plan, and a resend of that answers the new one.
+  w.kitPlans.cancel({ member: w.pl }, first.planId, w.view(first.planId).revision);
+  const fresh = w.start();
+  assert.equal(fresh.already, false);
+  assert.notEqual(fresh.planId, first.planId);
+  assert.deepEqual(w.start(), { planId: fresh.planId, title: "쿠폰 발급", already: true });
+  // From the PL's next Mac too: the request is the PL's, whichever Mac sends it again.
+  const next = pairMac(w.store, w.pl, "새 Mac");
+  assert.equal(w.store.link(w.mac.token(w.be)), null, "the old Mac's links stopped");
+  assert.equal(w.start({}, w.store.link(next.token(w.be)), w.store.currentMac(w.pl.id)).planId, fresh.planId);
+});
+
+test("S1, E7: a Mac plan starts its first share as soon as the PL Office's split arrives, in the proposed order; a web plan waits for 이대로 시작", () => {
+  const w = macWorld();
+  const id = w.start().planId;
+  const result = w.split(id);
+  const v = w.view(id);
+  assert.equal(result.revision, v.revision, "the Office learns the plan's revision");
+  assert.equal(v.state, "running");
+  assert.deepEqual(v.proposal, [{ repoId: w.be, text: "발급 API" }, { repoId: w.fe, text: "발급 버튼" }]);
+  assert.deepEqual(
+    v.shares.map((s) => [s.position, s.repo.name, s.text, s.stage, s.turn, s.waitingOn, s.executor.name]),
+    [[1, "app-be", "발급 API", "starting", 1, "office", "C"], [2, "app-fe", "발급 버튼", "waiting", 0, null, "B"]],
+  );
+  assert.deepEqual(v.actions, { confirm: false, retry: false, cancel: true });
+  // Nobody pressed 이대로 시작: the Hub started it, with no member on the event.
+  assert.deepEqual(w.events(id).map((e) => [e.kind, e.member_id, e.detail]).slice(1), [
+    ["split_leased", w.pl.id, H], ["proposal", w.pl.id, null], ["split_started", null, "app-be,app-fe"],
+  ]);
+  assert.throws(() => w.kitPlans.confirmSplit(w.pl, id, v.revision, [{ repoId: w.fe, text: "x" }]), code("STATE"));
+  // The first share's executor's Office takes it.
+  assert.equal(w.kitPlans.shareNext(w.links.cBe, H).share.repo.name, "app-be");
+  // 직접 수행 (E2): every share on the PL's Office.
+  const direct = w.start({ direct: true }).planId;
+  w.split(direct, [{ repoId: w.fe, text: "발급 버튼" }]);
+  assert.deepEqual(w.view(direct).shares.map((s) => [s.repo.name, s.stage, s.executor.name, s.executor.pl]), [["app-fe", "starting", "PL", true]]);
+  // A web plan waits at 나누기 확인 as before.
+  const web = w.kitPlans.createPlan(w.pl, w.input({ title: "웹 기획" })).planId;
+  w.split(web);
+  assert.equal(w.view(web).state, "proposed");
+  assert.deepEqual(w.view(web).shares, []);
+  assert.equal(w.view(web).actions.confirm, true);
+  assert.equal(w.events(web).some((e) => e.kind === "split_started"), false);
+});
+
+test("S1: a Mac plan whose proposal names a repo the PL no longer owns waits for the PL's 이대로 시작, which says why", () => {
+  const w = macWorld();
+  const id = w.start().planId;
+  w.store.removeOwner(w.admin, w.fe, w.pl.id);
+  w.split(id);
+  const v = w.view(id);
+  assert.equal(v.state, "proposed");
+  assert.deepEqual(v.shares, []);
+  assert.equal(v.actions.confirm, true);
+  assert.throws(
+    () => w.kitPlans.confirmSplit(w.pl, id, v.revision, [{ repoId: w.be, text: "발급 API" }, { repoId: w.fe, text: "발급 버튼" }]),
+    (e) => e.code === "FORBIDDEN" && /레포 app-fe: PL이 담당자가 아닌 레포는 넣을 수 없습니다/.test(e.message),
+  );
+  w.kitPlans.confirmSplit(w.pl, id, v.revision, [{ repoId: w.be, text: "발급 API" }]);
+  assert.equal(w.view(id).state, "running");
+  assert.deepEqual(w.events(id).filter((e) => e.kind === "split_confirmed" || e.kind === "split_started").map((e) => [e.kind, e.member_id]), [["split_confirmed", w.pl.id]]);
+});
+
+test("link API: kit-plan-start from the PL's current Mac; projects say where the member may start one (E3); a replaced Mac's link is NOT_YOUR_MAC (E4); absent without kit plans", async (t) => {
+  const kit = { now: K1, current: () => kit.now };
+  let kitPlans;
+  const hub = await startTestHub(t, { kitPlans: (db, board, clock) => (kitPlans = new KitPlanBoard(db, board, kit, clock)) });
+  const { store, board } = hub;
+  const admin = store.acceptInvite(store.bootstrapAdmin(), "mac").member;
+  const join = (name) => store.acceptInvite(store.createInvite(admin, name), name).member;
+  const pl = join("PL"), b = join("B");
+  const be = store.addRepo(admin, "app-be", "git@github.example.com:team/app-be.git");
+  const fe = store.addRepo(admin, "app-fe", "git@github.example.com:team/app-fe.git");
+  for (const [m, r] of [[pl, be], [pl, fe], [b, fe]]) store.addOwner(admin, r, m.id);
+  const { projectId } = board.createProject({ member: pl }, "쿠폰 개편", [{ repoId: be, baseBranch: "main" }, { repoId: fe, baseBranch: "develop" }]);
+  const { projectId: feOnly } = board.createProject({ member: b }, "버튼", [{ repoId: fe, baseBranch: "main" }]);
+  const mac = pairMac(store, pl, MAC_NAME);
+  const token = mac.token(be);
+  const bToken = store.pair(store.createLinkCode(b, fe), "https://github.example.com/team/app-fe").token;
+  const start = (tk, body, protocol = "3") => hub.api("POST", "/api/link/story/kit-plan-start", { token: tk, protocol, body });
+  const body = (o = {}) => ({ projectId, title: "쿠폰 발급", intent: "쿠폰을 한 번에 발급하고 싶어요.", direct: false, ...o });
+
+  const listed = async (tk) => (await hub.api("GET", "/api/link/story/projects", { token: tk, protocol: "3" })).json.projects.map((p) => [p.name, p.canPlan]);
+  assert.deepEqual(await listed(token), [["버튼", true], ["쿠폰 개편", true]]);
+  assert.deepEqual(await listed(bToken), [["버튼", true], ["쿠폰 개편", false]]);
+
+  const res = await start(token, body());
+  assert.equal(res.status, 200, res.text);
+  assert.deepEqual(res.json, { planId: res.json.planId, title: "쿠폰 발급", already: false, path: `/plans/${res.json.planId}` });
+  assert.equal(kitPlans.plan({ member: pl }, res.json.planId).macName, MAC_NAME);
+  const again = await start(token, body());
+  assert.deepEqual(again.json, { ...res.json, already: true });
+  assert.deepEqual([(await start(token, body({ direct: "no" }))).status, (await start(token, body({ direct: "no" }))).json.error], [400, "INVALID"]);
+  assert.equal((await start(token, body(), "2")).status, 426);
+  // B's connection-string link: not a Mac.
+  const byString = await start(bToken, body({ projectId: feOnly }));
+  assert.deepEqual([byString.status, byString.json], [403, { error: "NOT_YOUR_MAC", message: NOT_YOUR_MAC }]);
+  // B's own Mac: not the owner of every repo of the project.
+  store.revokeLink(b, store.link(bToken).id);
+  const bMacToken = pairMac(store, b, "B Mac").token(fe);
+  const notOwner = await start(bMacToken, body());
+  assert.deepEqual([notOwner.status, notOwner.json], [403, { error: "FORBIDDEN", message: CREATE_FORBIDDEN }]);
+  assert.equal((await start(bMacToken, body({ projectId: feOnly }))).status, 200, "B owns every repo of 버튼");
+  kit.now = null;
+  const noKit = await start(token, body({ title: "kit 없음" }));
+  assert.deepEqual([noKit.status, noKit.json], [409, { error: "NO_KIT", message: NO_KIT }]);
+  kit.now = K1;
+  // The PL connects another Mac: the old Mac's link is told so, before any field is read; any other dead link is a 401.
+  const next = pairMac(store, pl, "새 Mac");
+  const old = await start(token, {});
+  assert.deepEqual([old.status, old.json], [403, { error: "NOT_YOUR_MAC", message: NOT_YOUR_MAC }]);
+  assert.equal((await hub.api("GET", "/api/link/story/projects", { token, protocol: "3" })).status, 401);
+  assert.equal((await start("x".repeat(43), {})).status, 401);
+  assert.equal((await start(next.token(be), body())).json.planId, res.json.planId, "the same request from the new Mac");
+
+  const bare = await startTestHub(t, {});
+  const m = bare.store.acceptInvite(bare.store.bootstrapAdmin(), "mac").member;
+  const r = bare.store.addRepo(m, "app-x", "git@github.example.com:team/app-x.git");
+  const bareToken = bare.store.pair(bare.store.createLinkCode(m, r), "https://github.example.com/team/app-x").token;
+  bare.board.createProject({ member: m }, "x", [{ repoId: r, baseBranch: "main" }]);
+  assert.equal((await bare.api("POST", "/api/link/story/kit-plan-start", { token: bareToken, protocol: "3", body: {} })).status, 404);
+  const [project] = (await bare.api("GET", "/api/link/story/projects", { token: bareToken, protocol: "3" })).json.projects;
+  assert.equal("canPlan" in project, false, "a Hub that cannot start a plan from a Mac does not say canPlan");
+});
+
 test("kitVerdictText speaks the kit's words", () => {
   assert.equal(kitVerdictText("accept", ""), "수락");
   assert.equal(kitVerdictText("fix", "글자"), "고쳐서 수락: 글자");
