@@ -78,6 +78,30 @@ D8. `team plan` says the Hub's refusals as E4 and E13 word them, adding how to g
 - To reverse: cheap (sentences in src/team/kit-plan.ts)
 - Kept true by: tests "E4: the Hub's refusals in E4's sentences…", "E4: a Hub without the routes says so…" and "E10–E13: …" in tests/team-kit-plan.test.mjs
 
+D9. The request claude uploads on "허브에 올려줘" (stored with the plan, read by teammates and the repos' kit sessions) has H2 (가)'s parts as named parts: 무엇을 왜 만드는지, 정한 것, 뺀 것, 남은 질문, and a kit plan file of the conversation under a heading naming its path; when claude left anything out, its last line is "대화에 있던 <뺀 것의 종류>는 이 글에서 뺐습니다."          Status: proposed
+- Chosen: only what the conversation said; tokens, passwords, API keys, secrets, connection details and personal data (phone numbers, email and home addresses, ID or account numbers, customer records) left out; the last line names the kinds left out, never the values, and only when something was left out; at most 64KB
+- Instead of: a free summary with no named parts; the "뺐습니다" line on every request (noise on most plans); naming each item left out (hints at the value)
+- Because: H2 (가) names these parts and asks claude to say what it left out; E6 (no token, password or connection detail in the request)
+- You would notice it is wrong if: a Mac plan's "처음에 적은 하고 싶은 일" shows a token, a password or an address with a login, or a request with something left out has no "뺐습니다" line
+- To reverse: cheap (the guide; plans already started keep their text)
+- Kept true by: test "T4, S4b, E1–E4, E6, E10–E13, H2: the guide makes "허브에 올려줘" start a kit plan at once…" in tests/team-kit-plan.test.mjs (the guide's words; what claude writes is the QA's to see)
+
+D10. claude sends the PL's word only to a `waiting` entry it showed in this conversation from `team plan status`, with that entry's share, turn and plan hash as shown, and does not read the status again between the PL's word and sending it; after STALE or STATE it shows the status again and sends nothing until the PL answers what it now shows          Status: proposed
+- Chosen: the PL's words unchanged on standard input through a quoted here-document (`--text -`, nothing written to a file on the Mac); 계획 승인 only on "승인" or a plain approval of that plan, the final review only on one of the three calls; a draft claude wrote goes only after the PL says to send that text; anything unclear (which repo or plan, whether it is an approval, which call) is asked
+- Instead of: reading the status right before sending and sending to the newest turn (the PL's word would go to a question the PL never saw); sending the word again by itself after STALE; a temporary file for the words (left on the Mac)
+- Because: E6 (never a word the PL did not say, never changed), E13 (the same turn is never recorded twice), D7 (`--text -`)
+- You would notice it is wrong if: the plan page shows a PL answer "Mac <이름>에서" under a kit question the conversation never showed, or a word recorded after "그사이 기획이 바뀌었습니다." that the PL did not say again
+- To reverse: cheap (the guide)
+- Kept true by: tests "T4, E1–E3, E10–E13: the guide's own command lines…" and "T4, S4b, E1–E4, E6, E10–E13, H2: …" in tests/team-kit-plan.test.mjs
+
+D11. `team upload` stays in the guide only as its last section, "`team upload`, run by hand", with its Task file format and error codes, which its unchanged refusals point to (`team upload --guide`); "허브에 올려줘" never runs it or writes its Task file, also on a Hub too old for kit plans          Status: proposed
+- Chosen: on PLAN_HUB_OLD claude passes on E4's 옛 허브 sentence and shows the request it wrote for the PL to paste into the Hub web's 새 Story; the guide's description names only `team plan`
+- Instead of: dropping team upload's reference from the guide (its refusals "`pazmo-office team upload --guide`의 모양대로 고친 뒤" would point at nothing); a separate guide for team upload (a second skill claude could pick on "허브에 올려줘"); falling back to team upload on an old Hub (S4a, declined)
+- Because: S4b, Unchanged (`team upload` and its refusal sentences), Operability (a rolled-back Hub sends the PL to 새 Story)
+- You would notice it is wrong if: claude answers "허브에 올려줘" with a Story number or a tasks.json, or `team upload --guide` no longer shows the Task file format
+- To reverse: cheap (the guide)
+- Kept true by: test "guide prints the file format" in tests/hub-upload-office.test.mjs; test "T4, S4b, …" in tests/team-kit-plan.test.mjs
+
 ## Flags
 
 F1. E1 and E7 disagree on a Mac-started plan's split (raised by the T1 builder). E1's third bullet says the plan page shows

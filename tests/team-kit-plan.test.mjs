@@ -1,7 +1,7 @@
 // docs/stories/mac-upload-starts-kit-plan.md, T3: `team plan`, which the PL's claude runs on the PL's Mac. A real TLS Hub
 // with kit plans, the PL's Mac as `mac connect` leaves it (the Mac link and the repo link that Mac minted) and
 // `runPlan` over real link calls: starting a kit plan (E1–E5), the PL's plans and what waits on the PL (E10), and the
-// PL's answer, 계획 승인 and final review (E11–E13).
+// PL's answer, 계획 승인 and final review (E11–E13). T4: the guide claude follows there, run by its own command lines.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
@@ -297,4 +297,145 @@ test("container plan: the PL's words come on standard input byte for byte, only 
   await assert.rejects(planFromMac("answer", { share: "s" }, new Readable({ read() { assert.fail("not read"); } }), { root: "/data", plan }), refused("ARGUMENT"));
   await assert.rejects(planFromMac("answer", { share: "s", turn: "1" }, Readable.from([Buffer.alloc(1024 * 1024 + 1, 0x61)]), { root: "/data", plan }), refused("PLAN_TEXT", "답은 1~4000자"));
   assert.equal(seen.length, 2);
+});
+
+// T4: the guide claude reads on the PL's Mac (skills/pazmo-hub-upload/SKILL.md, what `team plan --guide` prints).
+
+/** The guide's `team plan` command lines (after its front matter): those in its sh blocks and in its inline code, as argument lists. */
+function guideCommands(guideText) {
+  const text = guideText.slice(guideText.indexOf("\n---\n", 4) + 5);
+  const lines = [
+    ...text.split("\n").map((l) => l.trim()),
+    ...[...text.matchAll(/`(~\/\.pazmo\/bin\/pazmo-office team plan [^`]*)`/g)].map((m) => m[1]),
+  ].filter((l) => l.startsWith("~/.pazmo/bin/pazmo-office team plan ") && !l.includes("<action>") && !l.endsWith(" --guide"));
+  return lines.map((line) => {
+    const heredoc = line.endsWith(" <<'PAZMO_TEXT_END'");
+    const body = line.slice("~/.pazmo/bin/pazmo-office team plan ".length).replace(/ <<'PAZMO_TEXT_END'$/, "");
+    const args = [...body.matchAll(/'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2]);
+    // The PL's words go on standard input through the here-document, never in an option.
+    assert.equal(args.includes("--text"), heredoc, line);
+    if (heredoc) assert.equal(args[args.indexOf("--text") + 1], "-", line);
+    return { line, args };
+  });
+}
+
+test("T4, E1–E3, E10–E13: the guide's own command lines start a kit plan, show what waits and send the PL's answer, 계획 승인 and each final review call", async (t) => {
+  const w = await world(t);
+  const run = (args, input) =>
+    new Promise((resolve) => {
+      const child = execFile(process.execPath, [cli, "team", "plan", ...args, "--data-dir", w.data], { encoding: "utf8" }, (error, stdout, stderr) =>
+        resolve({ code: error ? error.code : 0, stdout, stderr }),
+      );
+      child.stdin.end(input ?? "");
+    });
+  const commands = guideCommands(readFileSync(guide, "utf8"));
+  const keyOf = (args) => (args[0] === "review" ? `review ${args[args.indexOf("--verdict") + 1]}` : args[0]);
+  const byKey = new Map();
+  for (const { line, args } of commands) {
+    // A command the guide writes twice is written the same way.
+    if (byKey.has(keyOf(args))) assert.deepEqual(args, byKey.get(keyOf(args)), line);
+    byKey.set(keyOf(args), args);
+  }
+  assert.deepEqual([...byKey.keys()].sort(), ["answer", "approve", "projects", "review accept", "review fix", "review redirect", "start", "status"]);
+  /** The guide's line for `key` with its placeholders filled, run as claude runs it; its JSON answer. */
+  const guided = async (key, values = {}, input = "") => {
+    const args = byKey.get(key).map((a) => (a in values ? values[a] : a));
+    assert.deepEqual(args.filter((a) => /^<.*>$/.test(a)), [], `${key}: every placeholder filled`);
+    const r = await run(args, input);
+    assert.equal(r.code, 0, `${key}: ${r.stderr}`);
+    return JSON.parse(r.stdout);
+  };
+
+  // E3: the projects; E1: the start, with the project's id as the guide writes it.
+  assert.deepEqual((await guided("projects")).projects.map((p) => p.id), [w.projectId]);
+  const started = await guided("start", { "<title>": "쿠폰 발급", "<project id>": w.projectId }, INTENT);
+  assert.deepEqual([started.title, started.url, started.already, started.project.name, started.direct], ["쿠폰 발급", `${w.h.hub.url}/plans/${started.planId}`, false, "쿠폰 개편", false]);
+  assert.equal(w.view(started.planId).intent, INTENT.replace(/\r\n?/g, "\n").trim());
+  // E5: the same line again (claude lost the answer) is the first plan.
+  assert.deepEqual(await guided("start", { "<title>": "쿠폰 발급", "<project id>": w.projectId }, INTENT), { ...started, already: true });
+
+  // E10, E11: what waits, then the PL's answer as the PL said it.
+  const { shareId, report } = running(w, started.planId);
+  report(1, { stage: "talking", message: "Q1. 쿠폰은 몇 번 쓰나요?" });
+  const asked = (await guided("status")).plans[0].waiting[0];
+  assert.deepEqual([asked.shareId, asked.turn, asked.messages], [shareId, 1, ["Q1. 쿠폰은 몇 번 쓰나요?"]]);
+  const at = (turn, more = {}) => ({ "<shareId>": shareId, "<turn>": String(turn), ...more });
+  const sent = await guided("answer", at(asked.turn), "한 번만 씁니다.\n");
+  assert.deepEqual(sent, { ok: true, planId: started.planId, url: started.url });
+  // E13: the same turn again changes nothing and says the guide's sentence.
+  const again = await run(byKey.get("answer").map((a) => at(1)[a] ?? a), "한 번만 씁니다.");
+  assert.equal(JSON.parse(again.stderr).code, "STALE");
+  assert.ok(JSON.parse(again.stderr).error.startsWith(KIT_PLAN_CHANGED));
+  assert.deepEqual((await guided("status")).plans[0].waiting, [], "nothing waits on the PL: the guide's 지금 PL의 답을 기다리는 것이 없습니다.");
+
+  // E12: 계획 승인 with the hash status showed, then each final review call.
+  report(2, { stage: "plan", message: "계획을 썼습니다.", plan: PLAN_DOC });
+  const plan = (await guided("status")).plans[0].waiting[0];
+  assert.deepEqual(await guided("approve", at(plan.turn, { "<plan.hash>": plan.plan.hash })), sent);
+  report(3, { stage: "review", message: "최종 리뷰입니다.", review: REVIEW_DOC });
+  assert.deepEqual(await guided("review fix", at(3), "버튼 글자를 키워 주세요."), sent);
+  report(4, { stage: "review", message: "고쳤습니다.", review: REVIEW_DOC });
+  assert.deepEqual(await guided("review redirect", at(4), "결제 화면부터 바꿉니다."), sent);
+  report(5, { stage: "review", message: "다시 썼습니다.", review: REVIEW_DOC });
+  assert.deepEqual(await guided("review accept", at(5)), sent);
+  const said = w.view(started.planId).shares[0].messages.filter((m) => m.author === "pl").map((m) => [m.kind, m.text, m.mac]);
+  assert.deepEqual(said, [
+    ["answer", "한 번만 씁니다.", MAC_NAME],
+    ["approve", "승인", MAC_NAME],
+    ["fix", "고쳐서 수락: 버튼 글자를 키워 주세요.", MAC_NAME],
+    ["redirect", "방향이 다름: 결제 화면부터 바꿉니다.", MAC_NAME],
+    ["accept", "수락", MAC_NAME],
+  ]);
+});
+
+test("T4, S4b, E1–E4, E6, E10–E13, H2: the guide makes \"허브에 올려줘\" start a kit plan at once and says what claude tells the PL, sends and never does", () => {
+  const text = readFileSync(guide, "utf8");
+  const [, front, body] = text.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
+  // The install line checks these two lines; the description is what makes claude pick the guide.
+  assert.match(front, /^name: pazmo-hub-upload\ndescription: \S[^\n]*$/);
+  const description = front.split("\n")[1].slice("description: ".length);
+  for (const part of ['"허브에 올려줘"', '"직접 수행으로 허브에 올려줘"', '"허브 기획 어떻게 됐어?"', '"승인"', '"수락"', "team plan start", "team plan status", "team plan answer"])
+    assert.ok(description.includes(part), `the description names ${part}`);
+  assert.ok(!description.includes("team upload"), "S4b: the description never sends claude to team upload");
+  assert.doesNotMatch(description, /: | #/, "a plain YAML scalar");
+  assert.ok([...description].length <= 1024);
+
+  // Compared with runs of white space as one space: the guide's lines are wrapped for reading.
+  const flat = (s) => s.replace(/\s+/g, " ");
+  const said = (part) => assert.ok(flat(body).includes(flat(part)), `the guide says ${part}`);
+  // S4b: always a kit plan; team upload only by hand.
+  said('"허브에 올려줘" never runs\n  `team upload` and never writes its Task file');
+  said('- Run `team upload` for "허브에 올려줘", also when the Hub cannot start a kit plan.');
+  // O1, E1: at once, then the line, title, address and the request as sent.
+  said("Do it at once: do not show the request first and do not ask whether to send it.");
+  said("허브에 기획을 시작했습니다.\n   제목: <title>\n   주소: <url>");
+  said("<the request, exactly as sent>");
+  // H2 (가): the request's parts, and what is left out of it.
+  for (const part of ["무엇을 왜 만드는지", "정한 것", "뺀 것", "남은 질문", "A kit plan file written in this conversation", "`대화에 있던 <뺀 것의 종류>는 이 글에서 뺐습니다.`"]) said(part);
+  said("Leave out every token, password, API key, secret,\n   connection detail");
+  // E2, E3: 직접 수행; the project asked once, only when several are left.
+  said("Add `--direct` only when the PL asked for 직접 수행");
+  said("ask the PL once, `어느 프로젝트에 올릴까요?`, with the names of the projects in the list");
+  said("- One project in the list: use it.");
+  // E4: the Hub's sentence passed on, for each refusal of E4.
+  said("Pass on the `error` sentence as it is");
+  for (const code of ["FORBIDDEN", "NO_KIT", "PLAN_HUB_OLD", "NOT_YOUR_MAC", "PLAN_PROJECT", "PLAN_TEXT", "STALE", "STATE", "OFFICE_OFF", "HUB_UNREACHABLE"]) said(`| \`${code}`);
+  for (const sentence of [CREATE_FORBIDDEN, NO_KIT.split(". ")[0], START_OLD_HUB.split(". ")[0], NOT_YOUR_MAC.split(". ")[0]]) said(sentence);
+  assert.ok(REPLY_OLD_HUB.includes("기획을 읽고 답하기를 모릅니다."));
+  said("기획을 읽고 답하기를 모릅니다.");
+  said("For a start, also show the request you wrote, for the PL to paste into the Hub web's **새 Story**.");
+  // E10–E13: what is shown, the PL's words unchanged, 보냈습니다, and E13's sentence.
+  said("in full and unchanged (no summary, no shortening, no translation)");
+  said("`지금 PL의 답을 기다리는 것이 없습니다.`");
+  said("tell the PL `보냈습니다.`");
+  said(`Tell the PL \`${KIT_PLAN_CHANGED}\`, run \`team plan status\``);
+  said("Do not run `status` again between the PL's word and sending it");
+  // E6.
+  for (const never of [
+    "- Send an answer, 계획 승인 or final review call the PL did not say, or change the PL's words.",
+    "- Press [이대로 시작], 다시 하기, 다시 시도 or [취소] for the PL",
+    "- Put a token, password, key, connection detail or personal data in the request.",
+    "- Install the kit or run its `/story` on this Mac for a Hub plan.",
+  ])
+    said(never);
 });

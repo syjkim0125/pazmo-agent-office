@@ -386,8 +386,9 @@ PLIST_EOF
 # stay.
 #   ~/.pazmo/bin/pazmo-office team upload --story <Story.md> --tasks <tasks.json> [--project <name or id>]
 #   ~/.pazmo/bin/pazmo-office team finish --story <Story number>
-#     The PL's hub upload and result approval, which the PL's claude runs (its guides pazmo-hub-upload and
-#     pazmo-hub-finish; --guide prints them). They run in the Office container, which must be on, with its hub
+#     The PL's hub upload of a Story in the older story-qa shape, which the PL runs by hand, and the result approval,
+#     which the PL's claude runs (--guide prints their guides: pazmo-hub-upload, whose last section is the upload's,
+#     and pazmo-hub-finish). They run in the Office container, which must be on, with its hub
 #     connection, repos and GitHub login. The Story and Task files go to it on standard input; the PL's approval record
 #     stays on this Mac, in ~/.pazmo/approvals, and goes to it on standard input for each run.
 #   ~/.pazmo/bin/pazmo-office team plan start|projects|status|answer|approve|review [options] [--text <file> | --text -]
