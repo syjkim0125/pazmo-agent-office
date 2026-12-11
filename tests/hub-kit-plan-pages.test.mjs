@@ -174,7 +174,7 @@ test("E2, E6: the PL removes, adds and orders repos and presses 이대로 시작
   assert.ok(text.includes(">이대로 시작</button>"));
   const other = await w.page(id, w.c);
   assert.ok(!other.includes(`/plans/${id}/confirm`));
-  assert.ok(other.includes(`<li><p><b>app-fe</b> · 실행 Office: 담당 B</p><div class="kittext">발급 버튼 ${SAFE}</div></li>`));
+  assert.ok(other.includes(`<li><p><b>app-fe</b> · 실행 Office: 담당 B</p><div class="kittext">발급 버튼 ${SAFE}</div><p>담당 B의 Mac이 허브에 연결돼 있지 않습니다. 시작하면 연결될 때까지 이 레포 몫은 기다립니다.</p></li>`));
 
   const form = hidden(text, `/plans/${id}/confirm`);
   const rows = (fields) => [["revision", form.revision], ["row", w.fe], ["row", w.be], ...fields];
@@ -466,6 +466,44 @@ test("E9: a share's executor with the Mac off says so on that repo's box, with t
   assert.ok(text.includes("담당 C의 Office에 app-be가 연결되지 않았습니다. 그 Mac의 Office에 이 레포를 연결해야 이어집니다."));
   w.linkOf(w.c, w.be);
   assert.ok((await w.page(id)).includes("담당 C의 Office가 가져가기를 기다립니다(보통 1분 안)."));
+});
+
+test("executor-mac-state E1, E2: before 이대로 시작, each repo says when its executor's Mac is off or never connected", async (t) => {
+  let skew = 0;
+  const w = await world(t, { storeNow: () => Date.now() + skew });
+  const id = w.create();
+  w.propose(id);
+  // C (app-be) has a Mac whose last beat was 5 minutes ago; B (app-fe) never connected one.
+  skew = -5 * 60_000;
+  const started = w.store.startMac("C의 Mac");
+  w.store.approveMac(w.c.member, started.userCode);
+  const mac = w.store.mac(w.store.pollMac(started.deviceCode).macToken);
+  w.store.macHeartbeat(mac, "idle", null);
+  skew = 0;
+  const none = "<p>담당 B의 Mac이 허브에 연결돼 있지 않습니다. 시작하면 연결될 때까지 이 레포 몫은 기다립니다.</p>";
+  const off = "<p>담당 C의 Mac이 꺼져 있습니다(마지막 확인 5분 전). 시작하면 켜질 때까지 이 레포 몫은 기다립니다.</p>";
+  let text = await w.page(id);
+  assert.ok(text.includes(`<p class="muted wrap">실행 Office: 담당 C</p>${off}</fieldset>`), "the PL's form row");
+  assert.ok(text.includes(`<p class="muted wrap">실행 Office: 담당 B</p>${none}</fieldset>`));
+  assert.ok(text.includes(">이대로 시작</button>"), "E2: the button stays whatever the Macs say");
+  // Others read the proposal with the same lines.
+  const other = await w.page(id, w.b);
+  assert.ok(other.includes(`<li><p><b>app-be</b> · 실행 Office: 담당 C</p><div class="kittext">발급 API</div>${off}</li>`));
+  assert.ok(other.includes(`<li><p><b>app-fe</b> · 실행 Office: 담당 B</p><div class="kittext">발급 버튼</div>${none}</li>`));
+  // E2: a Mac that is on says nothing.
+  w.store.macHeartbeat(mac, "working", null);
+  text = await w.page(id);
+  assert.ok(!text.includes("담당 C의 Mac"));
+  assert.ok(text.includes(none));
+  // 직접 수행: the PL's own Mac, said as the PL's.
+  const direct = w.create(true);
+  w.propose(direct);
+  assert.equal(count(await w.page(direct), "<p>PL의 Mac이 허브에 연결돼 있지 않습니다. 시작하면 연결될 때까지 이 레포 몫은 기다립니다.</p>"), 2);
+  // E2: pressing 이대로 시작 with B's Mac never connected starts the plan as before.
+  const form = hidden(text, `/plans/${id}/confirm`);
+  const res = await w.post(w.pl, `/plans/${id}/confirm`, [["revision", form.revision], ["row", w.be], ["row", w.fe], ["repo", w.be], ["repo", w.fe], [`text-${w.be}`, "API"], [`text-${w.fe}`, "버튼"], [`order-${w.be}`, "1"], [`order-${w.fe}`, "2"]]);
+  assert.equal(res.status, 303);
+  assert.equal(w.view(id).state, "running");
 });
 
 test("a stopped share says why and how to go on; 다시 하기 is the PL's; cancel stops the plan", async (t) => {
