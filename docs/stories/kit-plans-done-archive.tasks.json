@@ -73,8 +73,10 @@
         "E7",
         "E8"
       ],
-      "status": "todo",
-      "commits": [],
+      "status": "built",
+      "commits": [
+        "551d79d"
+      ],
       "note": "src/hub/board-pages.ts, a new page beside it, route in src/hub/server.ts with the same sign-in and setup gates as /board."
     },
     {
