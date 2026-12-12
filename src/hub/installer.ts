@@ -10,270 +10,93 @@ export type InstallerConfig = { officeCommit: string | null };
 const HUB = /^https:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?$/;
 const COMMIT = /^[0-9a-f]{40}$/;
 
-// POSIX sh. A person runs it as `curl -fsSL '<hub>/install.sh' | sh`, so the script is the shell's standard input:
-// everything is one function called on the last line (a download that stops early defines nothing runnable), and every
-// command that could read input gets /dev/null, a file or the terminal instead of the script. It never asks for
-// administrator rights.
-//
-// docs/stories/office-in-container.md (E1, T4): the Mac gets Colima and docker only. Office, claude, git and gh run in
-// the Office image on the Office's own Colima VM, with everything of the member's in one data volume (D5).
-const SCRIPT = `#!/bin/sh
-# Installs the Pazmo team Office on an Apple Silicon Mac and connects it to the team hub.
-#   curl -fsSL '@HUB@/install.sh' | sh
-# It needs no administrator rights. Everything is inside main, which is called on the last line.
-set -eu
+// The Mac's own Office files below are written with this Mac's names (QA's under PAZMO_QA_NAME and PAZMO_QA_LAUNCHCTL,
+// D21) in place of __NAME__, __AGENT_LABEL__ and __LAUNCHCTL__: by the install line (sed), and by the Office image for
+// the start script at login (macCommandFile, startScriptFile), so that both write the same bytes.
+const NAME = /^(pazmo-office|pazmo-qa(-[a-z0-9]{1,12})?)$/;
+const LAUNCHCTL = /^(launchctl|\/[A-Za-z0-9._/-]+)$/;
 
-main() {
-  HUB='@HUB@'
-  # The Office image of the commit this hub runs (empty: the hub names none).
-  COMMIT='@COMMIT@'
-  IMAGE='@IMAGE@'
-  RERUN="curl -fsSL '$HUB/install.sh' | sh"
-  BREW="\${PAZMO_BREW_PREFIX:-/opt/homebrew}"
+// sh functions of the install line and of the start script at login: the claude guides of the PL's hub upload and
+// result approval, from the Office container (office-in-container H5, T9; mac-upload-starts-kit-plan S5, E9). They use
+// the script's own office_docker and CONTAINER.
+const GUIDES = `sha256_of() {
+  shasum -a 256 "$1" </dev/null | cut -d ' ' -f 1
+}
 
-  # QA only (docs/stories/office-in-container.decisions.md D21). The PAZMO_QA_ settings run this line against a QA hub
-  # on a Mac that has an Office of its own, without reaching it. A person never sets one. Each refuses a value it cannot
-  # use before anything changes, and so does a PAZMO_QA_ name that is none of them. The ones the Office reads go into
-  # its container (QA_ENV); the Office hands them on to the containers it starts.
-  qa_refuse() {
-    echo "$1 cannot be used: $2" >&2
-    exit 1
-  }
-  # Whether $2 is not empty and made only of the characters $1 lists (spelt out: a range would follow the locale).
-  qa_chars() {
-    case "$2" in "" | *[!$1]*) return 1 ;; esac
-  }
-  LOWER=abcdefghijklmnopqrstuvwxyz
-  DIGITS=0123456789
-  for V in $(env | sed -n 's/^\\(PAZMO_QA_[A-Za-z0-9_]*\\)=.*/\\1/p'); do
-    case "$V" in
-      PAZMO_QA_NAME | PAZMO_QA_LAUNCHCTL | PAZMO_QA_IMAGE_REPOSITORY | PAZMO_QA_UPDATE_RETRY_SECONDS | \\
-        PAZMO_QA_CLAUDE_TOKEN_FILE | PAZMO_QA_GH_TOKEN_FILE | PAZMO_QA_NO_COMPANY_CA | PAZMO_QA_FAILING_CLAUDE | \\
-        PAZMO_QA_ENGINEER_MS) ;;
-      *) qa_refuse "$V" "it is no setting of this install line" ;;
-    esac
+# One claude guide for the PL's hub upload or result approval (H5): ~/.claude/skills/pazmo-hub-$1/SKILL.md as the
+# Office image prints it (team $1 --guide), so that the PL's claude runs ~/.pazmo/bin/pazmo-office for it. A guide
+# the install line or the start script wrote is brought up to date: beside it, .pazmo-managed holds the sha256 of what
+# was written (the guide's front matter stays at its first byte). Any other guide, or one reached through a link, is
+# the person's and stays.
+# 0: written. 1: not written. 2: the person's. 3: the same already.
+hub_guide() {
+  G="$HOME/.claude/skills/pazmo-hub-$1"
+  for P in "$HOME/.claude" "$HOME/.claude/skills" "$G" "$G/SKILL.md" "$G/.pazmo-managed"; do
+    if [ -L "$P" ]; then return 2; fi
   done
-  QA_ENV=""
-  # PAZMO_QA_LAUNCHCTL: an executable that stands in for launchctl (absolute path), so that no launchd job of this user
-  # is enabled, looked at or booted out.
-  LAUNCHCTL=launchctl
-  if [ -n "\${PAZMO_QA_LAUNCHCTL:-}" ]; then
-    case "$PAZMO_QA_LAUNCHCTL" in /*) ;; *) qa_refuse PAZMO_QA_LAUNCHCTL "it is an absolute path" ;; esac
-    if ! qa_chars "$LOWER$DIGITS"'ABCDEFGHIJKLMNOPQRSTUVWXYZ._/-' "$PAZMO_QA_LAUNCHCTL" || [ ! -f "$PAZMO_QA_LAUNCHCTL" ] ||
-      [ ! -x "$PAZMO_QA_LAUNCHCTL" ]; then
-      qa_refuse PAZMO_QA_LAUNCHCTL "it is an executable file whose path has only letters, digits, ., _, / and -"
+  if [ -e "$G/SKILL.md" ]; then
+    if [ ! -f "$G/SKILL.md" ] || [ "$(sha256_of "$G/SKILL.md")" != "$(sed -n 1p "$G/.pazmo-managed" 2>/dev/null </dev/null)" ]; then
+      return 2
     fi
-    LAUNCHCTL="$PAZMO_QA_LAUNCHCTL"
   fi
-  # PAZMO_QA_NAME: the Office VM (Colima profile), container, data volume and LaunchAgent label under a QA name, never
-  # pazmo-office. It needs a HOME that is not this user's own (everything this line writes under HOME lands there) and
-  # PAZMO_QA_LAUNCHCTL.
-  NAME=pazmo-office
-  AGENT_LABEL=com.pazmo.office.container
-  if [ -n "\${PAZMO_QA_NAME:-}" ]; then
-    case "$PAZMO_QA_NAME" in
-      pazmo-qa) ;;
-      pazmo-qa-*)
-        S="\${PAZMO_QA_NAME#pazmo-qa-}"
-        if ! qa_chars "$LOWER$DIGITS" "$S" || [ "\${#S}" -gt 12 ]; then
-          qa_refuse PAZMO_QA_NAME "it is pazmo-qa or pazmo-qa-<1 to 12 lowercase letters or digits>"
-        fi ;;
-      *) qa_refuse PAZMO_QA_NAME "it is pazmo-qa or pazmo-qa-<1 to 12 lowercase letters or digits>" ;;
-    esac
-    if [ "$LAUNCHCTL" = launchctl ]; then qa_refuse PAZMO_QA_NAME "it needs PAZMO_QA_LAUNCHCTL too"; fi
-    ACCOUNT_HOME="$(dscl . -read "/Users/$(id -un </dev/null)" NFSHomeDirectory 2>/dev/null </dev/null | sed -n 's/^NFSHomeDirectory: //p')"
-    if [ -z "$ACCOUNT_HOME" ] || [ "$(cd "$HOME" 2>/dev/null && pwd -P)" = "$(cd "$ACCOUNT_HOME" 2>/dev/null && pwd -P)" ]; then
-      qa_refuse PAZMO_QA_NAME "it needs a HOME other than this user's own"
-    fi
-    NAME="$PAZMO_QA_NAME"
-    AGENT_LABEL="com.$NAME.container"
-    QA_ENV="$QA_ENV -e PAZMO_QA_NAME=$NAME"
+  T="$HOME/.pazmo/guide.$$.tmp"
+  if ! office_docker exec "$CONTAINER" pazmo-office team "$1" --guide >"$T" 2>/dev/null </dev/null ||
+    [ "$(sed -n 1p "$T" </dev/null)" != --- ] || [ "$(sed -n 2p "$T" </dev/null)" != "name: pazmo-hub-$1" ]; then
+    rm -f "$T"
+    return 1
   fi
-  # PAZMO_QA_IMAGE_REPOSITORY: the Office images come from this repository (a QA registry) instead of ghcr.io.
-  if [ -n "\${PAZMO_QA_IMAGE_REPOSITORY:-}" ]; then
-    if ! qa_chars "$LOWER$DIGITS._/:-" "$PAZMO_QA_IMAGE_REPOSITORY" || ! printf '%s\\n' "$PAZMO_QA_IMAGE_REPOSITORY" |
-      LC_ALL=C grep -Eqx '((localhost|[a-z0-9-]+(\\.[a-z0-9-]+)+)(:[0-9]{1,5})?|[a-z0-9-]+:[0-9]{1,5})(/[a-z0-9]+([._-][a-z0-9]+)*)+'; then
-      qa_refuse PAZMO_QA_IMAGE_REPOSITORY "it is <registry host[:port]>/<path> in lowercase, without a tag, such as localhost:5000/pazmo-office"
-    fi
-    if [ -n "$COMMIT" ]; then IMAGE="$PAZMO_QA_IMAGE_REPOSITORY:$COMMIT"; fi
-    QA_ENV="$QA_ENV -e PAZMO_QA_IMAGE_REPOSITORY=$PAZMO_QA_IMAGE_REPOSITORY"
+  if [ -f "$G/SKILL.md" ] && cmp -s "$T" "$G/SKILL.md" </dev/null; then
+    rm -f "$T"
+    return 3
   fi
-  # PAZMO_QA_UPDATE_RETRY_SECONDS: the Office tries a change to the hub's version again after this many seconds.
-  if [ -n "\${PAZMO_QA_UPDATE_RETRY_SECONDS:-}" ]; then
-    case "$PAZMO_QA_UPDATE_RETRY_SECONDS" in
-      [123456789][0123456789] | [123456789][0123456789][0123456789] | [123456789][0123456789][0123456789][0123456789]) ;;
-      *) qa_refuse PAZMO_QA_UPDATE_RETRY_SECONDS "it is a whole number of seconds from 10 to 3600" ;;
-    esac
-    if [ "$PAZMO_QA_UPDATE_RETRY_SECONDS" -gt 3600 ]; then
-      qa_refuse PAZMO_QA_UPDATE_RETRY_SECONDS "it is a whole number of seconds from 10 to 3600"
-    fi
-    QA_ENV="$QA_ENV -e PAZMO_QA_UPDATE_RETRY_SECONDS=$PAZMO_QA_UPDATE_RETRY_SECONDS"
+  M="$G/.pazmo-managed.$$.tmp"
+  # The sidecar first: if the guide's own move then fails, a guide that was not there is simply written next time.
+  if mkdir -p "$G" && sha256_of "$T" >"$M" && mv -f "$M" "$G/.pazmo-managed" && mv -f "$T" "$G/SKILL.md"; then
+    return 0
   fi
-  # PAZMO_QA_CLAUDE_TOKEN_FILE and PAZMO_QA_GH_TOKEN_FILE: Claude 로그인 and GitHub 로그인 take the token in this file
-  # instead of the browser. It goes to the Office container on standard input, never in an argument.
-  qa_token_file() {
-    if [ -n "$2" ] && { [ ! -f "$2" ] || [ ! -r "$2" ]; }; then qa_refuse "$1" "it is a file this user can read"; fi
-  }
-  QA_CLAUDE_TOKEN_FILE="\${PAZMO_QA_CLAUDE_TOKEN_FILE:-}"
-  qa_token_file PAZMO_QA_CLAUDE_TOKEN_FILE "$QA_CLAUDE_TOKEN_FILE"
-  QA_GH_TOKEN_FILE="\${PAZMO_QA_GH_TOKEN_FILE:-}"
-  qa_token_file PAZMO_QA_GH_TOKEN_FILE "$QA_GH_TOKEN_FILE"
-  qa_flag() {
-    case "$2" in "" | 1) ;; *) qa_refuse "$1" "it is 1 or not set" ;; esac
-  }
-  # PAZMO_QA_NO_COMPANY_CA=1: no company certificate goes to the Office, as on a Mac whose keychain has none (E5).
-  QA_NO_COMPANY_CA="\${PAZMO_QA_NO_COMPANY_CA:-}"
-  qa_flag PAZMO_QA_NO_COMPANY_CA "$QA_NO_COMPANY_CA"
-  # PAZMO_QA_FAILING_CLAUDE=1: the Office's claude runs of a role are a stand-in that fails on purpose (E7).
-  qa_flag PAZMO_QA_FAILING_CLAUDE "\${PAZMO_QA_FAILING_CLAUDE:-}"
-  if [ -n "\${PAZMO_QA_FAILING_CLAUDE:-}" ]; then QA_ENV="$QA_ENV -e PAZMO_QA_FAILING_CLAUDE=1"; fi
-  # PAZMO_QA_ENGINEER_MS: the time limit of one Engineer run of a Task, so that a run over it shows sooner.
-  if [ -n "\${PAZMO_QA_ENGINEER_MS:-}" ]; then
-    case "$PAZMO_QA_ENGINEER_MS" in
-      [123456789][0123456789][0123456789][0123456789][0123456789] | \\
-        [123456789][0123456789][0123456789][0123456789][0123456789][0123456789]) ;;
-      *) qa_refuse PAZMO_QA_ENGINEER_MS "it is a whole number of milliseconds from 10000 to 600000" ;;
-    esac
-    if [ "$PAZMO_QA_ENGINEER_MS" -gt 600000 ]; then
-      qa_refuse PAZMO_QA_ENGINEER_MS "it is a whole number of milliseconds from 10000 to 600000"
-    fi
-    QA_ENV="$QA_ENV -e PAZMO_QA_ENGINEER_MS=$PAZMO_QA_ENGINEER_MS"
-  fi
+  rm -f "$T" "$M"
+  return 1
+}
 
-  # The Office's own VM, container and data volume. Its docker reads a configuration of its own, never ~/.docker (E8).
-  PROFILE="$NAME"
-  CONTAINER="$NAME"
-  VOLUME="$NAME-data"
-  COLIMA_HOME="$HOME/.colima"
-  DOCKER_CONFIG="$HOME/.pazmo/docker"
-  export COLIMA_HOME DOCKER_CONFIG
-  unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
-  SOCKET="unix://$COLIMA_HOME/$PROFILE/docker.sock"
-  CA="$HOME/.pazmo/company-ca.pem"
-  # What starts them again at login (E6).
-  AGENT="$HOME/Library/LaunchAgents/$AGENT_LABEL.plist"
-  START="$HOME/.pazmo/office-start.sh"
-  # The Mac's own command for this Office: disconnect, and remove it to roll back (T8).
-  MAC_COMMAND="$HOME/.pazmo/bin/pazmo-office"
-  # Dialogs read the terminal, because standard input is this script. With no terminal they read nothing.
-  TTY=/dev/tty
-  (exec </dev/tty) 2>/dev/null || TTY=/dev/null
-  # A dialog in the container gets a terminal only when there is one to give.
-  TERMINAL=-i
-  if [ "$TTY" = /dev/tty ]; then TERMINAL=-it; fi
+# The Mac connection stands whatever happens to the guides: each says how it went.
+hub_guides() {
+  hub_guide upload
+  case $? in
+    0) echo "claude용 허브 올리기 안내를 ~/.claude/skills/pazmo-hub-upload에 두었습니다" ;;
+    2) echo "claude용 허브 올리기 안내: 고친 안내가 있어 그대로 둡니다" ;;
+    3) echo "claude용 허브 올리기 안내는 이미 최신입니다" ;;
+    *) echo "claude용 허브 올리기 안내를 두지 못했습니다. ~/.pazmo/bin/pazmo-office team upload --guide로 볼 수 있습니다" ;;
+  esac
+  hub_guide finish
+  case $? in
+    0) echo "claude용 결과 승인 안내를 ~/.claude/skills/pazmo-hub-finish에 두었습니다" ;;
+    2) echo "claude용 결과 승인 안내: 고친 안내가 있어 그대로 둡니다" ;;
+    3) echo "claude용 결과 승인 안내는 이미 최신입니다" ;;
+    *) echo "claude용 결과 승인 안내를 두지 못했습니다. ~/.pazmo/bin/pazmo-office team finish --guide로 볼 수 있습니다" ;;
+  esac
+}
+`;
 
-  # One named step. When it fails, say which step and how to start over, and stop.
-  run_step() {
-    STEP="$1"
-    shift
-    echo "==> $STEP"
-    if ! "$@"; then
-      echo "" >&2
-      echo "[$STEP] 단계에서 멈췄습니다. 위의 메시지를 확인한 뒤 아래 명령으로 다시 실행하세요." >&2
-      echo "  $RERUN" >&2
-      exit 1
-    fi
-  }
-
-  # The Office VM's docker.
-  office_docker() {
-    "$BREW/bin/docker" --host "$SOCKET" "$@"
-  }
-
-  # A command in the Office VM, from / (the VM has no folder of this Mac to start in).
-  in_vm() {
-    (cd / && "$BREW/bin/colima" ssh --profile "$PROFILE" -- "$@")
-  }
-
-  # Chained with && on purpose: inside run_step the shell ignores set -e.
-  start_vm() {
-    "$BREW/bin/colima" start "$PROFILE" --vm-type vz --cpu 2 --memory 4 --disk 20 --mount none --activate=false \\
-      --ssh-config=false --ssh-agent=false --port-forwarder none </dev/null
-  }
-
-  # The company certificates an administrator or MDM put in this Mac's System keychain (D1), read again on every run.
-  # None is no error: a network that inspects no TLS needs none.
-  read_company_ca() {
-    mkdir -p "$HOME/.pazmo" || return 1
-    # QA only (D21): PAZMO_QA_NO_COMPANY_CA hands none on.
-    if [ -n "$QA_NO_COMPANY_CA" ]; then : >"$CA"; return; fi
-    security find-certificate -a -p /Library/Keychains/System.keychain >"$CA" 2>/dev/null </dev/null || : >"$CA"
-  }
-
-  # The VM's docker trusts them when it pulls the Office image and the sandbox image (D1); none removes them.
-  vm_ca() {
-    in_vm sudo sh -c 'set -e; t=$(mktemp); cat >"$t"; for r in ghcr.io docker.io registry-1.docker.io; do d=/etc/docker/certs.d/$r; if [ -s "$t" ]; then mkdir -p "$d"; install -m 0644 "$t" "$d/ca.crt"; else rm -f "$d/ca.crt"; fi; done; rm -f "$t"' <"$CA"
-  }
-
-  # The image of the hub's commit, pulled when the VM does not have it. Its tag is never replaced (D4) and the image
-  # names the commit it was built from (D3): an image under that tag that names another is refused.
-  get_image() {
-    if ! office_docker image inspect "$IMAGE" >/dev/null 2>&1 </dev/null; then
-      office_docker pull "$IMAGE" </dev/null || return 1
-    fi
-    BUILT="$(office_docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE" </dev/null)" || return 1
-    if [ "$BUILT" != "$COMMIT" ]; then
-      echo "Office 이미지가 허브의 Office 버전(\${COMMIT})으로 만든 이미지가 아닙니다." >&2
-      return 1
-    fi
-  }
-
-  # The certificates also go into the Office's data, for claude, git and gh in the container (D1, D5).
-  office_data_ca() {
-    office_docker volume create "$VOLUME" >/dev/null </dev/null &&
-      office_docker run --rm -i -v "$VOLUME:/home/node" "$IMAGE" pazmo-office container ca <"$CA"
-  }
-
-  # The Office container on this image: kept when it already runs it. Another version is replaced, but never under a
-  # Task (stop --team refuses while one runs); --hold keeps the container from starting its Office again before it stops.
-  office_on() {
-    NOW="$(office_docker container inspect --format '{{.Config.Image}} {{.State.Running}}' "$CONTAINER" 2>/dev/null </dev/null || true)"
-    case "$NOW" in
-      "$IMAGE true")
-        echo "Office가 이 버전으로 이미 켜져 있습니다."
-        return 0 ;;
-      *" true")
-        if ! office_docker exec "$CONTAINER" pazmo-office stop --team --hold >/dev/null </dev/null; then
-          echo "Office가 일하는 중이라 새 버전으로 바꾸지 않았습니다. 일이 끝난 뒤 설치 명령을 다시 실행하세요." >&2
-          return 1
-        fi
-        office_docker stop "$CONTAINER" >/dev/null </dev/null && office_docker rm "$CONTAINER" >/dev/null </dev/null || return 1 ;;
-      ?*)
-        office_docker rm "$CONTAINER" >/dev/null </dev/null || return 1 ;;
-    esac
-    # The VM's docker socket for the sandbox of each Task, with its group so the container's user can use it.
-    GID="$(in_vm stat -c %g /var/run/docker.sock </dev/null)" || return 1
-    case "$GID" in
-      "" | *[!0-9]*)
-        echo "Office VM의 docker 소켓을 확인하지 못했습니다." >&2
-        return 1 ;;
-    esac
-    office_docker run -d --name "$CONTAINER" --init --stop-timeout 30 --log-opt max-size=10m --log-opt max-file=3 \\
-      -v "$VOLUME:/home/node" -v /var/run/docker.sock:/run/docker.sock --group-add "$GID" $QA_ENV "$IMAGE" >/dev/null </dev/null
-  }
-
-  # At every login of this user, launchd runs a small script that starts the Office VM and the Office container again
-  # (E6, T7). The Mac has no node, so the script is sh. The LaunchAgent is the container Office's own, never the
-  # earlier Office's com.pazmo.office (that one is what E4 moves away). It is not loaded now: the Office is on already,
-  # and launchd reads it at the next login. Its own process group is left running, as the VM must be.
-  autostart() {
-    mkdir -p "$HOME/.pazmo" "$HOME/Library/LaunchAgents" || return 1
-    T="$START.$$.tmp"
-    # The names are this line's (QA's under PAZMO_QA_NAME, D21).
-    sed -e "s|__NAME__|$NAME|g" >"$T" <<'START_EOF'
-#!/bin/sh
+// The start script at login, ~/.pazmo/office-start.sh (office-in-container E6, T7; mac-upload-starts-kit-plan S5, E9).
+const START_SCRIPT = `#!/bin/sh
 # Pazmo Office at login: the LaunchAgent com.pazmo.office.container, which the hub's install line wrote, runs this to
 # start the Office's own Colima VM and the Office container on it. It makes nothing new: without the Office VM or the
-# Office container it only says so, and the install line makes them again.
+# Office container it only says so, and the install line makes them again. Once the Office container is on, it puts
+# what that Office has for this Mac in place, as the install line does: the Mac's command ~/.pazmo/bin/pazmo-office,
+# this script, and the claude guides of the hub upload and the result approval (a guide the person changed stays).
+# So a later hub version reaches this Mac at its next login.
 BREW="\${PAZMO_BREW_PREFIX:-/opt/homebrew}"
 PROFILE=__NAME__
 CONTAINER=__NAME__
+LAUNCHCTL=__LAUNCHCTL__
 COLIMA_HOME="$HOME/.colima"
 DOCKER_CONFIG="$HOME/.pazmo/docker"
 PATH="$BREW/bin:$PATH"
 export COLIMA_HOME DOCKER_CONFIG PATH
 unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
 SOCKET="unix://$COLIMA_HOME/$PROFILE/docker.sock"
+START="$HOME/.pazmo/office-start.sh"
+MAC_COMMAND="$HOME/.pazmo/bin/pazmo-office"
 # The lines of the last login only.
 exec >"$HOME/.pazmo/office-start.log" 2>&1 </dev/null
 
@@ -319,63 +142,88 @@ start_office() {
   esac
 }
 
+${GUIDES}
+# One of this Mac's own Office files ($1: mac-command or start-script) as the Office's image writes it with this Mac's
+# names, put in place of the file $2 when it differs, as the install line puts it: a new file in its place, never one
+# written over (this script runs on from the file it started from). Only what the image's run printed in full and is a
+# whole sh script goes in. A file that is not there is left to the install line: mac disconnect and uninstall remove
+# this script, and it must not come back.
+# 0: written. 1: not written. 2: not there. 3: the same already.
+mac_file() {
+  if [ ! -f "$2" ]; then return 2; fi
+  T="$2.$$.tmp"
+  if ! office_docker exec "$CONTAINER" pazmo-office container "$1" --name "$CONTAINER" --launchctl "$LAUNCHCTL" >"$T" 2>/dev/null ||
+    [ "$(sed -n 1p "$T")" != "#!/bin/sh" ] || ! /bin/sh -n "$T" 2>/dev/null; then
+    rm -f "$T"
+    return 1
+  fi
+  if cmp -s "$T" "$2"; then
+    rm -f "$T"
+    return 3
+  fi
+  if chmod 0755 "$T" && mv -f "$T" "$2"; then return 0; fi
+  rm -f "$T"
+  return 1
+}
+
+# What the Office container on now has for this Mac: the Mac's command, this script, then the claude guides. An Office
+# image from before this script (an earlier hub version) gives no Mac command or script: those stay as they are.
+office_files() {
+  mac_file mac-command "$MAC_COMMAND"
+  case $? in
+    0) echo "Mac 명령 ~/.pazmo/bin/pazmo-office를 Office의 버전으로 바꿨습니다" ;;
+    2) echo "Mac 명령 ~/.pazmo/bin/pazmo-office가 없어 두지 않았습니다. 허브 /mac의 설치 명령이 다시 둡니다" ;;
+    3) echo "Mac 명령 ~/.pazmo/bin/pazmo-office는 이미 최신입니다" ;;
+    *) echo "Mac 명령 ~/.pazmo/bin/pazmo-office를 Office에서 받지 못해 그대로 둡니다" ;;
+  esac
+  mac_file start-script "$START"
+  case $? in
+    0) echo "로그인 스크립트 ~/.pazmo/office-start.sh를 Office의 버전으로 바꿨습니다. 다음 로그인부터 씁니다" ;;
+    2) echo "로그인 스크립트 ~/.pazmo/office-start.sh가 없어 두지 않았습니다. 허브 /mac의 설치 명령이 다시 둡니다" ;;
+    3) echo "로그인 스크립트 ~/.pazmo/office-start.sh는 이미 최신입니다" ;;
+    *) echo "로그인 스크립트 ~/.pazmo/office-start.sh를 Office에서 받지 못해 그대로 둡니다" ;;
+  esac
+  hub_guides
+}
+
 # Right after a login the VM may not start at once: five tries, a minute apart.
 for TRY in 1 2 3 4 5; do
   start_office
   case $? in
-    0) exit 0 ;;
+    0) break ;;
     2) exit 1 ;;
   esac
-  [ "$TRY" = 5 ] || sleep 60
+  if [ "$TRY" = 5 ]; then
+    echo "Office를 켜지 못했습니다. 설치 명령을 다시 실행하세요."
+    exit 1
+  fi
+  sleep 60
 done
-echo "Office를 켜지 못했습니다. 설치 명령을 다시 실행하세요."
-exit 1
-START_EOF
-    chmod 0755 "$T" && mv -f "$T" "$START" || { rm -f "$T"; return 1; }
-    X="$(printf '%s\\n' "$START" | sed -e 's/&/\\&amp;/g' -e 's/</\\&lt;/g' -e 's/>/\\&gt;/g')"
-    T="$AGENT.$$.tmp"
-    cat >"$T" <<PLIST_EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>$AGENT_LABEL</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>/bin/sh</string>
-    <string>$X</string>
-  </array>
-  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-  <false/>
-  <key>AbandonProcessGroup</key>
-  <true/>
-</dict>
-</plist>
-PLIST_EOF
-    chmod 0644 "$T" && mv -f "$T" "$AGENT" || { rm -f "$T"; return 1; }
-    # A label left disabled would not load at the next login; enabling one that is not is no change.
-    "$LAUNCHCTL" enable "gui/$(id -u </dev/null)/$AGENT_LABEL" >/dev/null 2>&1 </dev/null || :
-    echo "이 Mac에 로그인할 때마다 Office가 저절로 켜집니다."
-  }
 
-  # This Mac has no Office of its own, nor node: what a person runs here to disconnect the Office or remove it is a sh
-  # script (docs/stories/office-in-container.md, T8, Personal data, Operability). Both stop the Office the way the
-  # install line does (a Task under way refuses it, and nothing changes), stop its starting at login, take the member's
-  # claude and GitHub logins and the commit author (D29, H8) out of its data and remove the Office container. disconnect also ends this Mac's hub
-  # connection; uninstall keeps it, for the Office an earlier hub's install line set up (roll back). The Office VM, the
-  # data volume (the clones) and the image stay: the earlier Office runs its sandboxes on the same VM. Written first,
-  # so that an install that stops half way can be undone.
-  mac_command() {
-    mkdir -p "$HOME/.pazmo/bin" || return 1
-    T="$MAC_COMMAND.$$.tmp"
-    # The names are this line's (QA's under PAZMO_QA_NAME and PAZMO_QA_LAUNCHCTL, D21).
-    sed -e "s|__NAME__|$NAME|g" -e "s|__AGENT_LABEL__|$AGENT_LABEL|g" -e "s|__LAUNCHCTL__|$LAUNCHCTL|g" >"$T" <<'COMMAND_EOF'
-#!/bin/sh
-# Pazmo Office on this Mac. The hub's install line put this here: the Office runs in a container on its own Colima VM
-# (pazmo-office), and this is how a person reaches it from the Mac.
+# The Office may change to the hub's version minutes after it came on (office-in-container T6): for half an hour, every
+# minute, the files are put in place from each image the Office container is seen running.
+DONE=""
+LOOK=1
+while :; do
+  if [ "$(state "$CONTAINER")" = true ]; then
+    IMAGE="$(office_docker container inspect --format '{{.Config.Image}}' "$CONTAINER" 2>/dev/null)" || IMAGE=""
+    if [ -n "$IMAGE" ] && [ "$IMAGE" != "$DONE" ]; then
+      echo "Office($IMAGE)가 이 Mac에 둘 것을 확인합니다"
+      office_files
+      DONE="$IMAGE"
+    fi
+  fi
+  [ "$LOOK" -lt 30 ] || exit 0
+  LOOK=$((LOOK + 1))
+  sleep 60
+done
+`;
+
+// The Mac's own command, ~/.pazmo/bin/pazmo-office (office-in-container T8, H5; mac-upload-starts-kit-plan T3, E9).
+const MAC_COMMAND = `#!/bin/sh
+# Pazmo Office on this Mac. The hub's install line put this here, and the Office's start at login keeps it the Office's
+# version: the Office runs in a container on its own Colima VM (pazmo-office), and this is how a person reaches it
+# from the Mac.
 #   ~/.pazmo/bin/pazmo-office mac disconnect
 #     Ends this Mac's connection to the hub, removes the member's claude and GitHub logins and the commit author (git
 #     user.name and user.email) from the Office's data, removes the Office container and stops the Office starting at
@@ -704,7 +552,330 @@ if [ "$WHAT" = disconnect ]; then
 else
   echo "Office를 지웠습니다. 이 Mac의 허브 연결은 지우지 않았습니다. 이전 방식으로 되돌리려면 그 허브 /mac의 설치 명령을 실행하세요."
 fi
-COMMAND_EOF
+`;
+
+/** A file of the Mac's own above with this Mac's names, as the install line's sed writes it. */
+function macFile(template: string, o: { name: string; launchctl: string }): string {
+  if (!NAME.test(o.name))
+    fail("ARGUMENT", "--name is the Office's name on the Mac: pazmo-office, pazmo-qa or pazmo-qa-<1 to 12 lowercase letters or digits>.");
+  if (!LAUNCHCTL.test(o.launchctl))
+    fail("ARGUMENT", "--launchctl is launchctl or an absolute path with only letters, digits, ., _, / and -.");
+  // The install line's labels: the production one, or QA's com.<name>.container.
+  const label = o.name === "pazmo-office" ? "com.pazmo.office.container" : `com.${o.name}.container`;
+  // In the install line's order, each value as it is (function replacers: never read as a replacement pattern).
+  return template
+    .replaceAll("__NAME__", () => o.name)
+    .replaceAll("__AGENT_LABEL__", () => label)
+    .replaceAll("__LAUNCHCTL__", () => o.launchctl);
+}
+
+/**
+ * `container mac-command` and `container start-script` (mac-upload-starts-kit-plan S5, E9): the Mac's
+ * ~/.pazmo/bin/pazmo-office and ~/.pazmo/office-start.sh as this Office image's install line writes them, with the
+ * names the Mac's start script gives (its Office name and launchctl). The start script puts them in place at login.
+ */
+export const macCommandFile = (o: { name: string; launchctl: string }): string => macFile(MAC_COMMAND, o);
+export const startScriptFile = (o: { name: string; launchctl: string }): string => macFile(START_SCRIPT, o);
+
+/** Shell text for inside the install line's main: each line that has any, two spaces in. */
+const indent = (text: string): string => text.replace(/^(?=.)/gm, "  ");
+
+// POSIX sh. A person runs it as `curl -fsSL '<hub>/install.sh' | sh`, so the script is the shell's standard input:
+// everything is one function called on the last line (a download that stops early defines nothing runnable), and every
+// command that could read input gets /dev/null, a file or the terminal instead of the script. It never asks for
+// administrator rights.
+//
+// docs/stories/office-in-container.md (E1, T4): the Mac gets Colima and docker only. Office, claude, git and gh run in
+// the Office image on the Office's own Colima VM, with everything of the member's in one data volume (D5).
+const SCRIPT = `#!/bin/sh
+# Installs the Pazmo team Office on an Apple Silicon Mac and connects it to the team hub.
+#   curl -fsSL '@HUB@/install.sh' | sh
+# It needs no administrator rights. Everything is inside main, which is called on the last line.
+set -eu
+
+main() {
+  HUB='@HUB@'
+  # The Office image of the commit this hub runs (empty: the hub names none).
+  COMMIT='@COMMIT@'
+  IMAGE='@IMAGE@'
+  RERUN="curl -fsSL '$HUB/install.sh' | sh"
+  BREW="\${PAZMO_BREW_PREFIX:-/opt/homebrew}"
+
+  # QA only (docs/stories/office-in-container.decisions.md D21). The PAZMO_QA_ settings run this line against a QA hub
+  # on a Mac that has an Office of its own, without reaching it. A person never sets one. Each refuses a value it cannot
+  # use before anything changes, and so does a PAZMO_QA_ name that is none of them. The ones the Office reads go into
+  # its container (QA_ENV); the Office hands them on to the containers it starts.
+  qa_refuse() {
+    echo "$1 cannot be used: $2" >&2
+    exit 1
+  }
+  # Whether $2 is not empty and made only of the characters $1 lists (spelt out: a range would follow the locale).
+  qa_chars() {
+    case "$2" in "" | *[!$1]*) return 1 ;; esac
+  }
+  LOWER=abcdefghijklmnopqrstuvwxyz
+  DIGITS=0123456789
+  for V in $(env | sed -n 's/^\\(PAZMO_QA_[A-Za-z0-9_]*\\)=.*/\\1/p'); do
+    case "$V" in
+      PAZMO_QA_NAME | PAZMO_QA_LAUNCHCTL | PAZMO_QA_IMAGE_REPOSITORY | PAZMO_QA_UPDATE_RETRY_SECONDS | \\
+        PAZMO_QA_CLAUDE_TOKEN_FILE | PAZMO_QA_GH_TOKEN_FILE | PAZMO_QA_NO_COMPANY_CA | PAZMO_QA_FAILING_CLAUDE | \\
+        PAZMO_QA_ENGINEER_MS) ;;
+      *) qa_refuse "$V" "it is no setting of this install line" ;;
+    esac
+  done
+  QA_ENV=""
+  # PAZMO_QA_LAUNCHCTL: an executable that stands in for launchctl (absolute path), so that no launchd job of this user
+  # is enabled, looked at or booted out.
+  LAUNCHCTL=launchctl
+  if [ -n "\${PAZMO_QA_LAUNCHCTL:-}" ]; then
+    case "$PAZMO_QA_LAUNCHCTL" in /*) ;; *) qa_refuse PAZMO_QA_LAUNCHCTL "it is an absolute path" ;; esac
+    if ! qa_chars "$LOWER$DIGITS"'ABCDEFGHIJKLMNOPQRSTUVWXYZ._/-' "$PAZMO_QA_LAUNCHCTL" || [ ! -f "$PAZMO_QA_LAUNCHCTL" ] ||
+      [ ! -x "$PAZMO_QA_LAUNCHCTL" ]; then
+      qa_refuse PAZMO_QA_LAUNCHCTL "it is an executable file whose path has only letters, digits, ., _, / and -"
+    fi
+    LAUNCHCTL="$PAZMO_QA_LAUNCHCTL"
+  fi
+  # PAZMO_QA_NAME: the Office VM (Colima profile), container, data volume and LaunchAgent label under a QA name, never
+  # pazmo-office. It needs a HOME that is not this user's own (everything this line writes under HOME lands there) and
+  # PAZMO_QA_LAUNCHCTL.
+  NAME=pazmo-office
+  AGENT_LABEL=com.pazmo.office.container
+  if [ -n "\${PAZMO_QA_NAME:-}" ]; then
+    case "$PAZMO_QA_NAME" in
+      pazmo-qa) ;;
+      pazmo-qa-*)
+        S="\${PAZMO_QA_NAME#pazmo-qa-}"
+        if ! qa_chars "$LOWER$DIGITS" "$S" || [ "\${#S}" -gt 12 ]; then
+          qa_refuse PAZMO_QA_NAME "it is pazmo-qa or pazmo-qa-<1 to 12 lowercase letters or digits>"
+        fi ;;
+      *) qa_refuse PAZMO_QA_NAME "it is pazmo-qa or pazmo-qa-<1 to 12 lowercase letters or digits>" ;;
+    esac
+    if [ "$LAUNCHCTL" = launchctl ]; then qa_refuse PAZMO_QA_NAME "it needs PAZMO_QA_LAUNCHCTL too"; fi
+    ACCOUNT_HOME="$(dscl . -read "/Users/$(id -un </dev/null)" NFSHomeDirectory 2>/dev/null </dev/null | sed -n 's/^NFSHomeDirectory: //p')"
+    if [ -z "$ACCOUNT_HOME" ] || [ "$(cd "$HOME" 2>/dev/null && pwd -P)" = "$(cd "$ACCOUNT_HOME" 2>/dev/null && pwd -P)" ]; then
+      qa_refuse PAZMO_QA_NAME "it needs a HOME other than this user's own"
+    fi
+    NAME="$PAZMO_QA_NAME"
+    AGENT_LABEL="com.$NAME.container"
+    QA_ENV="$QA_ENV -e PAZMO_QA_NAME=$NAME"
+  fi
+  # PAZMO_QA_IMAGE_REPOSITORY: the Office images come from this repository (a QA registry) instead of ghcr.io.
+  if [ -n "\${PAZMO_QA_IMAGE_REPOSITORY:-}" ]; then
+    if ! qa_chars "$LOWER$DIGITS._/:-" "$PAZMO_QA_IMAGE_REPOSITORY" || ! printf '%s\\n' "$PAZMO_QA_IMAGE_REPOSITORY" |
+      LC_ALL=C grep -Eqx '((localhost|[a-z0-9-]+(\\.[a-z0-9-]+)+)(:[0-9]{1,5})?|[a-z0-9-]+:[0-9]{1,5})(/[a-z0-9]+([._-][a-z0-9]+)*)+'; then
+      qa_refuse PAZMO_QA_IMAGE_REPOSITORY "it is <registry host[:port]>/<path> in lowercase, without a tag, such as localhost:5000/pazmo-office"
+    fi
+    if [ -n "$COMMIT" ]; then IMAGE="$PAZMO_QA_IMAGE_REPOSITORY:$COMMIT"; fi
+    QA_ENV="$QA_ENV -e PAZMO_QA_IMAGE_REPOSITORY=$PAZMO_QA_IMAGE_REPOSITORY"
+  fi
+  # PAZMO_QA_UPDATE_RETRY_SECONDS: the Office tries a change to the hub's version again after this many seconds.
+  if [ -n "\${PAZMO_QA_UPDATE_RETRY_SECONDS:-}" ]; then
+    case "$PAZMO_QA_UPDATE_RETRY_SECONDS" in
+      [123456789][0123456789] | [123456789][0123456789][0123456789] | [123456789][0123456789][0123456789][0123456789]) ;;
+      *) qa_refuse PAZMO_QA_UPDATE_RETRY_SECONDS "it is a whole number of seconds from 10 to 3600" ;;
+    esac
+    if [ "$PAZMO_QA_UPDATE_RETRY_SECONDS" -gt 3600 ]; then
+      qa_refuse PAZMO_QA_UPDATE_RETRY_SECONDS "it is a whole number of seconds from 10 to 3600"
+    fi
+    QA_ENV="$QA_ENV -e PAZMO_QA_UPDATE_RETRY_SECONDS=$PAZMO_QA_UPDATE_RETRY_SECONDS"
+  fi
+  # PAZMO_QA_CLAUDE_TOKEN_FILE and PAZMO_QA_GH_TOKEN_FILE: Claude 로그인 and GitHub 로그인 take the token in this file
+  # instead of the browser. It goes to the Office container on standard input, never in an argument.
+  qa_token_file() {
+    if [ -n "$2" ] && { [ ! -f "$2" ] || [ ! -r "$2" ]; }; then qa_refuse "$1" "it is a file this user can read"; fi
+  }
+  QA_CLAUDE_TOKEN_FILE="\${PAZMO_QA_CLAUDE_TOKEN_FILE:-}"
+  qa_token_file PAZMO_QA_CLAUDE_TOKEN_FILE "$QA_CLAUDE_TOKEN_FILE"
+  QA_GH_TOKEN_FILE="\${PAZMO_QA_GH_TOKEN_FILE:-}"
+  qa_token_file PAZMO_QA_GH_TOKEN_FILE "$QA_GH_TOKEN_FILE"
+  qa_flag() {
+    case "$2" in "" | 1) ;; *) qa_refuse "$1" "it is 1 or not set" ;; esac
+  }
+  # PAZMO_QA_NO_COMPANY_CA=1: no company certificate goes to the Office, as on a Mac whose keychain has none (E5).
+  QA_NO_COMPANY_CA="\${PAZMO_QA_NO_COMPANY_CA:-}"
+  qa_flag PAZMO_QA_NO_COMPANY_CA "$QA_NO_COMPANY_CA"
+  # PAZMO_QA_FAILING_CLAUDE=1: the Office's claude runs of a role are a stand-in that fails on purpose (E7).
+  qa_flag PAZMO_QA_FAILING_CLAUDE "\${PAZMO_QA_FAILING_CLAUDE:-}"
+  if [ -n "\${PAZMO_QA_FAILING_CLAUDE:-}" ]; then QA_ENV="$QA_ENV -e PAZMO_QA_FAILING_CLAUDE=1"; fi
+  # PAZMO_QA_ENGINEER_MS: the time limit of one Engineer run of a Task, so that a run over it shows sooner.
+  if [ -n "\${PAZMO_QA_ENGINEER_MS:-}" ]; then
+    case "$PAZMO_QA_ENGINEER_MS" in
+      [123456789][0123456789][0123456789][0123456789][0123456789] | \\
+        [123456789][0123456789][0123456789][0123456789][0123456789][0123456789]) ;;
+      *) qa_refuse PAZMO_QA_ENGINEER_MS "it is a whole number of milliseconds from 10000 to 600000" ;;
+    esac
+    if [ "$PAZMO_QA_ENGINEER_MS" -gt 600000 ]; then
+      qa_refuse PAZMO_QA_ENGINEER_MS "it is a whole number of milliseconds from 10000 to 600000"
+    fi
+    QA_ENV="$QA_ENV -e PAZMO_QA_ENGINEER_MS=$PAZMO_QA_ENGINEER_MS"
+  fi
+
+  # The Office's own VM, container and data volume. Its docker reads a configuration of its own, never ~/.docker (E8).
+  PROFILE="$NAME"
+  CONTAINER="$NAME"
+  VOLUME="$NAME-data"
+  COLIMA_HOME="$HOME/.colima"
+  DOCKER_CONFIG="$HOME/.pazmo/docker"
+  export COLIMA_HOME DOCKER_CONFIG
+  unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+  SOCKET="unix://$COLIMA_HOME/$PROFILE/docker.sock"
+  CA="$HOME/.pazmo/company-ca.pem"
+  # What starts them again at login (E6).
+  AGENT="$HOME/Library/LaunchAgents/$AGENT_LABEL.plist"
+  START="$HOME/.pazmo/office-start.sh"
+  # The Mac's own command for this Office: disconnect, and remove it to roll back (T8).
+  MAC_COMMAND="$HOME/.pazmo/bin/pazmo-office"
+  # Dialogs read the terminal, because standard input is this script. With no terminal they read nothing.
+  TTY=/dev/tty
+  (exec </dev/tty) 2>/dev/null || TTY=/dev/null
+  # A dialog in the container gets a terminal only when there is one to give.
+  TERMINAL=-i
+  if [ "$TTY" = /dev/tty ]; then TERMINAL=-it; fi
+
+  # One named step. When it fails, say which step and how to start over, and stop.
+  run_step() {
+    STEP="$1"
+    shift
+    echo "==> $STEP"
+    if ! "$@"; then
+      echo "" >&2
+      echo "[$STEP] 단계에서 멈췄습니다. 위의 메시지를 확인한 뒤 아래 명령으로 다시 실행하세요." >&2
+      echo "  $RERUN" >&2
+      exit 1
+    fi
+  }
+
+  # The Office VM's docker.
+  office_docker() {
+    "$BREW/bin/docker" --host "$SOCKET" "$@"
+  }
+
+  # A command in the Office VM, from / (the VM has no folder of this Mac to start in).
+  in_vm() {
+    (cd / && "$BREW/bin/colima" ssh --profile "$PROFILE" -- "$@")
+  }
+
+  # Chained with && on purpose: inside run_step the shell ignores set -e.
+  start_vm() {
+    "$BREW/bin/colima" start "$PROFILE" --vm-type vz --cpu 2 --memory 4 --disk 20 --mount none --activate=false \\
+      --ssh-config=false --ssh-agent=false --port-forwarder none </dev/null
+  }
+
+  # The company certificates an administrator or MDM put in this Mac's System keychain (D1), read again on every run.
+  # None is no error: a network that inspects no TLS needs none.
+  read_company_ca() {
+    mkdir -p "$HOME/.pazmo" || return 1
+    # QA only (D21): PAZMO_QA_NO_COMPANY_CA hands none on.
+    if [ -n "$QA_NO_COMPANY_CA" ]; then : >"$CA"; return; fi
+    security find-certificate -a -p /Library/Keychains/System.keychain >"$CA" 2>/dev/null </dev/null || : >"$CA"
+  }
+
+  # The VM's docker trusts them when it pulls the Office image and the sandbox image (D1); none removes them.
+  vm_ca() {
+    in_vm sudo sh -c 'set -e; t=$(mktemp); cat >"$t"; for r in ghcr.io docker.io registry-1.docker.io; do d=/etc/docker/certs.d/$r; if [ -s "$t" ]; then mkdir -p "$d"; install -m 0644 "$t" "$d/ca.crt"; else rm -f "$d/ca.crt"; fi; done; rm -f "$t"' <"$CA"
+  }
+
+  # The image of the hub's commit, pulled when the VM does not have it. Its tag is never replaced (D4) and the image
+  # names the commit it was built from (D3): an image under that tag that names another is refused.
+  get_image() {
+    if ! office_docker image inspect "$IMAGE" >/dev/null 2>&1 </dev/null; then
+      office_docker pull "$IMAGE" </dev/null || return 1
+    fi
+    BUILT="$(office_docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE" </dev/null)" || return 1
+    if [ "$BUILT" != "$COMMIT" ]; then
+      echo "Office 이미지가 허브의 Office 버전(\${COMMIT})으로 만든 이미지가 아닙니다." >&2
+      return 1
+    fi
+  }
+
+  # The certificates also go into the Office's data, for claude, git and gh in the container (D1, D5).
+  office_data_ca() {
+    office_docker volume create "$VOLUME" >/dev/null </dev/null &&
+      office_docker run --rm -i -v "$VOLUME:/home/node" "$IMAGE" pazmo-office container ca <"$CA"
+  }
+
+  # The Office container on this image: kept when it already runs it. Another version is replaced, but never under a
+  # Task (stop --team refuses while one runs); --hold keeps the container from starting its Office again before it stops.
+  office_on() {
+    NOW="$(office_docker container inspect --format '{{.Config.Image}} {{.State.Running}}' "$CONTAINER" 2>/dev/null </dev/null || true)"
+    case "$NOW" in
+      "$IMAGE true")
+        echo "Office가 이 버전으로 이미 켜져 있습니다."
+        return 0 ;;
+      *" true")
+        if ! office_docker exec "$CONTAINER" pazmo-office stop --team --hold >/dev/null </dev/null; then
+          echo "Office가 일하는 중이라 새 버전으로 바꾸지 않았습니다. 일이 끝난 뒤 설치 명령을 다시 실행하세요." >&2
+          return 1
+        fi
+        office_docker stop "$CONTAINER" >/dev/null </dev/null && office_docker rm "$CONTAINER" >/dev/null </dev/null || return 1 ;;
+      ?*)
+        office_docker rm "$CONTAINER" >/dev/null </dev/null || return 1 ;;
+    esac
+    # The VM's docker socket for the sandbox of each Task, with its group so the container's user can use it.
+    GID="$(in_vm stat -c %g /var/run/docker.sock </dev/null)" || return 1
+    case "$GID" in
+      "" | *[!0-9]*)
+        echo "Office VM의 docker 소켓을 확인하지 못했습니다." >&2
+        return 1 ;;
+    esac
+    office_docker run -d --name "$CONTAINER" --init --stop-timeout 30 --log-opt max-size=10m --log-opt max-file=3 \\
+      -v "$VOLUME:/home/node" -v /var/run/docker.sock:/run/docker.sock --group-add "$GID" $QA_ENV "$IMAGE" >/dev/null </dev/null
+  }
+
+  # At every login of this user, launchd runs a small script that starts the Office VM and the Office container again
+  # (E6, T7), then puts what that Office has for this Mac in place (mac-upload-starts-kit-plan S5, E9). The Mac has no
+  # node, so the script is sh. The LaunchAgent is the container Office's own, never the earlier Office's
+  # com.pazmo.office (that one is what E4 moves away). It is not loaded now: the Office is on already, and launchd
+  # reads it at the next login. Its own process group is left running, as the VM must be.
+  autostart() {
+    mkdir -p "$HOME/.pazmo" "$HOME/Library/LaunchAgents" || return 1
+    T="$START.$$.tmp"
+    # The names are this line's (QA's under PAZMO_QA_NAME and PAZMO_QA_LAUNCHCTL, D21).
+    sed -e "s|__NAME__|$NAME|g" -e "s|__AGENT_LABEL__|$AGENT_LABEL|g" -e "s|__LAUNCHCTL__|$LAUNCHCTL|g" >"$T" <<'START_EOF'
+${START_SCRIPT}START_EOF
+    chmod 0755 "$T" && mv -f "$T" "$START" || { rm -f "$T"; return 1; }
+    X="$(printf '%s\\n' "$START" | sed -e 's/&/\\&amp;/g' -e 's/</\\&lt;/g' -e 's/>/\\&gt;/g')"
+    T="$AGENT.$$.tmp"
+    cat >"$T" <<PLIST_EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>$AGENT_LABEL</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>$X</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <false/>
+  <key>AbandonProcessGroup</key>
+  <true/>
+</dict>
+</plist>
+PLIST_EOF
+    chmod 0644 "$T" && mv -f "$T" "$AGENT" || { rm -f "$T"; return 1; }
+    # A label left disabled would not load at the next login; enabling one that is not is no change.
+    "$LAUNCHCTL" enable "gui/$(id -u </dev/null)/$AGENT_LABEL" >/dev/null 2>&1 </dev/null || :
+    echo "이 Mac에 로그인할 때마다 Office가 저절로 켜집니다."
+  }
+
+  # This Mac has no Office of its own, nor node: what a person runs here to disconnect the Office or remove it is a sh
+  # script (docs/stories/office-in-container.md, T8, Personal data, Operability). Both stop the Office the way the
+  # install line does (a Task under way refuses it, and nothing changes), stop its starting at login, take the member's
+  # claude and GitHub logins and the commit author (D29, H8) out of its data and remove the Office container. disconnect also ends this Mac's hub
+  # connection; uninstall keeps it, for the Office an earlier hub's install line set up (roll back). The Office VM, the
+  # data volume (the clones) and the image stay: the earlier Office runs its sandboxes on the same VM. Written first,
+  # so that an install that stops half way can be undone.
+  mac_command() {
+    mkdir -p "$HOME/.pazmo/bin" || return 1
+    T="$MAC_COMMAND.$$.tmp"
+    # The names are this line's (QA's under PAZMO_QA_NAME and PAZMO_QA_LAUNCHCTL, D21).
+    sed -e "s|__NAME__|$NAME|g" -e "s|__AGENT_LABEL__|$AGENT_LABEL|g" -e "s|__LAUNCHCTL__|$LAUNCHCTL|g" >"$T" <<'COMMAND_EOF'
+${MAC_COMMAND}COMMAND_EOF
     chmod 0755 "$T" && mv -f "$T" "$MAC_COMMAND" || { rm -f "$T"; return 1; }
   }
 
@@ -859,62 +1030,7 @@ COMMAND_EOF
     office_docker exec "$CONTAINER" pazmo-office container git-identity >/dev/null </dev/null
   }
 
-  sha256_of() {
-    shasum -a 256 "$1" </dev/null | cut -d ' ' -f 1
-  }
-
-  # One claude guide for the PL's hub upload or result approval (H5): ~/.claude/skills/pazmo-hub-$1/SKILL.md as the
-  # Office image prints it (team $1 --guide), so that the PL's claude runs ~/.pazmo/bin/pazmo-office for it. A guide
-  # this line wrote is brought up to date: beside it, .pazmo-managed holds the sha256 of what was written (the guide's
-  # front matter stays at its first byte). Any other guide, or one reached through a link, is the person's and stays.
-  # 0: written. 1: not written. 2: the person's. 3: the same already.
-  hub_guide() {
-    G="$HOME/.claude/skills/pazmo-hub-$1"
-    for P in "$HOME/.claude" "$HOME/.claude/skills" "$G" "$G/SKILL.md" "$G/.pazmo-managed"; do
-      if [ -L "$P" ]; then return 2; fi
-    done
-    if [ -e "$G/SKILL.md" ]; then
-      if [ ! -f "$G/SKILL.md" ] || [ "$(sha256_of "$G/SKILL.md")" != "$(sed -n 1p "$G/.pazmo-managed" 2>/dev/null </dev/null)" ]; then
-        return 2
-      fi
-    fi
-    T="$HOME/.pazmo/guide.$$.tmp"
-    if ! office_docker exec "$CONTAINER" pazmo-office team "$1" --guide >"$T" 2>/dev/null </dev/null ||
-      [ "$(sed -n 1p "$T" </dev/null)" != --- ] || [ "$(sed -n 2p "$T" </dev/null)" != "name: pazmo-hub-$1" ]; then
-      rm -f "$T"
-      return 1
-    fi
-    if [ -f "$G/SKILL.md" ] && cmp -s "$T" "$G/SKILL.md" </dev/null; then
-      rm -f "$T"
-      return 3
-    fi
-    M="$G/.pazmo-managed.$$.tmp"
-    # The sidecar first: if the guide's own move then fails, a guide that was not there is simply written next time.
-    if mkdir -p "$G" && sha256_of "$T" >"$M" && mv -f "$M" "$G/.pazmo-managed" && mv -f "$T" "$G/SKILL.md"; then
-      return 0
-    fi
-    rm -f "$T" "$M"
-    return 1
-  }
-
-  # The Mac connection stands whatever happens to the guides: each says how it went.
-  hub_guides() {
-    hub_guide upload
-    case $? in
-      0) echo "claude용 허브 올리기 안내를 ~/.claude/skills/pazmo-hub-upload에 두었습니다" ;;
-      2) echo "claude용 허브 올리기 안내: 고친 안내가 있어 그대로 둡니다" ;;
-      3) echo "claude용 허브 올리기 안내는 이미 최신입니다" ;;
-      *) echo "claude용 허브 올리기 안내를 두지 못했습니다. ~/.pazmo/bin/pazmo-office team upload --guide로 볼 수 있습니다" ;;
-    esac
-    hub_guide finish
-    case $? in
-      0) echo "claude용 결과 승인 안내를 ~/.claude/skills/pazmo-hub-finish에 두었습니다" ;;
-      2) echo "claude용 결과 승인 안내: 고친 안내가 있어 그대로 둡니다" ;;
-      3) echo "claude용 결과 승인 안내는 이미 최신입니다" ;;
-      *) echo "claude용 결과 승인 안내를 두지 못했습니다. ~/.pazmo/bin/pazmo-office team finish --guide로 볼 수 있습니다" ;;
-    esac
-  }
-
+${indent(GUIDES)}
   echo "Pazmo Office를 설치하고 이 Mac을 팀 허브에 연결합니다. 몇 분 걸릴 수 있습니다."
 
   OS="$(uname -s)"

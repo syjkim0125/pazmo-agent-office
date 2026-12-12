@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,7 +13,7 @@ import { startHubServer } from "../src/hub/server.ts";
 import { linkApi } from "../src/hub/link-api.ts";
 import { main } from "../src/hub/main.ts";
 import { startHub } from "../src/hub/run.ts";
-import { installScript } from "../src/hub/installer.ts";
+import { installScript, macCommandFile, startScriptFile } from "../src/hub/installer.ts";
 import { launchAgentPath, launchAgentPlist } from "../src/team/launch-agent.ts";
 import { startTestHub } from "./hub-fixture.mjs";
 // The hubs these tests start never look for the kit on the network (hub-story-runs-on-kit D10).
@@ -129,6 +129,13 @@ case "$name" in
     shift 2
     # git in the Office container: every argument in brackets, so that one with spaces or quotes shows as it came.
     if [ "$1" = exec ] && [ "$3" = git ]; then printf '[%s]' "$@" >> "$FAKE_LOG.git"; echo >> "$FAKE_LOG.git"; fi
+    # The Mac's own files as the Office image prints them for the start script at login (mac-upload-starts-kit-plan T5):
+    # FAKE_LOG.file.<mac-command|start-script> when a test wrote one; without it the image is one from before them, which
+    # does not know the action.
+    if [ "$1" = exec ] && [ "$4" = container ] && { [ "$5" = mac-command ] || [ "$5" = start-script ]; }; then
+      if [ -f "$FAKE_LOG.file.$5" ]; then cat "$FAKE_LOG.file.$5"; exit 0; fi
+      echo '{"code":"ARGUMENT","error":"container needs an action"}' >&2; exit 1
+    fi
     case "$1 $2" in
       "image inspect")
         if [ "$3" = --format ]; then echo "\${FAKE_LABEL-}"; elif [ "\${FAKE_IMAGE:-}" != 1 ]; then exit 1; fi ;;
@@ -139,8 +146,13 @@ case "$name" in
           for s in $FAKE_STATES; do
             case "$s" in
               "$last="*)
-                # Asked for its image: FAKE_RUN_IMAGE, the image it was started from.
-                if [ "$4" = "{{.Config.Image}}" ]; then echo "\${FAKE_RUN_IMAGE:-}"; else echo "\${s#*=}"; fi
+                # Asked for its image: FAKE_RUN_IMAGE, the image it was started from; with FAKE_RUN_IMAGES ("<image> ..."),
+                # the next one of them at each ask, the last one from then on (an Office that changes version meanwhile).
+                if [ "$4" = "{{.Config.Image}}" ] && [ -n "\${FAKE_RUN_IMAGES:-}" ]; then
+                  n=$(( $(cat "$FAKE_LOG.image-n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE_LOG.image-n"
+                  i=0; for img in $FAKE_RUN_IMAGES; do i=$((i + 1)); pick="$img"; [ "$i" -lt "$n" ] || break; done
+                  echo "$pick"
+                elif [ "$4" = "{{.Config.Image}}" ]; then echo "\${FAKE_RUN_IMAGE:-}"; else echo "\${s#*=}"; fi
                 exit 0 ;;
             esac
           done
@@ -668,11 +680,12 @@ const VM_START =
   "colima start pazmo-office --vm-type vz --cpu 2 --memory 4 --disk 20 --mount none --activate=false --ssh-config=false --ssh-agent=false --port-forwarder none";
 
 /** What launchd does at a login: runs the start script the install line wrote, with launchd's bare environment (no
- * PAZMO_BREW_PREFIX on a real Mac; here the fake prefix) and the fake tools. Only this run's calls are returned. */
-function login(w, env = {}) {
+ * PAZMO_BREW_PREFIX on a real Mac; here the fake prefix) and the fake tools. Only this run's calls are returned.
+ * `file`: the script to run, when a test runs a copy of it. */
+function login(w, env = {}, file = join(w.home, ".pazmo", "office-start.sh")) {
   writeFileSync(w.log, "");
   return new Promise((resolve, reject) => {
-    const child = spawn("/bin/sh", [join(w.home, ".pazmo", "office-start.sh")], {
+    const child = spawn("/bin/sh", [file], {
       cwd: "/",
       stdio: ["ignore", "pipe", "pipe"],
       timeout: 30_000,
@@ -755,12 +768,16 @@ test("E6: at login the start script starts the Office VM when its docker does no
   const docker = w.docker();
   assert.ok(calls.includes(VM_START), calls.join("\n"));
   assert.ok(calls.indexOf(VM_START) < calls.findIndex((c) => c.includes(" start pazmo-office") && c.startsWith("docker ")));
-  assert.deepEqual(docker, [
+  assert.deepEqual(docker.slice(0, 4), [
     "docker version --format {{.Server.Version}}",
     "docker container inspect --format {{.State.Running}} pazmo-office-update",
     "docker container inspect --format {{.State.Running}} pazmo-office",
     "docker start pazmo-office",
   ]);
+  // Then half an hour of looks, a minute apart, for an Office container that runs (T5, E9): this fake one never says it
+  // does, so nothing is put in place and nothing else runs.
+  assert.deepEqual(docker.slice(4), Array(30).fill("docker container inspect --format {{.State.Running}} pazmo-office"));
+  assert.deepEqual(calls.filter((c) => c.startsWith("sleep ")), Array(29).fill("sleep 60"));
   // The Office VM's own docker, never ~/.docker (E8).
   assert.ok(calls.filter((c) => c.startsWith("docker ")).every((c) => c.startsWith(`docker --host ${w.socket} `)));
   const env = [...new Set(readFileSync(`${w.log}.env`, "utf8").split("\n").filter(Boolean))];
@@ -785,7 +802,8 @@ test("E6: at login the start script leaves an Office that is changing version to
 
   const cut = await login(w, { FAKE_STATES: "pazmo-office-previous=false" });
   assert.equal(cut.code, 0, cut.log);
-  assert.deepEqual(w.docker().slice(-2), ["docker rename pazmo-office-previous pazmo-office", "docker start pazmo-office"]);
+  const after = w.docker().filter((c) => !c.startsWith("docker container inspect "));
+  assert.deepEqual(after.slice(-2), ["docker rename pazmo-office-previous pazmo-office", "docker start pazmo-office"]);
 });
 
 test("E6: at login the start script makes nothing new: without the Office VM or the Office container it says to run the install line, and a VM that does not start is tried five times", async (t) => {
@@ -1263,6 +1281,164 @@ test("mac-upload-starts-kit-plan T3: team plan refuses before sending anything: 
   }
 });
 
+// ---- mac-upload-starts-kit-plan T5 (S5, E9): at login the Office's own files for this Mac ----
+
+const NAMES = { name: "pazmo-office", launchctl: "launchctl" };
+const startPath = (w) => join(w.home, ".pazmo", "office-start.sh");
+const macFileCall = (what) => `docker exec pazmo-office pazmo-office container ${what} --name pazmo-office --launchctl launchctl`;
+/** The Office on at login, running the hub's image. */
+const ON_AT_LOGIN = { FAKE_STATES: "pazmo-office=true", FAKE_RUN_IMAGE: IMAGE };
+/** A later hub version's file: the same with a line of its own after the first. */
+const later = (text, line) => text.replace("\n", `\n${line}\n`);
+const LATER_COMMAND = later(macCommandFile(NAMES), "# a later hub version's Mac command");
+const LATER_START = later(startScriptFile(NAMES), "# a later hub version's start script");
+const regex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+test("mac-upload-starts-kit-plan T5, E9: at login, once the Office container is on, the start script puts the Office image's Mac command, itself and the claude guides in place as the install line does; a guide the PL changed stays", async (t) => {
+  const w = await installed(t);
+  // What this version's install line wrote is what its Office image prints for this Mac, byte for byte.
+  assert.equal(readFileSync(commandPath(w), "utf8"), macCommandFile(NAMES));
+  assert.equal(readFileSync(startPath(w), "utf8"), startScriptFile(NAMES));
+  // The hub went on to a later version, which the Office runs: its image has another Mac command, start script and
+  // guides. The PL changed the result approval guide meanwhile.
+  writeFileSync(`${w.log}.file.mac-command`, LATER_COMMAND);
+  writeFileSync(`${w.log}.file.start-script`, LATER_START);
+  const upload = "---\nname: pazmo-hub-upload\ndescription: later\n---\n# later\n";
+  writeFileSync(`${w.log}.guide.upload`, upload);
+  writeFileSync(`${w.log}.guide.finish`, "---\nname: pazmo-hub-finish\ndescription: later\n---\n# later\n");
+  const edited = join(guideDir(w, "finish"), "SKILL.md");
+  writeFileSync(edited, "# the PL's own finish guide\n");
+
+  const r = await login(w, ON_AT_LOGIN);
+  assert.equal(r.code, 0, r.log);
+  assert.equal(readFileSync(commandPath(w), "utf8"), LATER_COMMAND);
+  assert.equal(readFileSync(startPath(w), "utf8"), LATER_START);
+  for (const f of [commandPath(w), startPath(w)]) assert.equal(statSync(f).mode & 0o777, 0o755);
+  assert.equal(readFileSync(join(guideDir(w, "upload"), "SKILL.md"), "utf8"), upload);
+  assert.equal(readFileSync(join(guideDir(w, "upload"), ".pazmo-managed"), "utf8"), `${sha256(upload)}\n`);
+  assert.equal(readFileSync(edited, "utf8"), "# the PL's own finish guide\n");
+  assert.match(
+    r.log,
+    new RegExp(
+      `^Office가 이미 켜져 있습니다\\.\\nOffice\\(${regex(IMAGE)}\\)가 이 Mac에 둘 것을 확인합니다\\n` +
+        "Mac 명령 ~/\\.pazmo/bin/pazmo-office를 Office의 버전으로 바꿨습니다\\n" +
+        "로그인 스크립트 ~/\\.pazmo/office-start\\.sh를 Office의 버전으로 바꿨습니다\\. 다음 로그인부터 씁니다\\n" +
+        "claude용 허브 올리기 안내를 ~/\\.claude/skills/pazmo-hub-upload에 두었습니다\\n" +
+        "claude용 결과 승인 안내: 고친 안내가 있어 그대로 둡니다\\n$",
+    ),
+  );
+  // Asked once for the image it runs, over half an hour of looks a minute apart; the Mac's names go with the ask.
+  const docker = w.docker();
+  assert.deepEqual(docker.filter((c) => c.startsWith("docker exec ")), [
+    macFileCall("mac-command"),
+    macFileCall("start-script"),
+    "docker exec pazmo-office pazmo-office team upload --guide",
+  ]);
+  assert.equal(docker.filter((c) => c === "docker container inspect --format {{.Config.Image}} pazmo-office").length, 30);
+  assert.deepEqual(w.calls().filter((c) => c.startsWith("sleep ")), Array(29).fill("sleep 60"));
+  assert.equal(w.calls().some((c) => c.startsWith("launchctl ") || c.startsWith("colima ")), false, w.calls().join("\n"));
+  // The Office VM's own docker; no tool reads anything but /dev/null; no temporary file is left.
+  assert.ok(w.calls().filter((c) => c.startsWith("docker ")).every((c) => c.startsWith(`docker --host ${w.socket} `)));
+  assert.deepEqual(w.stdinKinds().slice(-w.calls().length).filter((l) => !l.endsWith(" char")), []);
+  assert.deepEqual(readdirSync(join(w.home, ".pazmo", "bin")), ["pazmo-office"]);
+  assert.equal(readdirSync(join(w.home, ".pazmo")).some((f) => f.endsWith(".tmp")), false);
+
+  // The next login runs the script it put there, and with the same Office nothing is written again.
+  const ino = [commandPath(w), startPath(w), join(guideDir(w, "upload"), "SKILL.md")].map((f) => statSync(f).ino);
+  const again = await login(w, ON_AT_LOGIN);
+  assert.equal(again.code, 0, again.log);
+  assert.match(
+    again.log,
+    /Mac 명령 ~\/\.pazmo\/bin\/pazmo-office는 이미 최신입니다\n로그인 스크립트 ~\/\.pazmo\/office-start\.sh는 이미 최신입니다\nclaude용 허브 올리기 안내는 이미 최신입니다\nclaude용 결과 승인 안내: 고친 안내가 있어 그대로 둡니다\n/,
+  );
+  assert.deepEqual([commandPath(w), startPath(w), join(guideDir(w, "upload"), "SKILL.md")].map((f) => statSync(f).ino), ino);
+  assert.equal(readFileSync(edited, "utf8"), "# the PL's own finish guide\n");
+});
+
+test("mac-upload-starts-kit-plan T5, E9: an Office that changes to the hub's version after the login has its files put in place too; an Office image that has none leaves them; what is not a whole sh script, or a file that is gone, is not written", async (t) => {
+  const w = await installed(t);
+  // The Office comes on in the image it ran, then changes to the hub's version (office-in-container T6) by the third
+  // look. Neither image gives the Mac command or the start script (an Office from before them, a hub rolled back): those
+  // stay as the install line wrote them, and the guides are each image's.
+  const next = `ghcr.io/syjkim0125/pazmo-office:${"f".repeat(40)}`;
+  const r = await login(w, { FAKE_STATES: "pazmo-office=true", FAKE_RUN_IMAGES: `${IMAGE} ${IMAGE} ${next}` });
+  assert.equal(r.code, 0, r.log);
+  assert.equal(r.log.match(/가 이 Mac에 둘 것을 확인합니다\n/g).length, 2, r.log);
+  assert.match(r.log, new RegExp(`Office\\(${regex(IMAGE)}\\)가 (?:.*\\n)+Office\\(${regex(next)}\\)가 이 Mac에 둘 것을 확인합니다`));
+  assert.equal(r.log.match(/Mac 명령 ~\/\.pazmo\/bin\/pazmo-office를 Office에서 받지 못해 그대로 둡니다\n/g).length, 2, r.log);
+  assert.equal(r.log.match(/로그인 스크립트 ~\/\.pazmo\/office-start\.sh를 Office에서 받지 못해 그대로 둡니다\n/g).length, 2, r.log);
+  assert.match(r.log, /claude용 허브 올리기 안내는 이미 최신입니다\nclaude용 결과 승인 안내는 이미 최신입니다\n/);
+  assert.equal(w.docker().filter((c) => c === macFileCall("mac-command")).length, 2);
+  assert.equal(readFileSync(commandPath(w), "utf8"), macCommandFile(NAMES));
+  assert.equal(readFileSync(startPath(w), "utf8"), startScriptFile(NAMES));
+  assert.deepEqual(readdirSync(join(w.home, ".pazmo", "bin")), ["pazmo-office"], "no temporary file left");
+
+  // What is not all of a sh script never goes in: nothing printed, a script sh cannot read, no #!/bin/sh first.
+  for (const bad of ["", "#!/bin/sh\nif then\n", "echo hello\n", `${LATER_COMMAND.slice(0, LATER_COMMAND.indexOf("usage() {") + 10)}`]) {
+    writeFileSync(`${w.log}.file.mac-command`, bad);
+    const b = await login(w, ON_AT_LOGIN);
+    assert.equal(b.code, 0, b.log);
+    assert.equal(readFileSync(commandPath(w), "utf8"), macCommandFile(NAMES), JSON.stringify(bad.slice(0, 40)));
+    assert.match(b.log, /Mac 명령 ~\/\.pazmo\/bin\/pazmo-office를 Office에서 받지 못해 그대로 둡니다\n/);
+  }
+  assert.deepEqual(readdirSync(join(w.home, ".pazmo", "bin")), ["pazmo-office"], "no temporary file left");
+
+  // A Mac command or start script that is gone (mac disconnect and uninstall remove the start script while it may run)
+  // is not made again: the install line's to put back. The Office is not even asked.
+  writeFileSync(`${w.log}.file.mac-command`, LATER_COMMAND);
+  writeFileSync(`${w.log}.file.start-script`, LATER_START);
+  const running = join(w.root, "office-start-running.sh");
+  copyFileSync(startPath(w), running);
+  rmSync(startPath(w));
+  rmSync(commandPath(w));
+  const gone = await login(w, ON_AT_LOGIN, running);
+  assert.equal(gone.code, 0, gone.log);
+  assert.equal(existsSync(startPath(w)), false);
+  assert.equal(existsSync(commandPath(w)), false);
+  assert.match(gone.log, /Mac 명령 ~\/\.pazmo\/bin\/pazmo-office가 없어 두지 않았습니다\. 허브 \/mac의 설치 명령이 다시 둡니다\n/);
+  assert.match(gone.log, /로그인 스크립트 ~\/\.pazmo\/office-start\.sh가 없어 두지 않았습니다\. 허브 \/mac의 설치 명령이 다시 둡니다\n/);
+  assert.equal(w.docker().some((c) => / container (mac-command|start-script) /.test(c)), false);
+});
+
+test("mac-upload-starts-kit-plan T5: container mac-command and container start-script print the Mac's files as the install line writes them, with the names given; names it cannot write are refused", async () => {
+  const cli = new URL("../bin/pazmo-office.mjs", import.meta.url).pathname;
+  const run = (args) => spawnSync(process.execPath, [cli, "container", ...args], { encoding: "utf8", env: { ...process.env, PAZMO_OFFICE_CONTAINER: "" } });
+  const qa = { name: "pazmo-qa-mac2", launchctl: "/Users/qa/probe/qa-tools/launch_ctl-1.sh" };
+  for (const names of [NAMES, qa]) {
+    const given = ["--name", names.name, "--launchctl", names.launchctl];
+    const command = run(["mac-command", ...given]);
+    assert.equal(command.status, 0, command.stderr);
+    assert.equal(command.stdout, macCommandFile(names), "as it is, not JSON");
+    const start = run(["start-script", ...given]);
+    assert.equal(start.status, 0, start.stderr);
+    assert.equal(start.stdout, startScriptFile(names));
+  }
+  const qaCommand = macCommandFile(qa);
+  for (const line of ["PROFILE=pazmo-qa-mac2", "AGENT_LABEL=com.pazmo-qa-mac2.container", `LAUNCHCTL=${qa.launchctl}`]) assert.ok(qaCommand.split("\n").includes(line), line);
+  assert.ok(macCommandFile(NAMES).split("\n").includes("AGENT_LABEL=com.pazmo.office.container"));
+  assert.ok(startScriptFile(qa).split("\n").includes(`LAUNCHCTL=${qa.launchctl}`));
+  for (const text of [macCommandFile(NAMES), startScriptFile(NAMES), qaCommand, startScriptFile(qa)]) {
+    assert.doesNotMatch(text, /__[A-Z_]+__/);
+    assert.equal(spawnSync("/bin/sh", ["-n"], { input: text }).status, 0);
+  }
+  for (const [args, what] of [
+    [["mac-command", "--name", "pazmo-office"], /--launchctl is required/],
+    [["start-script", "--launchctl", "launchctl"], /--name is required/],
+    [["mac-command", "--name", "pazmo-qa-Mac", "--launchctl", "launchctl"], /--name is the Office's name/],
+    [["mac-command", "--name", "pazmo-office;id", "--launchctl", "launchctl"], /--name is the Office's name/],
+    [["start-script", "--name", "pazmo-qa", "--launchctl", "qa/launchctl"], /--launchctl is launchctl or an absolute path/],
+    [["start-script", "--name", "pazmo-qa", "--launchctl", "/tmp/a|b"], /--launchctl is launchctl or an absolute path/],
+    [["start-script", "--name", "pazmo-qa", "--launchctl", "/tmp/a&b"], /--launchctl is launchctl or an absolute path/],
+    [["mac-command", "--name", "pazmo-office", "--launchctl", "launchctl", "--hub", PUBLIC], /--hub is not supported by container mac-command/],
+    [["ca", "--launchctl", "launchctl"], /--launchctl is not supported by container ca/],
+  ]) {
+    const refused = run(args);
+    assert.equal(refused.status, 1, args.join(" "));
+    assert.equal(refused.stdout, "", args.join(" "));
+    assert.match(refused.stderr, what, args.join(" "));
+  }
+});
+
 // ---- E4: a Mac the earlier install line set up ----
 
 const BUSY = "옛 Office가 일하는 중이라 옮기지 않았습니다. 일이 끝난 뒤 설치 한 줄을 다시 실행하세요";
@@ -1594,6 +1770,24 @@ test("D21: under PAZMO_QA_NAME the Office VM, container, volume, LaunchAgent and
   const at = await login(w, { FAKE_STATES: "pazmo-qa=false" });
   assert.equal(at.code, 0, at.log);
   assert.ok(readFileSync(w.log, "utf8").includes(`docker --host ${socket} start pazmo-qa`), readFileSync(w.log, "utf8"));
+  // mac-upload-starts-kit-plan T5: the start script asks QA's Office container for QA's files, with QA's names, which
+  // are what the install line wrote; launchd is not asked.
+  const qaNames = { name: "pazmo-qa", launchctl: stand.file };
+  assert.ok(start.split("\n").includes(`LAUNCHCTL=${stand.file}`));
+  assert.equal(start, startScriptFile(qaNames));
+  assert.equal(command, macCommandFile(qaNames));
+  const launchctlBefore = stand.calls().length;
+  const on = await login(w, { FAKE_STATES: "pazmo-qa=true", FAKE_RUN_IMAGE: image });
+  assert.equal(on.code, 0, on.log);
+  const asked = w.calls().map((c) => c.replace(`docker --host ${socket} `, "docker ")).filter((c) => c.startsWith("docker exec "));
+  assert.deepEqual(asked, [
+    `docker exec pazmo-qa pazmo-office container mac-command --name pazmo-qa --launchctl ${stand.file}`,
+    `docker exec pazmo-qa pazmo-office container start-script --name pazmo-qa --launchctl ${stand.file}`,
+    "docker exec pazmo-qa pazmo-office team upload --guide",
+    "docker exec pazmo-qa pazmo-office team finish --guide",
+  ]);
+  assert.equal(stand.calls().length, launchctlBefore);
+  assert.equal(w.calls().some((c) => c.startsWith("launchctl ")), false);
   writeFileSync(w.log, "");
   const off = await new Promise((resolve) => {
     const child = spawn("/bin/sh", [join(w.home, ".pazmo", "bin", "pazmo-office"), "uninstall"], {
