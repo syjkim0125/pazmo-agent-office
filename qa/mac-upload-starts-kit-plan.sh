@@ -6,10 +6,12 @@ set -u
 #   E5_OFFICE=<the run's Office data folder> QA_HOME=<the test home> QA_BREW=<the test Homebrew prefix>
 #   [QA_PHASE=oldhub|nokit|main] [QA_OFFICE2=<a second Office data folder> QA_CLONE=<the PL's app-be clone>
 #   QA_FIXTURE=<the run's fixture command>] bash qa/mac-upload-starts-kit-plan.sh
+# or, for E9 (no Hub): QA_PHASE=login QA_LOGIN=<the run's login folder> bash qa/mac-upload-starts-kit-plan.sh
 # QA_PHASE (default main) says which Hub this is:
 #   oldhub  the base commit's Hub (no kit plan routes for a Mac): E4's 옛 허브
 #   nokit   this branch's Hub before it got a kit: E4's kit 없음
 #   main    this branch's Hub with its kit: E7, E8, E5, then E1, E2, E10–E13, E3, E4 and E6
+#   login   no Hub: E9, a login on two test Macs that ran this version's install line (see the phase below)
 # E5_OFFICE is this Mac's Office data folder as `mac connect` leaves it (the Mac link of "QA 맥북", app-be registered and
 # linked). The PL's claude runs the Mac's `~/.pazmo/bin/pazmo-office team plan …`: these checks run the same command, in
 # the test home QA_HOME whose Office VM docker (QA_BREW/bin/docker) hands `container plan` to this repository's Office
@@ -20,20 +22,9 @@ set -u
 #   plan.web  started on the web's 새 Story
 # and the sessions of the PL (session.pl) and of QA 팀원, a co-owner of app-fe (session.member), the repo ids
 # (repos.json) and the header file of the PL's app-be link (link.app-be.header; never printed).
-BASE_URL="${BASE_URL:?set BASE_URL}"
-HUB_CA="${HUB_CA:?set HUB_CA}"
-QA_STATE="${QA_STATE:?set QA_STATE}"
-E5_OFFICE="${E5_OFFICE:?set E5_OFFICE}"
-QA_HOME="${QA_HOME:?set QA_HOME}"
-QA_BREW="${QA_BREW:?set QA_BREW}"
 QA_PHASE="${QA_PHASE:-main}"
 ROOT=$(git rev-parse --show-toplevel) || exit 1
 failed=0
-PL=$(cat "$QA_STATE/session.pl")
-MAC_NAME="QA 맥북"
-PROJECT="QA Mac 기획 프로젝트"
-OTHER_PROJECT="QA 남의 레포 프로젝트"
-CHANGED="그사이 기획이 바뀌었습니다. team plan status로 지금 상태를 다시 확인하세요."
 pass() { echo "PASS $1: $2"; }
 fail() { echo "FAIL $1: $2"; failed=1; }
 # has <id> <what> <text> <needle>: the needle must appear in the text.
@@ -42,6 +33,152 @@ has() { if grep -qF -- "$4" <<<"$3"; then pass "$1" "$2 shows \"$4\""; else fail
 lacks() { if grep -qF -- "$4" <<<"$3"; then fail "$1" "$2 shows \"$4\" (it reads: $(cut -c1-300 <<<"$3"))"; else pass "$1" "$2 has no \"$4\""; fi; }
 # same <id> <what> <actual> <expected>: exact match.
 same() { if [ "$3" = "$4" ]; then pass "$1" "$2 is \"$3\""; else fail "$1" "$2 is \"$3\", expected \"$4\""; fi; }
+
+# ===================================================================================================================
+if [ "$QA_PHASE" = login ]; then
+  # ---- E9: a Mac that ran this version's install line once; the Hub moved to the next version, whose claude guides,
+  # Mac command and login script differ; then a login. QA_LOGIN (made by the run script) holds:
+  #   next/          the next version's Office (this commit's tree with changed guides, Mac command and login script)
+  #   brew/bin/      the test Office VM's docker and colima (stand-ins; `docker exec <Office> pazmo-office …` runs the
+  #                  Office of the image the Office container runs: localhost:5000/pazmo-office:<commit>, this
+  #                  repository for this commit, next/ for the next version's)
+  #   home.a, home.b two test Macs as this version's install line left them (~/.pazmo/bin/pazmo-office,
+  #                  ~/.pazmo/office-start.sh and the two claude guides, written by the install line's own text), with
+  #                  the Office VM off and the Office container stopped:
+  #     home.a  the Office container already runs the next version (it followed the Hub while the Mac was on); the PL
+  #             changed no guide
+  #     home.b  the Mac was off while the Hub moved: the Office container is still on this version and follows the Hub
+  #             after the login; the PL changed the hub upload guide (pazmo-hub-upload) before
+  # The login is what launchd does at login: /bin/sh ~/.pazmo/office-start.sh with launchd's environment (the test
+  # Homebrew prefix in PAZMO_BREW_PREFIX, so the script reaches the stand-ins).
+  QA_LOGIN="${QA_LOGIN:?set QA_LOGIN}"
+  NEXT="$QA_LOGIN/next"
+  BREW="$QA_LOGIN/brew"
+  QA_LAUNCHCTL="$ROOT/scripts/qa-fake-launchctl"
+  NEXT_IMAGE=$(cat "$QA_LOGIN/image.next")
+  LOGIN_PIDS=""
+  # Each login runs in its own process group (the script, its sleep, the docker stand-in and the Office it runs): ending
+  # it ends the whole group, and waits until nothing of it is left.
+  stop_logins() { local p _; for p in $LOGIN_PIDS; do
+      { kill -TERM -- "-$p"; wait "$p"; } 2>/dev/null
+      for _ in $(seq 1 50); do kill -0 -- "-$p" 2>/dev/null || break; sleep 0.1; done
+    done; LOGIN_PIDS=""; }
+  trap stop_logins EXIT
+  # login <home>: the login's start script, in the background (its looks go on for half an hour; stop_logins ends it).
+  login() { set -m
+    env -i HOME="$1" USER="${USER:-qa}" LOGNAME="${USER:-qa}" PATH=/usr/bin:/bin:/usr/sbin:/sbin SHELL=/bin/sh \
+      PAZMO_BREW_PREFIX="$BREW" /bin/sh "$1/.pazmo/office-start.sh" &
+    LOGIN_PIDS="$LOGIN_PIDS $!"
+    set +m; }
+  # waitlog <home> <seconds> <perl pattern>: until the login's log matches (the whole log, as one text).
+  # (An empty or missing log never matches.)
+  waitlog() { local _; for _ in $(seq 1 $(( $2 * 5 ))); do
+      [ -s "$1/.pazmo/office-start.log" ] && perl -0777 -e '$_ = <STDIN> // ""; exit(m{'"$3"'}s ? 0 : 1)' <"$1/.pazmo/office-start.log" && return 0
+      sleep 0.2; done; return 1; }
+  # office_says <tree> <args…>: what the Office of that tree prints (the files the image gives this Mac).
+  office_says() { local tree="$1"; shift; node "$tree/bin/pazmo-office.mjs" "$@"; }
+  sha() { shasum -a 256 "$1" | cut -d ' ' -f 1; }
+  # same_file <id> <what> <file> <expected file>: byte for byte.
+  same_file() { if cmp -s "$3" "$4"; then pass "$1" "$2 is byte for byte $5"; else fail "$1" "$2 is not $5 ($(diff "$4" "$3" | head -3 | tr '\n' ' '))"; fi; }
+  # The files each version gives this Mac (the QA names the install line used: pazmo-qa, the QA launchctl).
+  X="$QA_LOGIN/expected"; mkdir -p "$X/this" "$X/next" || exit 1
+  for v in this next; do
+    tree="$ROOT"; [ "$v" = next ] && tree="$NEXT"
+    office_says "$tree" container mac-command --name pazmo-qa --launchctl "$QA_LAUNCHCTL" >"$X/$v/mac-command" || exit 1
+    office_says "$tree" container start-script --name pazmo-qa --launchctl "$QA_LAUNCHCTL" >"$X/$v/start-script" || exit 1
+    office_says "$tree" team upload --guide >"$X/$v/upload" || exit 1
+    office_says "$tree" team finish --guide >"$X/$v/finish" || exit 1
+  done
+  for f in mac-command start-script upload finish; do
+    cmp -s "$X/this/$f" "$X/next/$f" && { fail E9 "setup: the next version's $f is the same as this version's"; exit $failed; }
+  done
+  # What this version's install line left on each test Mac is this version's files.
+  for H in "$QA_LOGIN/home.a" "$QA_LOGIN/home.b"; do
+    same_file E9 "before the login, $(basename "$H")'s ~/.pazmo/bin/pazmo-office" "$H/.pazmo/bin/pazmo-office" "$X/this/mac-command" "this version's"
+    same_file E9 "before the login, $(basename "$H")'s ~/.pazmo/office-start.sh" "$H/.pazmo/office-start.sh" "$X/this/start-script" "this version's"
+    same_file E9 "before the login, $(basename "$H")'s pazmo-hub-finish guide" "$H/.claude/skills/pazmo-hub-finish/SKILL.md" "$X/this/finish" "this version's"
+  done
+  same_file E9 "before the login, home.a's pazmo-hub-upload guide" "$QA_LOGIN/home.a/.claude/skills/pazmo-hub-upload/SKILL.md" "$X/this/upload" "this version's"
+  PL_GUIDE="$QA_LOGIN/pl-upload-guide"
+  cp "$QA_LOGIN/home.b/.claude/skills/pazmo-hub-upload/SKILL.md" "$PL_GUIDE" || exit 1
+  B_MANAGED=$(cat "$QA_LOGIN/home.b/.claude/skills/pazmo-hub-upload/.pazmo-managed")
+  has E9 "before the login, home.b's pazmo-hub-upload guide (the PL changed it)" "$(cat "$PL_GUIDE")" "PL이 고친 줄"
+
+  # -- home.a: the Hub moved to the next version and the Office followed it while the Mac was on; then a login.
+  H="$QA_LOGIN/home.a"
+  login "$H"
+  if waitlog "$H" 120 'Office\(\Q'"$NEXT_IMAGE"'\E\)가 이 Mac에 둘 것을 확인합니다.*결과 승인 안내[^\n]*\n'; then
+    pass E9 "home.a's login log: $(grep -c . "$H/.pazmo/office-start.log") lines, the last: $(tail -1 "$H/.pazmo/office-start.log")"
+  else
+    fail E9 "home.a's login never put the next version's files in place in 120 s (log: $(tr '\n' '|' <"$H/.pazmo/office-start.log" 2>/dev/null))"
+  fi
+  LOG=$(cat "$H/.pazmo/office-start.log")
+  has E9 "home.a's login log" "$LOG" "Office를 켰습니다."
+  has E9 "home.a's login log" "$LOG" "Mac 명령 ~/.pazmo/bin/pazmo-office를 Office의 버전으로 바꿨습니다"
+  has E9 "home.a's login log" "$LOG" "로그인 스크립트 ~/.pazmo/office-start.sh를 Office의 버전으로 바꿨습니다. 다음 로그인부터 씁니다"
+  has E9 "home.a's login log" "$LOG" "claude용 허브 올리기 안내를 ~/.claude/skills/pazmo-hub-upload에 두었습니다"
+  has E9 "home.a's login log" "$LOG" "claude용 결과 승인 안내를 ~/.claude/skills/pazmo-hub-finish에 두었습니다"
+  same_file E9 "after the login, home.a's ~/.claude/skills/pazmo-hub-upload/SKILL.md" "$H/.claude/skills/pazmo-hub-upload/SKILL.md" "$X/next/upload" "the next version's"
+  same_file E9 "after the login, home.a's ~/.claude/skills/pazmo-hub-finish/SKILL.md" "$H/.claude/skills/pazmo-hub-finish/SKILL.md" "$X/next/finish" "the next version's"
+  same_file E9 "after the login, home.a's ~/.pazmo/bin/pazmo-office" "$H/.pazmo/bin/pazmo-office" "$X/next/mac-command" "the next version's"
+  same_file E9 "after the login, home.a's ~/.pazmo/office-start.sh" "$H/.pazmo/office-start.sh" "$X/next/start-script" "the next version's"
+  same E9 "after the login, home.a's Mac command and login script modes" "$(stat -f %Lp "$H/.pazmo/bin/pazmo-office") $(stat -f %Lp "$H/.pazmo/office-start.sh")" "755 755"
+  same E9 "after the login, home.a's guides' .pazmo-managed (the sha256 of what was written, so the next version can replace them again)" \
+    "$(sed -n 1p "$H/.claude/skills/pazmo-hub-upload/.pazmo-managed") $(sed -n 1p "$H/.claude/skills/pazmo-hub-finish/.pazmo-managed")" "$(sha "$X/next/upload") $(sha "$X/next/finish")"
+  # The new Mac command works: the PL's claude runs it for the guide.
+  HOME="$H" PAZMO_BREW_PREFIX="$BREW" "$H/.pazmo/bin/pazmo-office" team upload --guide >"$QA_LOGIN/a-guide.out" 2>&1
+  same_file E9 "home.a's new ~/.pazmo/bin/pazmo-office team upload --guide output" "$QA_LOGIN/a-guide.out" "$X/next/upload" "the next version's guide"
+  # The script replaced itself while it ran: it runs on (its looks go on) with nothing broken in its log.
+  sleep 2
+  if kill -0 "${LOGIN_PIDS##* }" 2>/dev/null; then pass E9 "home.a's login script still runs after it replaced itself"; else fail E9 "home.a's login script stopped after it replaced itself"; fi
+  lacks E9 "home.a's login log" "$(cat "$H/.pazmo/office-start.log")" "rror"
+  stop_logins
+
+  # -- home.b: the Mac was off while the Hub moved; the PL changed the upload guide. At the login the Office comes on
+  # this version, then follows the Hub to the next one (the Office's own update, which the stand-in plays by switching
+  # the Office container's image).
+  H="$QA_LOGIN/home.b"
+  login "$H"
+  waitlog "$H" 120 'Office\([^)]*\)가 이 Mac에 둘 것을 확인합니다.*결과 승인 안내[^\n]*\n' \
+    || fail E9 "home.b's login never looked at the Office in 120 s (log: $(tr '\n' '|' <"$H/.pazmo/office-start.log" 2>/dev/null))"
+  LOG=$(cat "$H/.pazmo/office-start.log")
+  has E9 "home.b's login log" "$LOG" "Office를 켰습니다."
+  has E9 "home.b's login log, the Office still on this version" "$LOG" "Mac 명령 ~/.pazmo/bin/pazmo-office는 이미 최신입니다"
+  has E9 "home.b's login log, the Office still on this version" "$LOG" "claude용 허브 올리기 안내: 고친 안내가 있어 그대로 둡니다"
+  # The Office follows the Hub: its container now runs the next version's image.
+  printf '%s\n' "$NEXT_IMAGE" >"$H/.qa-office/image"
+  if waitlog "$H" 150 'Office\(\Q'"$NEXT_IMAGE"'\E\)가 이 Mac에 둘 것을 확인합니다.*결과 승인 안내[^\n]*\n'; then
+    pass E9 "home.b's login looked again once the Office followed the Hub"
+  else
+    fail E9 "home.b's login never put the next version's files in place in 150 s after the Office followed the Hub (log: $(tr '\n' '|' <"$H/.pazmo/office-start.log"))"
+  fi
+  # The log from the look at the next version's Office on.
+  AFTER=$(awk -v img="$NEXT_IMAGE" 'index($0, img) { p = 1 } p' "$H/.pazmo/office-start.log")
+  has E9 "home.b's login log, after the Office followed the Hub" "$AFTER" "Mac 명령 ~/.pazmo/bin/pazmo-office를 Office의 버전으로 바꿨습니다"
+  has E9 "home.b's login log, after the Office followed the Hub" "$AFTER" "로그인 스크립트 ~/.pazmo/office-start.sh를 Office의 버전으로 바꿨습니다. 다음 로그인부터 씁니다"
+  has E9 "home.b's login log, after the Office followed the Hub" "$AFTER" "claude용 허브 올리기 안내: 고친 안내가 있어 그대로 둡니다"
+  has E9 "home.b's login log, after the Office followed the Hub" "$AFTER" "claude용 결과 승인 안내를 ~/.claude/skills/pazmo-hub-finish에 두었습니다"
+  same_file E9 "after the login, home.b's ~/.pazmo/bin/pazmo-office" "$H/.pazmo/bin/pazmo-office" "$X/next/mac-command" "the next version's"
+  same_file E9 "after the login, home.b's ~/.pazmo/office-start.sh" "$H/.pazmo/office-start.sh" "$X/next/start-script" "the next version's"
+  same_file E9 "after the login, home.b's ~/.claude/skills/pazmo-hub-finish/SKILL.md" "$H/.claude/skills/pazmo-hub-finish/SKILL.md" "$X/next/finish" "the next version's"
+  same_file E9 "after the login, home.b's ~/.claude/skills/pazmo-hub-upload/SKILL.md (the PL changed it)" "$H/.claude/skills/pazmo-hub-upload/SKILL.md" "$PL_GUIDE" "the PL's own"
+  same E9 "after the login, home.b's pazmo-hub-upload/.pazmo-managed" "$(cat "$H/.claude/skills/pazmo-hub-upload/.pazmo-managed")" "$B_MANAGED"
+  lacks E9 "home.b's login log" "$(cat "$H/.pazmo/office-start.log")" "rror"
+  stop_logins
+  exit $failed
+fi
+
+BASE_URL="${BASE_URL:?set BASE_URL}"
+HUB_CA="${HUB_CA:?set HUB_CA}"
+QA_STATE="${QA_STATE:?set QA_STATE}"
+E5_OFFICE="${E5_OFFICE:?set E5_OFFICE}"
+QA_HOME="${QA_HOME:?set QA_HOME}"
+QA_BREW="${QA_BREW:?set QA_BREW}"
+PL=$(cat "$QA_STATE/session.pl")
+MAC_NAME="QA 맥북"
+PROJECT="QA Mac 기획 프로젝트"
+OTHER_PROJECT="QA 남의 레포 프로젝트"
+CHANGED="그사이 기획이 바뀌었습니다. team plan status로 지금 상태를 다시 확인하세요."
 # page <session> <path>: a member's view of a Hub page, the status on the last line.
 page() { curl -sS --max-time 15 --cacert "$HUB_CA" -H "Cookie: pazmo_hub=$1" -w '\n%{http_code}' "$BASE_URL$2"; }
 get() { local out; out=$(page "$1" "$2"); [ "${out##*$'\n'}" = 200 ] || fail "$3" "GET $2 answered ${out##*$'\n'}"; printf '%s' "${out%$'\n'*}"; }

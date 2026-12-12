@@ -35,7 +35,7 @@
       "rounds": 0
     },
     "E9": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E10": {
@@ -138,11 +138,11 @@
       "serves": [
         "E9"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "3ec8fc1e7a87814dfd8037ccb3c3948d4b6b4310"
       ],
-      "note": null
+      "note": "E9 checked with stand-ins for the VM docker/colima and a next-version copy; a real login on the next real Hub version is not run (it does not exist yet)."
     },
     {
       "id": "T6",

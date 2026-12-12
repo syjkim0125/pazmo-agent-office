@@ -1,8 +1,15 @@
 #!/usr/bin/env bash
 set -u
-# Whole QA run for docs/stories/mac-upload-starts-kit-plan.md (E1–E8, E10–E13 as far as the Hub and the Mac command show
-# them), no model needed.
-# Run: [QA_KIT_SOURCE=<a local git copy of the public kit>] bash qa/mac-upload-starts-kit-plan.run.sh [--serve]
+# Whole QA run for docs/stories/mac-upload-starts-kit-plan.md (E1–E13 as far as the Hub, the Mac command and the login
+# script show them), no model needed.
+# Run: [QA_KIT_SOURCE=<a local git copy of the public kit>] [QA_EXAMPLES=E9] bash qa/mac-upload-starts-kit-plan.run.sh [--serve]
+#   0. (checks only; QA_EXAMPLES=E9 runs only this) E9, no Hub: two test Macs ($T/login/home.a, home.b) as this
+#      version's install line leaves them (its own text writes ~/.pazmo/bin/pazmo-office and ~/.pazmo/office-start.sh with
+#      QA's names, and its own hub_guides the two claude guides), the Office VM then off and the Office container
+#      stopped. The next Hub version is this commit's tree (`git archive HEAD`) with a line added to each claude guide, to
+#      the Mac command and to the login script. The test Office VM's docker and colima are stand-ins: `docker exec
+#      pazmo-qa pazmo-office …` runs the Office of the image the container runs (this repository, or the next version's
+#      tree). The checks then log in (launchd's /bin/sh ~/.pazmo/office-start.sh) and read what the Mac has after it.
 #   The PL's claude runs `~/.pazmo/bin/pazmo-office team plan …`, the Mac command the install line writes. Here that is
 #   the real Mac command (generated from src/hub/installer.ts) in a test home ($T/home), whose Office VM docker is a
 #   stand-in: `docker exec … pazmo-office container plan <action> …` runs this repository's Office CLI as `team plan
@@ -39,6 +46,114 @@ cleanup() { if [ -n "$APP_PID" ]; then pkill -P "$APP_PID" 2>/dev/null; kill "$A
 trap cleanup EXIT
 export PATH="$HOME/.nvm/versions/node/v24.19.0/bin:/opt/homebrew/opt/node@24/bin:$PATH"
 MODE="${1:-}"
+status=0
+
+# ---- 0. E9 (no Hub): a login after the Hub moved to its next version.
+L="$T/login"
+QA_NAME=pazmo-qa
+QA_LAUNCHCTL="$ROOT/scripts/qa-fake-launchctl"
+THIS_COMMIT=$(git rev-parse HEAD) || exit 2
+NEXT_COMMIT=$(printf 'qa next version after %s' "$THIS_COMMIT" | shasum | cut -c1-40)
+login_fixture() {
+  local H NODE
+  NODE=$(command -v node) || return 1
+  mkdir -p "$L/next" "$L/brew/bin" || return 1
+  # The next version's Office: each file it gives the Mac has one more line.
+  git archive HEAD | tar -x -C "$L/next" && ln -s "$ROOT/node_modules" "$L/next/node_modules" || return 1
+  perl -0pi -e 's/^(const MAC_COMMAND = `#!\/bin\/sh\n)/$1# QA: the next version of the Mac command\n/m; s/^(const START_SCRIPT = `#!\/bin\/sh\n)/$1# QA: the next version of the login script\n/m' \
+    "$L/next/src/hub/installer.ts" || return 1
+  [ "$(grep -c '^# QA: the next version of the' "$L/next/src/hub/installer.ts")" = 2 ] || { echo "the next version's installer.ts was not changed"; return 1; }
+  for g in upload finish; do printf '\nQA 다음 버전: 이 안내가 바뀌었습니다.\n' >>"$L/next/skills/pazmo-hub-$g/SKILL.md" || return 1; done
+  printf '%s\n' "localhost:5000/pazmo-office:$NEXT_COMMIT" >"$L/image.next"
+  # The test Office VM's docker and colima.
+  cat >"$L/brew/bin/docker" <<'SH'
+#!/bin/sh
+# QA stand-in for the test Office VM's docker (E9). Its state is the test Mac's own, in $HOME/.qa-office: vm (on|off),
+# name (the Office container), running (true|false), image (the image the Office container runs) and trees/<commit>
+# (the Office of that image's commit). Every call is appended to $HOME/docker.log.
+S="$HOME/.qa-office"
+printf '%s\n' "$*" >>"$HOME/docker.log"
+[ "${1:-}" = --host ] && shift 2
+[ "$(cat "$S/vm")" = on ] || { echo "Cannot connect to the Docker daemon. Is the docker daemon running?" >&2; exit 1; }
+NAME=$(cat "$S/name")
+case "${1:-}" in
+  version) echo 27.4.0; exit 0 ;;
+  container)
+    [ "${2:-}" = inspect ] && [ "${3:-}" = --format ] || exit 125
+    [ "${5:-}" = "$NAME" ] || { echo "Error: No such container: ${5:-}" >&2; exit 1; }
+    case "${4:-}" in
+      '{{.State.Running}}') cat "$S/running" ;;
+      '{{.Config.Image}}') cat "$S/image" ;;
+      *) exit 125 ;;
+    esac
+    exit 0 ;;
+  start)
+    [ "${2:-}" = "$NAME" ] || { echo "Error: No such container: ${2:-}" >&2; exit 1; }
+    echo true >"$S/running"
+    echo "$NAME"
+    exit 0 ;;
+  exec)
+    shift
+    [ "${1:-}" = -i ] && shift
+    { [ "${1:-}" = "$NAME" ] && [ "$(cat "$S/running")" = true ]; } || { echo "Error: container ${1:-} is not running" >&2; exit 1; }
+    shift
+    [ "${1:-}" = pazmo-office ] || exit 127
+    shift
+    IMAGE=$(cat "$S/image")
+    TREE=$(cat "$S/trees/${IMAGE##*:}") || exit 125
+    exec @NODE@ "$TREE/bin/pazmo-office.mjs" "$@" ;;
+esac
+exit 125
+SH
+  perl -pi -e 's|\@NODE\@|'"$NODE"'|' "$L/brew/bin/docker" || return 1
+  cat >"$L/brew/bin/colima" <<'SH'
+#!/bin/sh
+# QA stand-in for colima (E9): `colima start <the Office VM> …` turns the test Office VM on.
+printf '%s\n' "$*" >>"$HOME/colima.log"
+{ [ "${1:-}" = start ] && [ "${2:-}" = "$(cat "$HOME/.qa-office/name")" ]; } || exit 1
+echo on >"$HOME/.qa-office/vm"
+SH
+  chmod 755 "$L/brew/bin/docker" "$L/brew/bin/colima" || return 1
+  # The install line's own text: its Mac command and login script heredocs and its claude guide functions.
+  node --input-type=module -e '
+    const { installScript } = await import(process.argv[1] + "/src/hub/installer.ts");
+    process.stdout.write(installScript({ hub: "https://hub.example.test", officeCommit: null }));' "$ROOT" >"$L/install.sh" || return 1
+  heredoc() { sed -n "/<<'$1'\$/,/^$1\$/p" "$L/install.sh" | sed '1d;$d'; }
+  awk '/^  sha256_of\(\) \{$/ { p = 1 } p { print } p && /^  hub_guides\(\) \{$/ { g = 1 } g && /^  }$/ { exit }' "$L/install.sh" >"$L/guides.sh"
+  grep -q '^  hub_guides() {$' "$L/guides.sh" || { echo "no hub_guides in the install line"; return 1; }
+  for H in "$L/home.a" "$L/home.b"; do
+    mkdir -p "$H/.pazmo/bin" "$H/.colima/$QA_NAME" "$H/.qa-office/trees" "$H/Library/LaunchAgents" && chmod 700 "$H" || return 1
+    echo "$QA_NAME" >"$H/.qa-office/name"; echo on >"$H/.qa-office/vm"; echo true >"$H/.qa-office/running"
+    echo "localhost:5000/pazmo-office:$THIS_COMMIT" >"$H/.qa-office/image"
+    echo "$ROOT" >"$H/.qa-office/trees/$THIS_COMMIT"; echo "$L/next" >"$H/.qa-office/trees/$NEXT_COMMIT"
+    # What the install line does (autostart, mac_command, then hub_guides once the Office runs this version), with
+    # QA's names (PAZMO_QA_NAME=pazmo-qa, PAZMO_QA_LAUNCHCTL).
+    heredoc START_EOF | sed -e "s|__NAME__|$QA_NAME|g" -e "s|__AGENT_LABEL__|com.$QA_NAME.container|g" -e "s|__LAUNCHCTL__|$QA_LAUNCHCTL|g" \
+      >"$H/.pazmo/office-start.sh" && chmod 0755 "$H/.pazmo/office-start.sh" || return 1
+    heredoc COMMAND_EOF | sed -e "s|__NAME__|$QA_NAME|g" -e "s|__AGENT_LABEL__|com.$QA_NAME.container|g" -e "s|__LAUNCHCTL__|$QA_LAUNCHCTL|g" \
+      >"$H/.pazmo/bin/pazmo-office" && chmod 0755 "$H/.pazmo/bin/pazmo-office" || return 1
+    env -i HOME="$H" PATH=/usr/bin:/bin:/usr/sbin:/sbin BREW="$L/brew" CONTAINER="$QA_NAME" SOCKET="unix://$H/.colima/$QA_NAME/docker.sock" \
+      /bin/sh -c 'office_docker() { "$BREW/bin/docker" --host "$SOCKET" "$@"; }; . "$1"; hub_guides' sh "$L/guides.sh" >"$H/install-guides.log" 2>&1 || return 1
+    grep -q 'pazmo-hub-finish에 두었습니다' "$H/install-guides.log" || { echo "the install line's guides: $(tr '\n' '|' <"$H/install-guides.log")"; return 1; }
+    # Then the Mac is shut down: at the next login the Office VM is off and the Office container stopped.
+    echo off >"$H/.qa-office/vm"; echo false >"$H/.qa-office/running"
+  done
+  # home.a: the Office followed the Hub to the next version while the Mac was on, before it was shut down.
+  echo "localhost:5000/pazmo-office:$NEXT_COMMIT" >"$L/home.a/.qa-office/image"
+  # home.b: the PL changed the hub upload guide.
+  printf '\nPL이 고친 줄: 이 팀은 올리기 전에 프로젝트 이름을 꼭 묻습니다.\n' >>"$L/home.b/.claude/skills/pazmo-hub-upload/SKILL.md"
+}
+if [ "$MODE" != --serve ]; then
+  login_fixture || { echo "FAIL setup: E9's test Macs"; exit 2; }
+  QA_PHASE=login QA_LOGIN="$L" bash qa/mac-upload-starts-kit-plan.sh || status=1
+fi
+if [ "${QA_EXAMPLES:-}" = E9 ]; then
+  left=$(pgrep -f "$L/home" | head -1)
+  cleanup; trap - EXIT
+  echo "Left running: ${left:-none}"
+  exit $status
+fi
+
 KIT_SOURCE="${QA_KIT_SOURCE:-$HOME/.claude/plugins/marketplaces/pazmo-story-to-dev}"
 OLD_COMMIT=e8c50f799e2bab63be6f57f83411306271fa3ebe
 git -C "$KIT_SOURCE" rev-parse --verify -q HEAD >/dev/null \
@@ -47,7 +162,6 @@ free_port() { node -e 'const s=require("net").createServer();s.listen(0,"127.0.0
 PORT="${PORT:-$(free_port)}"
 BASE_URL="https://127.0.0.1:$PORT"
 kgit() { git -C "$1" -c user.name="QA" -c user.email="qa@example.test" -c commit.gpgsign=false "${@:2}"; }
-status=0
 
 # The PL's clone of app-be, with an origin that names host and path as `team add` asks.
 mkdir -p "$T/pl" && git init -q -b main "$T/pl/app-be" && kgit "$T/pl/app-be" commit -q --allow-empty -m init \
