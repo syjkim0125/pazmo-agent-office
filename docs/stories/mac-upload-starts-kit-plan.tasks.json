@@ -179,8 +179,10 @@
         "E6",
         "E10"
       ],
-      "status": "todo",
-      "commits": []
+      "status": "built",
+      "commits": [
+        "10193786812aef6cc48d4655d55ede330d73e817"
+      ]
     }
   ]
 }
