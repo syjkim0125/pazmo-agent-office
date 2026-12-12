@@ -165,8 +165,10 @@
         "E9",
         "E6"
       ],
-      "status": "todo",
-      "commits": []
+      "status": "built",
+      "commits": [
+        "fe5be24c5f7bdefc4d08c2d68da100a4f5fd168b"
+      ]
     },
     {
       "id": "T8",
