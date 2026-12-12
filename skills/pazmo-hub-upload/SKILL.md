@@ -55,19 +55,25 @@ Do it at once: do not show the request first and do not ask whether to send it. 
 project's (step 2). A plan started by mistake is stopped with [취소] on its plan page.
 
 1. Write the request (the plan's "하고 싶은 일") from this conversation, in the PL's language, as plain text or
-   Markdown, with these parts:
+   Markdown. It holds only what the conversation said, in these parts, each only when the conversation has something
+   for it:
    - 무엇을 왜 만드는지: what is to be built and why.
-   - 정한 것: what was decided.
-   - 뺀 것: what was left out of the work.
-   - 남은 질문: the questions still open.
+   - 정한 것: what the conversation decided.
+   - 뺀 것: what the conversation decided to leave out of the work (not what you leave out of this text).
+   - 남은 질문: the questions raised in the conversation and left open.
    - A kit plan file written in this conversation (for example `docs/stories/<slug>.md` from the kit's `/story`): its
-     text, under a heading that names its path. None when there is none.
+     text, under a heading that names its path.
 
-   Only what the conversation said: add no requirement nobody said. Leave out every token, password, API key, secret,
-   connection detail (an address with a login in it, a connection string, a host with its account) and personal data
-   (phone numbers, email addresses, home addresses, ID or account numbers, customer records). When you left any out,
-   end the request with the line `대화에 있던 <뺀 것의 종류>는 이 글에서 뺐습니다.`, naming the kinds and never the
-   values. At most 64KB.
+   A part the conversation has nothing for is left out, heading and all: never fill it, and never write that there is
+   nothing for it (`없음`, `대화에서 정한 것이 없습니다` or the like). Add nothing of your own: no requirement,
+   decision, question, risk or suggestion that nobody in the conversation raised. What is still open is the kit's to
+   ask the PL, and the repos' kit sessions read this text as the PL's. A conversation that only said what to build,
+   why, and two things decided gives a request with 무엇을 왜 만드는지 and 정한 것, and nothing else.
+
+   Leave out every token, password, API key, secret, connection detail (an address with a login in it, a connection
+   string, a host with its account) and personal data (phone numbers, email addresses, home addresses, ID or account
+   numbers, customer records). When you left any out, end the request with the line
+   `대화에 있던 <뺀 것의 종류>는 이 글에서 뺐습니다.`, naming the kinds and never the values. At most 64KB.
 
    Also write a title: one line, at most 200 characters, naming the work (for example `결제 기능`), without `'`.
 2. Pick the project. Run `~/.pazmo/bin/pazmo-office team plan projects`. It prints
@@ -141,10 +147,10 @@ Keep each shown entry's `shareId`, `turn` and `plan.hash`: the PL's word goes to
 
 ## Send the PL's answer, 계획 승인 or final review
 
-Only to a `waiting` entry you showed in this conversation, with its `shareId` and `turn` as shown, and only the PL's
-own word to it. When the PL speaks of something you have not shown (seen on the web, say), run `team plan status`, show
-it, and let the PL answer that. Do not run `status` again between the PL's word and sending it: a turn that moved on is
-the Hub's to refuse.
+Only to a `waiting` entry you showed in this conversation and have not sent a word to yet, with its `shareId` and
+`turn` as shown, and only the PL's own word to it. Do not run `status` again between the PL's word and sending it: a
+turn that moved on is the Hub's to refuse. When the PL's word cannot go to such an entry, see "When the plan moved on"
+below.
 
 - Answer (`actions.send`): the PL's words exactly as the PL said them, 1 to 4000 characters: no polishing, no
   translating, nothing added. When the PL asks you to write the answer, show your draft and send it only after the PL
@@ -175,9 +181,25 @@ shows the PL's word with `Mac <name>에서`, and the kit session goes on: after 
 When it is unclear which entry the PL's word is for (several repos or plans wait), or whether the PL approves, or
 which of the three review calls the PL means, ask; never guess.
 
-`STALE` or `STATE` (its sentence starts with `그사이 기획이 바뀌었습니다.`): the PL answered on the web meanwhile, or
-the kit's turn moved on, and nothing was recorded. Tell the PL `그사이 기획이 바뀌었습니다.`, run `team plan status` and
-show the plans again as above. Send nothing to the new turn until the PL says their word to what you now showed.
+### When the plan moved on
+
+The plan moved on since you showed it when one of these happens:
+
+- The Hub refused the PL's word with `STALE` or `STATE` (its sentence starts with `그사이 기획이 바뀌었습니다.`): the
+  PL answered on the web meanwhile, or the kit's turn moved on. Nothing was recorded.
+- You already sent a word to the entry you showed (you told the PL `보냈습니다.` for it): it no longer waits. Do not
+  send to it again.
+- The PL's word is for a kit question, plan text or final review you have not shown, in a plan you showed (a newer
+  one the PL saw on the web, say).
+
+In each case send nothing further. Tell the PL `그사이 기획이 바뀌었습니다.`, run `team plan status` and show the
+plans again as above. Say that sentence first and in these words, not an account of your own; you may add that the
+PL's word was not recorded. Send nothing to the new turn until the PL says their word to what you now showed; never
+send the earlier word to it by itself.
+
+When you showed nothing of that plan in this conversation (the PL speaks of what they saw on the web), run
+`team plan status`, show it as above and let the PL answer that. Start with `그사이 기획이 바뀌었습니다.` there only
+when nothing in that plan waits for the kind of word the PL said (a "수락" while no final review waits, say).
 
 ## Never
 
@@ -203,7 +225,7 @@ made on the Hub.
 | `PLAN_PROJECT` | Several projects and no `--project`, or the project named is not on the Hub. | Pick the project or ask once as in step 2, then run again with `--project`. |
 | `PLAN_TEXT` | The words are empty, too long (64KB of request, 4000 characters of answer or note), not UTF-8, or the file cannot be read. | A request: shorten it (keep what was decided and the open questions) and run again. The PL's words: tell the PL. |
 | `ARGUMENT` | An option is missing or wrong. | Fix the command as this guide writes it. |
-| `STALE`, `STATE` | The plan moved on (above). | As above. |
+| `STALE`, `STATE` | The plan moved on (above). | As in "When the plan moved on". |
 | `OFFICE_OFF` | The Office container on this Mac is not on, so nothing was sent. | Wait a few minutes and run the same command again; if the Hub's /mac page still shows the Office off, the PL runs the Hub's install line again. |
 | `HUB_UNREACHABLE` | The command could not reach the Hub (network, VPN, the Hub is restarting). | A start: the same command again (above). An answer, 계획 승인 or review: run `team plan status`; if the same entry still waits at the same turn, send the same again; if not, give the PL the plan's address to see whether their word is there. |
 | `HUB_BAD_RESPONSE` | The Hub answered in a shape the command does not know (the Hub and this Office are different versions). | Wait until the Hub's /mac page shows this Mac's Office at the Hub's version, then run the same command again. |

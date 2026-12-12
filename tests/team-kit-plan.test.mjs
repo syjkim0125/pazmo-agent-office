@@ -412,6 +412,11 @@ test("T4, S4b, E1–E4, E6, E10–E13, H2: the guide makes \"허브에 올려줘
   said("<the request, exactly as sent>");
   // H2 (가): the request's parts, and what is left out of it.
   for (const part of ["무엇을 왜 만드는지", "정한 것", "뺀 것", "남은 질문", "A kit plan file written in this conversation", "`대화에 있던 <뺀 것의 종류>는 이 글에서 뺐습니다.`"]) said(part);
+  // D12: only what the conversation said; a part it has nothing for is not there at all, and nothing is added.
+  said("It holds only what the conversation said, in these parts, each only when the conversation has something for it");
+  said("남은 질문: the questions raised in the conversation and left open.");
+  said("A part the conversation has nothing for is left out, heading and all: never fill it, and never write that there is nothing for it");
+  said("Add nothing of your own: no requirement, decision, question, risk or suggestion that nobody in the conversation raised.");
   said("Leave out every token, password, API key, secret,\n   connection detail");
   // E2, E3: 직접 수행; the project asked once, only when several are left.
   said("Add `--direct` only when the PL asked for 직접 수행");
@@ -430,6 +435,12 @@ test("T4, S4b, E1–E4, E6, E10–E13, H2: the guide makes \"허브에 올려줘
   said("tell the PL `보냈습니다.`");
   said(`Tell the PL \`${KIT_PLAN_CHANGED}\`, run \`team plan status\``);
   said("Do not run `status` again between the PL's word and sending it");
+  // D13: E13's sentence also when claude can tell before sending that the turn moved on, and in these words.
+  said("Only to a `waiting` entry you showed in this conversation and have not sent a word to yet");
+  said("- You already sent a word to the entry you showed (you told the PL `보냈습니다.` for it): it no longer waits.");
+  said("- The PL's word is for a kit question, plan text or final review you have not shown, in a plan you showed");
+  said("In each case send nothing further.");
+  said("Say that sentence first and in these words, not an account of your own");
   // E6.
   for (const never of [
     "- Send an answer, 계획 승인 or final review call the PL did not say, or change the PL's words.",

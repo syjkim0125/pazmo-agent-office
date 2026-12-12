@@ -102,6 +102,22 @@ D11. `team upload` stays in the guide only as its last section, "`team upload`, 
 - To reverse: cheap (the guide)
 - Kept true by: test "guide prints the file format" in tests/hub-upload-office.test.mjs; test "T4, S4b, …" in tests/team-kit-plan.test.mjs
 
+D12. A part of the uploaded request the conversation has nothing for is left out, heading and all, and claude adds nothing of its own (refines D9's "named parts")          Status: proposed
+- Chosen: each of H2 (가)'s parts only when the conversation has something for it; 뺀 것 only what the conversation left out of the work, 남은 질문 only questions raised in the conversation and left open; no `없음` or "대화에서 정한 것이 없습니다" line; no requirement, decision, question, risk or suggestion nobody raised
+- Instead of: every part always there, with "없음" when empty (how D9 read so far); claude adding the open questions it sees itself (the request would carry questions nobody raised, which the repos' kit sessions read as the PL's)
+- Because: H2 (가) is a summary of the conversation and E6 sends nothing the PL did not say; a QA run saw three 남은 질문 nobody raised and "대화에서 정한 것이 없다" under 뺀 것
+- You would notice it is wrong if: a Mac plan's "처음에 적은 하고 싶은 일" has a 남은 질문 nobody asked in the conversation, or a part that only says there is nothing
+- To reverse: cheap (the guide; plans already started keep their text)
+- Kept true by: test "T4, S4b, E1–E4, E6, E10–E13, H2: …" in tests/team-kit-plan.test.mjs (the guide's words; what claude writes is the QA's to see)
+
+D13. claude says "그사이 기획이 바뀌었습니다." also when it can tell before sending that the PL's word is for a turn that moved on: the entry it showed already got a word from this conversation, or the word is for a question, plan or review it has not shown in a plan it showed; it sends nothing, runs status and shows the plans again (refines D10)          Status: proposed
+- Chosen: that sentence first and in these words, then the plans as E10 shows them; for a plan the conversation showed nothing of, the plans with no sentence, unless nothing in that plan waits for the kind of word the PL said
+- Instead of: sending the word to the answered turn so that the Hub refuses it with STALE (a call claude knows cannot be recorded); showing the new turn in claude's own words (the QA run: E13's sentence never said); the sentence also for every plan the conversation never showed (it would claim a change claude cannot see)
+- Because: E13 asks for the sentence whenever the turn moved on before the PL's word could go; E6 and D10 (the word goes only to what claude showed and still waits)
+- You would notice it is wrong if: after claude sent "고쳐서 수락" and the kit posted a new final review, the PL's "수락" in the conversation is answered without "그사이 기획이 바뀌었습니다.", or is recorded on the plan page before the PL says it again to the review claude then showed
+- To reverse: cheap (the guide)
+- Kept true by: test "T4, S4b, E1–E4, E6, E10–E13, H2: …" in tests/team-kit-plan.test.mjs (the guide's words; what claude says is the QA's to see)
+
 ## Flags
 
 F1. E1 and E7 disagree on a Mac-started plan's split (raised by the T1 builder). E1's third bullet says the plan page shows
