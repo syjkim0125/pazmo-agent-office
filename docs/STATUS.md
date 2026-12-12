@@ -1,3 +1,18 @@
+# 2026-12-12 Mac의 claude 대화에서 "허브에 올려줘" 한마디로 kit 기획이 시작되고, 그 기획에 대화로 답합니다 — 초안, 아직 수락 전 ([Story](stories/mac-upload-starts-kit-plan.md), [결정](stories/mac-upload-starts-kit-plan.decisions.md))
+
+- PL이 자기 Mac의 claude와 일을 얘기한 뒤 "허브에 올려줘"라고 하면, claude가 대화를 하고 싶은 일(무엇을 왜, 정한 것, 뺀 것, 남은 질문, 대화의 kit 계획 파일 중 대화에 있는 것만. 토큰·비밀번호·접속 정보·개인 정보는 빼고 뺐다고 적음)로 정리해 묻지 않고 허브에 kit 기획을 시작하고, 기획 주소와 올린 글을 보여 줍니다. "직접 수행으로 허브에 올려줘"면 직접 수행입니다. 올릴 프로젝트를 정할 수 없을 때만 한 번 묻습니다. 같은 올리기가 다시 실행되면 처음 기획을 돌려줍니다(취소된 것이면 새 기획).
+- Hub는 PL의 지금 연결된 Mac이 받은 연결로 온 것이고 PL이 프로젝트의 모든 레포 담당자일 때만 받습니다(H1 (가)). 담당자가 아님, kit 없음, 옛 허브, 지금 Mac이 아님은 각각의 문장과 고치는 법으로 거절하고 기획을 만들지 않습니다.
+- Mac에서 시작한 기획은 PL의 Office가 레포 나누기를 제안하면 이대로 시작 없이 레포 몫 1이 바로 시작합니다(S1). 보드 카드는 "Mac 기획", 기획 화면 머리 줄은 "Mac <이름>의 claude에서 시작"입니다(S3). 웹 새 Story로 시작한 기획은 그대로입니다.
+- 같은 대화에서 "허브 기획 어떻게 됐어?"라고 하면 PL의 진행 중 기획과 PL을 기다리는 kit의 질문·계획 글·최종 리뷰 글을 그대로 보여 주고, PL이 말한 답·"승인"·최종 리뷰(수락 / 고쳐서 수락 / 방향이 다름)를 보냅니다(S2, H3 (가)). 기획 화면에는 "Mac <이름>에서"가 붙고, 그사이 바뀐 차례에는 "그사이 기획이 바뀌었습니다."로 아무것도 기록하지 않습니다. claude는 PL이 말하지 않은 것을 보내지 않습니다.
+- "허브에 올려줘"는 언제나 kit 기획을 시작하고(S4b), `team upload`는 손으로 실행할 때 그대로 돕니다. Mac 명령에 `team plan`이 생겼습니다.
+- 이 버전의 설치 한 줄을 한 번 실행한 Mac은 로그인 때 Office 컨테이너가 켜지면 그 Office 이미지가 주는 Mac 명령 `~/.pazmo/bin/pazmo-office`, 로그인 스크립트 자신, claude 안내 둘을 다시 놓습니다(S5, D14·D15). PL이 고친 안내는 그대로 둡니다. 이 버전 자체는 Mac마다 설치 한 줄을 한 번 다시 실행해야 닿습니다.
+- Hub DB에 Mac에서 시작한 기획의 Mac과 이름, 대화로 보낸 답·승인·리뷰의 Mac과 이름을 남기는 새 표가 둘 생깁니다(D1, D6. 기존 행은 바꾸지 않음).
+- README, CONCEPTS.md, `docs/LOCAL-PREVIEW.md`, CLI 사용법이 Mac에서 시작하고 답하는 길을 말합니다.
+- story-to-dev 0.5.x `/story`(큰 작업, Epic)로 만들고 있습니다.
+- **확인:** 최종 리뷰에서 채웁니다.
+- **남은 것:** 최종 리뷰에서 채웁니다. 결정 기록의 열린 항목(F2 로그인 때 다시 놓기의 신뢰 경계)은 최종 리뷰에서 답합니다.
+- **승인:** 아직 없습니다(최종 리뷰 전 초안).
+
 # 2026-12-09 Office 이미지에 실리는 프로그램의 라이선스를 고지합니다 ([Story](stories/image-third-party-notices.md), [최종 리뷰](stories/image-third-party-notices.review.md), [결정](stories/image-third-party-notices.decisions.md))
 
 - `THIRD_PARTY_NOTICES.md`에 "Programs in the Office image" 절이 생겼습니다: Node.js(npm·corepack 포함), Yarn, Docker CLI, gh, codex-exec-server, Claude Code, gitleaks, opengrep마다 Dockerfile이 고정한 버전, 라이선스, 그 버전의 소스 링크, 이미지 안 위치. Codex 문장은 이미지가 codex-exec-server를 싣는다고 바르게 말하고, `LICENSING.md` 표에도 한 줄이 생겼습니다.
