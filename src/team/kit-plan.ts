@@ -33,6 +33,12 @@ export const PLAN_OPTIONS: Record<PlanAction, { values: string[]; switches: stri
 };
 /** Every option `team plan` has, for the CLI's own option checks. */
 export const PLAN_FLAGS: readonly string[] = ["--title", "--direct", "--share", "--turn", "--hash", "--verdict", "--text"];
+/**
+ * The options of `team plan` and `container plan` whose value may start with "--": the title claude gives the plan (its
+ * summary of the conversation, such as "--dry-run 옵션 추가") and a project's name on the Hub. They take the next
+ * argument whatever it is, as the Mac's `team plan` passes it on; the other options' values are never words of the PL's.
+ */
+export const PLAN_FREE_VALUES: readonly string[] = ["--title", "--project"];
 
 /** What a `team plan` run asks, checked. `text` is the PL's words as given, byte for byte. */
 export type PlanRequest =

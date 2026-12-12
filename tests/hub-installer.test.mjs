@@ -1204,6 +1204,12 @@ test("mac-upload-starts-kit-plan T3: team plan hands the PL's words to the Offic
   assert.deepEqual(w.docker(), ["docker container inspect --format {{.State.Running}} pazmo-office", `${PLAN} start --title 쿠폰 발급 "새" --project 팀 프로젝트 --direct`]);
   assert.equal(w.input("docker"), words, "the file byte for byte");
   assert.equal(w.calls().some((c) => /^(node|git|gh|claude) /.test(c)), false);
+  // E1: a title claude gives that starts with "--", and a project named so, go on as the values they are (container
+  // plan takes them as values too: tests/team-kit-plan.test.mjs).
+  const dashed = await command(w, ["team", "plan", "start", "--title", "--dry-run 옵션 추가", "--project", "--실험", "--text", "-"], { ...ON, FAKE_EXEC_OUT: answer }, words);
+  assert.equal(dashed.code, 0, dashed.text);
+  assert.deepEqual(w.docker().slice(1), [`${PLAN} start --title --dry-run 옵션 추가 --project --실험`]);
+  assert.equal(w.input("docker"), words);
 
   // --text -: this command's own standard input, byte for byte.
   const piped = await command(w, ["team", "plan", "answer", "--share", "s-1", "--turn", "3", "--text", "-"], { ...ON, FAKE_EXEC_OUT: '{"ok":true}' }, words);

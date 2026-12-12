@@ -23,7 +23,7 @@ import { inOfficeContainer, prepareContainerCa } from "../runtime/container.ts";
 import { assertOfficeContainer, followOfficeLog, replaceContainerCommand, runContainerOffice } from "./container.ts";
 import { containerSetupCommand, memberGhLogin } from "./container-setup.ts";
 import { containerTeamCommand } from "./container-team.ts";
-import { PLAN_ACTIONS, PLAN_FLAGS, PLAN_OPTIONS } from "../team/kit-plan.ts";
+import { PLAN_ACTIONS, PLAN_FLAGS, PLAN_FREE_VALUES, PLAN_OPTIONS } from "../team/kit-plan.ts";
 import { macCommandFile, startScriptFile } from "../hub/installer.ts";
 import type { PlanAction, PlanOptions } from "../team/kit-plan.ts";
 
@@ -215,7 +215,9 @@ export async function main(args: string[]): Promise<void> {
         options[flag] = true;
       else {
         const value = args.shift();
-        if (!value || value.startsWith("--"))
+        // A plan's title or project may itself start with "--" (PLAN_FREE_VALUES); elsewhere such a value is a flag
+        // given where the value belongs.
+        if (!value || (value.startsWith("--") && !(planned && PLAN_FREE_VALUES.includes(flag))))
           fail("ARGUMENT", `Missing value: ${flag}`);
         options[flag] = value;
       }

@@ -253,6 +253,20 @@ test("the command line: team plan reads the PL's words from --text, or with --te
   const status = await run(["status"]);
   assert.equal(JSON.parse(status.stdout).plans[0].id, out.planId);
 
+  // E1: whatever title claude gives the plan, also one that starts with "--", and a project whose name does.
+  const dash = await run(["start", "--title", "--dry-run 옵션 추가", "--text", "-"], "미리 보기만 하는 옵션을 더합니다.\n");
+  assert.equal(dash.code, 0, dash.stderr);
+  const dashed = JSON.parse(dash.stdout);
+  assert.deepEqual([dashed.title, w.view(dashed.planId).title, dashed.already], ["--dry-run 옵션 추가", "--dry-run 옵션 추가", false]);
+  const { projectId: flagLike } = w.board.createProject({ member: w.pl }, "--실험", [{ repoId: w.repos["app-fe"], baseBranch: "develop" }]);
+  const inProject = await run(["start", "--title", "--direct 없이", "--project", "--실험", "--text", "-"], "화면을 바꿉니다.\n");
+  assert.equal(inProject.code, 0, inProject.stderr);
+  assert.deepEqual(JSON.parse(inProject.stdout).project, { id: flagLike, name: "--실험" });
+  // The same words in the container form, as the Mac's team plan passes them on: taken as values (outside the Office
+  // image it stops at PLATFORM, after the options were read).
+  const contained = spawnSync(process.execPath, [cli, "container", "plan", "start", "--title", "--dry-run 옵션 추가", "--project", "--실험"], { encoding: "utf8", input: "" });
+  assert.equal(JSON.parse(contained.stderr).code, "PLATFORM", contained.stderr);
+
   // The guide is the upload's: "허브에 올려줘" and the PL's plans are one guide.
   const shown = spawnSync(process.execPath, [cli, "team", "plan", "--guide"], { encoding: "utf8" });
   assert.equal(shown.status, 0, shown.stderr);
@@ -272,6 +286,16 @@ test("the command line: team plan reads the PL's words from --text, or with --te
     ["team", "upload", "--direct"],
     ["container", "plan", "status", "--data-dir", "/x"],
     ["container", "plan", "start", "--title", "x", "--text", "-"],
+    // Only a plan's title and project take a value that starts with "--"; a missing one is still refused.
+    ["team", "plan", "start", "--text", "-", "--title"],
+    ["team", "plan", "start", "--title", "", "--text", "-"],
+    ["team", "plan", "start", "--title", "--text", "-"],
+    ["team", "plan", "answer", "--share", "--turn", "1", "--text", "-"],
+    ["team", "plan", "review", "--share", "s", "--turn", "1", "--verdict", "--accept"],
+    ["container", "plan", "approve", "--share", "s", "--turn", "1", "--hash", "--x"],
+    ["team", "add", "--project", "--x", "--data-dir", w.data],
+    ["team", "upload", "--story", "s.md", "--tasks", "t.json", "--project", "--x", "--data-dir", w.data],
+    ["container", "upload", "--project", "--x"],
   ]) {
     const r = spawnSync(process.execPath, [cli, ...args], { encoding: "utf8", input: "" });
     assert.equal(r.status, 1, args.join(" "));
