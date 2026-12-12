@@ -144,3 +144,14 @@ its first share with no [이대로 시작]. E1 was written before S1 was chosen.
 - Blocks: QA of E1's "나누기 확인과 [이대로 시작]" bullet. Parks no task.
 - Answer (syjkim0125, 2026-12-11): "E7대로 바꾸기" — option (a). The plan's E1 bullet now says the page goes straight to
   "레포별 kit 진행" with no [이대로 시작].
+
+F2. Trust boundary of T5's login refresh (raised by the T5 builder). Until now the Office container gave the Mac only the
+claude guides, and only while the person ran the install line. With T5 (D14), what the running Office image prints
+becomes `~/.pazmo/bin/pazmo-office` and `~/.pazmo/office-start.sh`, which the Mac runs at every login and the PL's
+claude runs. Whoever takes control of the Office container (its user can use the VM's docker socket) can then get code
+run on the Mac. The plan does not weigh this boundary.
+- Options: (a) keep as built; (b) only the guides at login, the Mac command and login script only from the install line
+  (cheap: drop the two `mac_file` calls; E9's `~/.pazmo/bin/pazmo-office` part then needs the install line again);
+  (c) the Mac command and login script from the Hub over HTTPS (a new Hub route and the Hub address in the script; it
+  can lag behind the Office's version).
+- Blocks: nothing built; parks no task. For the security review and the person at the final review.

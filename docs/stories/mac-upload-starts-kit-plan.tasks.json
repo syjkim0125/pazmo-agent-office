@@ -138,8 +138,10 @@
       "serves": [
         "E9"
       ],
-      "status": "todo",
-      "commits": [],
+      "status": "built",
+      "commits": [
+        "3ec8fc1e7a87814dfd8037ccb3c3948d4b6b4310"
+      ],
       "note": null
     },
     {
