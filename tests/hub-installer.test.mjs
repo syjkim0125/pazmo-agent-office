@@ -103,6 +103,18 @@ case "$name" in
     # FAKE_NO_CLT: a Mac without the command line developer tools, whose /usr/bin/git only offers to install them.
     if [ -n "\${FAKE_NO_CLT:-}" ]; then echo "xcode-select: error: unable to get active developer directory" >&2; exit 2; fi
     echo /Library/Developer/CommandLineTools ;;
+  curl)
+    # The hub's /mac-files.sha256 for the start script at login (mac-upload-starts-kit-plan T7): with FAKE_HUB_PORT, what a
+    # real hub listening on that port of 127.0.0.1 answers for the URL's path (https://<FAKE_HUB_HOST>/..., sent with that
+    # Host); else FAKE_LOG.sums when a test wrote one; else a hub out of reach.
+    for a in "$@"; do url="$a"; done
+    if [ -n "\${FAKE_HUB_PORT:-}" ]; then
+      rest="\${url#https://$FAKE_HUB_HOST}"
+      if [ "$rest" = "$url" ]; then echo "curl: (6) Could not resolve host" >&2; exit 6; fi
+      exec /usr/bin/curl -fsS --max-time 10 -H "Host: $FAKE_HUB_HOST" "http://127.0.0.1:$FAKE_HUB_PORT$rest"
+    fi
+    if [ -f "$FAKE_LOG.sums" ]; then cat "$FAKE_LOG.sums"; exit 0; fi
+    echo "curl: (6) Could not resolve host" >&2; exit 6 ;;
   launchctl)
     # launchd knows the earlier Office's agent while FAKE_LOADED is set, until a bootout (unless FAKE_STUCK).
     case "$1" in
@@ -206,7 +218,8 @@ function world(t, { macGit = true } = {}) {
   const put = (path) => symlinkSync(FAKE_FILE, path);
   for (const name of ["brew", "colima", "docker"]) put(join(prefix, "bin", name));
   // launchctl too: the real one would answer for this Mac's own Office.
-  for (const name of ["uname", "sysctl", "arch", "security", "hostname", "launchctl", "sleep", "dscl", "xcode-select"]) put(join(fakebin, name));
+  // curl too: the start script at login asks the hub what the Mac's files are (mac-upload-starts-kit-plan T7).
+  for (const name of ["uname", "sysctl", "arch", "security", "hostname", "launchctl", "sleep", "dscl", "xcode-select", "curl"]) put(join(fakebin, name));
   // This Mac's own git, unless the test reads the real one's configuration under this HOME (macGit: false).
   if (macGit) put(join(fakebin, "git"));
   writeFileSync(log, "");
@@ -1290,21 +1303,37 @@ test("mac-upload-starts-kit-plan T3: team plan refuses before sending anything: 
 // ---- mac-upload-starts-kit-plan T5 (S5, E9): at login the Office's own files for this Mac ----
 
 const NAMES = { name: "pazmo-office", launchctl: "launchctl" };
+/** The start script also carries the hub its install line came from (T7). */
+const START_NAMES = { ...NAMES, hub: PUBLIC };
 const startPath = (w) => join(w.home, ".pazmo", "office-start.sh");
-const macFileCall = (what) => `docker exec pazmo-office pazmo-office container ${what} --name pazmo-office --launchctl launchctl`;
+const macFileCall = (what) =>
+  `docker exec pazmo-office pazmo-office container ${what} --name pazmo-office --launchctl launchctl${what === "start-script" ? ` --hub ${PUBLIC}` : ""}`;
 /** The Office on at login, running the hub's image. */
 const ON_AT_LOGIN = { FAKE_STATES: "pazmo-office=true", FAKE_RUN_IMAGE: IMAGE };
 /** A later hub version's file: the same with a line of its own after the first. */
 const later = (text, line) => text.replace("\n", `\n${line}\n`);
 const LATER_COMMAND = later(macCommandFile(NAMES), "# a later hub version's Mac command");
-const LATER_START = later(startScriptFile(NAMES), "# a later hub version's start script");
+const LATER_START = later(startScriptFile(START_NAMES), "# a later hub version's start script");
 const regex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** What the start script asks the hub at login (T7): over HTTPS, its address as the install line wrote it, the Mac's names. */
+const SUMS_CALL = `curl -fsS --proto =https --max-time 30 --max-filesize 65536 ${PUBLIC}/mac-files.sha256?name=pazmo-office&launchctl=launchctl`;
+const recordPath = (w) => join(w.home, ".pazmo", "mac-files.log");
+const records = (w) => (existsSync(recordPath(w)) ? readFileSync(recordPath(w), "utf8").split("\n").filter(Boolean) : []);
+/** The hub's answer as a test gives it (the fake curl prints FAKE_LOG.sums): each file's sha256, as the hub would vouch. */
+const vouch = (w, files) =>
+  writeFileSync(`${w.log}.sums`, Object.entries(files).map(([file, text]) => `${sha256(text)}  ${file}\n`).join(""));
+/** One line of the record: the time, the file, what was done, the image's sha256, the hub's, the image. */
+const recordLine = (file, did, sum, hubSum, image = IMAGE) =>
+  new RegExp(`^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ ${regex(file)} ${regex(did)} sha256=${sum} hub=${hubSum} office=${regex(image)}$`);
+const WROTE = "허브가 알려 준 sha256과 같아 씁니다";
+const DIFFERS = "허브가 알려 준 sha256과 달라 그대로 둡니다";
+const UNSAID = "허브가 sha256을 알려 주지 않아 그대로 둡니다";
 
-test("mac-upload-starts-kit-plan T5, E9: at login, once the Office container is on, the start script puts the Office image's Mac command, itself and the claude guides in place as the install line does; a guide the PL changed stays", async (t) => {
+test("mac-upload-starts-kit-plan T5, T7, E9: at login, once the Office container is on, the start script puts the Office image's Mac command, itself and the claude guides in place as the install line does, each as the hub vouches for it and recorded; a guide the PL changed stays", async (t) => {
   const w = await installed(t);
   // What this version's install line wrote is what its Office image prints for this Mac, byte for byte.
   assert.equal(readFileSync(commandPath(w), "utf8"), macCommandFile(NAMES));
-  assert.equal(readFileSync(startPath(w), "utf8"), startScriptFile(NAMES));
+  assert.equal(readFileSync(startPath(w), "utf8"), startScriptFile(START_NAMES));
   // The hub went on to a later version, which the Office runs: its image has another Mac command, start script and
   // guides. The PL changed the result approval guide meanwhile.
   writeFileSync(`${w.log}.file.mac-command`, LATER_COMMAND);
@@ -1314,6 +1343,8 @@ test("mac-upload-starts-kit-plan T5, E9: at login, once the Office container is 
   writeFileSync(`${w.log}.guide.finish`, "---\nname: pazmo-hub-finish\ndescription: later\n---\n# later\n");
   const edited = join(guideDir(w, "finish"), "SKILL.md");
   writeFileSync(edited, "# the PL's own finish guide\n");
+  // The hub, on that version too, vouches for them (T7).
+  vouch(w, { "mac-command": LATER_COMMAND, "start-script": LATER_START, "guide-upload": upload, "guide-finish": readFileSync(`${w.log}.guide.finish`, "utf8") });
 
   const r = await login(w, ON_AT_LOGIN);
   assert.equal(r.code, 0, r.log);
@@ -1343,6 +1374,13 @@ test("mac-upload-starts-kit-plan T5, E9: at login, once the Office container is 
   assert.equal(docker.filter((c) => c === "docker container inspect --format {{.Config.Image}} pazmo-office").length, 30);
   assert.deepEqual(w.calls().filter((c) => c.startsWith("sleep ")), Array(29).fill("sleep 60"));
   assert.equal(w.calls().some((c) => c.startsWith("launchctl ") || c.startsWith("colima ")), false, w.calls().join("\n"));
+  // The hub is asked once for this image, and each file written is a line of the record, the guide the PL changed none.
+  assert.deepEqual(w.calls().filter((c) => c.startsWith("curl ")), [SUMS_CALL]);
+  const lines = records(w);
+  assert.equal(lines.length, 3, lines.join("\n"));
+  assert.match(lines[0], recordLine("~/.pazmo/bin/pazmo-office", WROTE, sha256(LATER_COMMAND), sha256(LATER_COMMAND)));
+  assert.match(lines[1], recordLine("~/.pazmo/office-start.sh", WROTE, sha256(LATER_START), sha256(LATER_START)));
+  assert.match(lines[2], recordLine("~/.claude/skills/pazmo-hub-upload/SKILL.md", WROTE, sha256(upload), sha256(upload)));
   // The Office VM's own docker; no tool reads anything but /dev/null; no temporary file is left.
   assert.ok(w.calls().filter((c) => c.startsWith("docker ")).every((c) => c.startsWith(`docker --host ${w.socket} `)));
   assert.deepEqual(w.stdinKinds().slice(-w.calls().length).filter((l) => !l.endsWith(" char")), []);
@@ -1359,6 +1397,9 @@ test("mac-upload-starts-kit-plan T5, E9: at login, once the Office container is 
   );
   assert.deepEqual([commandPath(w), startPath(w), join(guideDir(w, "upload"), "SKILL.md")].map((f) => statSync(f).ino), ino);
   assert.equal(readFileSync(edited, "utf8"), "# the PL's own finish guide\n");
+  // Nothing differs, so the hub is not asked and the record stays as it was.
+  assert.equal(w.calls().some((c) => c.startsWith("curl ")), false);
+  assert.deepEqual(records(w), lines);
 });
 
 test("mac-upload-starts-kit-plan T5, E9: an Office that changes to the hub's version after the login has its files put in place too; an Office image that has none leaves them; what is not a whole sh script, or a file that is gone, is not written", async (t) => {
@@ -1376,7 +1417,7 @@ test("mac-upload-starts-kit-plan T5, E9: an Office that changes to the hub's ver
   assert.match(r.log, /claude용 허브 올리기 안내는 이미 최신입니다\nclaude용 결과 승인 안내는 이미 최신입니다\n/);
   assert.equal(w.docker().filter((c) => c === macFileCall("mac-command")).length, 2);
   assert.equal(readFileSync(commandPath(w), "utf8"), macCommandFile(NAMES));
-  assert.equal(readFileSync(startPath(w), "utf8"), startScriptFile(NAMES));
+  assert.equal(readFileSync(startPath(w), "utf8"), startScriptFile(START_NAMES));
   assert.deepEqual(readdirSync(join(w.home, ".pazmo", "bin")), ["pazmo-office"], "no temporary file left");
 
   // What is not all of a sh script never goes in: nothing printed, a script sh cannot read, no #!/bin/sh first.
@@ -1388,6 +1429,9 @@ test("mac-upload-starts-kit-plan T5, E9: an Office that changes to the hub's ver
     assert.match(b.log, /Mac 명령 ~\/\.pazmo\/bin\/pazmo-office를 Office에서 받지 못해 그대로 둡니다\n/);
   }
   assert.deepEqual(readdirSync(join(w.home, ".pazmo", "bin")), ["pazmo-office"], "no temporary file left");
+  // None of it came as far as the hub (T7): it was not asked, and the record has nothing.
+  assert.equal(w.calls().some((c) => c.startsWith("curl ")), false);
+  assert.deepEqual(records(w), []);
 
   // A Mac command or start script that is gone (mac disconnect and uninstall remove the start script while it may run)
   // is not made again: the install line's to put back. The Office is not even asked.
@@ -1406,24 +1450,26 @@ test("mac-upload-starts-kit-plan T5, E9: an Office that changes to the hub's ver
   assert.equal(w.docker().some((c) => / container (mac-command|start-script) /.test(c)), false);
 });
 
-test("mac-upload-starts-kit-plan T5: container mac-command and container start-script print the Mac's files as the install line writes them, with the names given; names it cannot write are refused", async () => {
+test("mac-upload-starts-kit-plan T5, T7: container mac-command and container start-script print the Mac's files as the install line writes them, with the names given (and the start script's hub); names it cannot write are refused", async () => {
   const cli = new URL("../bin/pazmo-office.mjs", import.meta.url).pathname;
   const run = (args) => spawnSync(process.execPath, [cli, "container", ...args], { encoding: "utf8", env: { ...process.env, PAZMO_OFFICE_CONTAINER: "" } });
-  const qa = { name: "pazmo-qa-mac2", launchctl: "/Users/qa/probe/qa-tools/launch_ctl-1.sh" };
-  for (const names of [NAMES, qa]) {
+  const qa = { name: "pazmo-qa-mac2", launchctl: "/Users/qa/probe/qa-tools/launch_ctl-1.sh", hub: "https://hub.example.test:8443" };
+  for (const names of [START_NAMES, qa]) {
     const given = ["--name", names.name, "--launchctl", names.launchctl];
     const command = run(["mac-command", ...given]);
     assert.equal(command.status, 0, command.stderr);
     assert.equal(command.stdout, macCommandFile(names), "as it is, not JSON");
-    const start = run(["start-script", ...given]);
+    const start = run(["start-script", ...given, "--hub", names.hub]);
     assert.equal(start.status, 0, start.stderr);
     assert.equal(start.stdout, startScriptFile(names));
+    assert.ok(start.stdout.split("\n").includes(`HUB=${names.hub}`));
   }
   const qaCommand = macCommandFile(qa);
   for (const line of ["PROFILE=pazmo-qa-mac2", "AGENT_LABEL=com.pazmo-qa-mac2.container", `LAUNCHCTL=${qa.launchctl}`]) assert.ok(qaCommand.split("\n").includes(line), line);
   assert.ok(macCommandFile(NAMES).split("\n").includes("AGENT_LABEL=com.pazmo.office.container"));
   assert.ok(startScriptFile(qa).split("\n").includes(`LAUNCHCTL=${qa.launchctl}`));
-  for (const text of [macCommandFile(NAMES), startScriptFile(NAMES), qaCommand, startScriptFile(qa)]) {
+  assert.doesNotMatch(qaCommand, /^HUB=/m, "the Mac command names no hub");
+  for (const text of [macCommandFile(NAMES), startScriptFile(START_NAMES), qaCommand, startScriptFile(qa)]) {
     assert.doesNotMatch(text, /__[A-Z_]+__/);
     assert.equal(spawnSync("/bin/sh", ["-n"], { input: text }).status, 0);
   }
@@ -1432,10 +1478,14 @@ test("mac-upload-starts-kit-plan T5: container mac-command and container start-s
     [["start-script", "--launchctl", "launchctl"], /--name is required/],
     [["mac-command", "--name", "pazmo-qa-Mac", "--launchctl", "launchctl"], /--name is the Office's name/],
     [["mac-command", "--name", "pazmo-office;id", "--launchctl", "launchctl"], /--name is the Office's name/],
-    [["start-script", "--name", "pazmo-qa", "--launchctl", "qa/launchctl"], /--launchctl is launchctl or an absolute path/],
-    [["start-script", "--name", "pazmo-qa", "--launchctl", "/tmp/a|b"], /--launchctl is launchctl or an absolute path/],
-    [["start-script", "--name", "pazmo-qa", "--launchctl", "/tmp/a&b"], /--launchctl is launchctl or an absolute path/],
+    [["start-script", "--name", "pazmo-qa", "--launchctl", "qa/launchctl", "--hub", PUBLIC], /--launchctl is launchctl or an absolute path/],
+    [["start-script", "--name", "pazmo-qa", "--launchctl", "/tmp/a|b", "--hub", PUBLIC], /--launchctl is launchctl or an absolute path/],
+    [["start-script", "--name", "pazmo-qa", "--launchctl", "/tmp/a&b", "--hub", PUBLIC], /--launchctl is launchctl or an absolute path/],
     [["mac-command", "--name", "pazmo-office", "--launchctl", "launchctl", "--hub", PUBLIC], /--hub is not supported by container mac-command/],
+    [["start-script", "--name", "pazmo-office", "--launchctl", "launchctl"], /--hub is required/],
+    [["start-script", "--name", "pazmo-office", "--launchctl", "launchctl", "--hub", "http://hub.example.test"], /--hub is the hub's origin/],
+    [["start-script", "--name", "pazmo-office", "--launchctl", "launchctl", "--hub", `${PUBLIC}/x`], /--hub is the hub's origin/],
+    [["start-script", "--name", "pazmo-office", "--launchctl", "launchctl", "--hub", "https://a|b"], /--hub is the hub's origin/],
     [["ca", "--launchctl", "launchctl"], /--launchctl is not supported by container ca/],
   ]) {
     const refused = run(args);
@@ -1443,6 +1493,233 @@ test("mac-upload-starts-kit-plan T5: container mac-command and container start-s
     assert.equal(refused.stdout, "", args.join(" "));
     assert.match(refused.stderr, what, args.join(" "));
   }
+});
+
+// ---- mac-upload-starts-kit-plan T7 (F2 (b), E9, E6): only what the hub vouches for, and a record of it ----
+
+/** What the Office CLI prints for `team upload|finish --guide`: what the Office image gives the start script. */
+const imageGuide = (which) => {
+  const cli = new URL("../bin/pazmo-office.mjs", import.meta.url).pathname;
+  const r = spawnSync(process.execPath, [cli, "team", which, "--guide"], { encoding: "utf8", env: { ...process.env, PAZMO_OFFICE_CONTAINER: "" } });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout;
+};
+/** The Office on at login, and the hub's /mac-files.sha256 answered by the hub listening on `port`. */
+const hubAt = (port) => ({ ...ON_AT_LOGIN, FAKE_HUB_PORT: String(port), FAKE_HUB_HOST: HOST });
+const SHOWN = {
+  command: "~/.pazmo/bin/pazmo-office",
+  start: "~/.pazmo/office-start.sh",
+  upload: "~/.claude/skills/pazmo-hub-upload/SKILL.md",
+  finish: "~/.claude/skills/pazmo-hub-finish/SKILL.md",
+};
+
+test("mac-upload-starts-kit-plan T7, F2 (b): /mac-files.sha256, open like /install.sh, gives the sha256 of each file the start script may put on a Mac with the names asked, as this hub's install line and Office image write them; 404 where there is no install line, 400 for names none writes", async (t) => {
+  const { hub, call } = await proxyHub(t, INSTALLER);
+  const res = await call("GET", "/mac-files.sha256?name=pazmo-office&launchctl=launchctl");
+  assert.equal(res.status, 200, "no session needed");
+  assert.equal(res.headers["content-type"], "text/plain; charset=utf-8");
+  assert.equal(res.headers["x-content-type-options"], "nosniff");
+  const upload = sha256(imageGuide("upload"));
+  const finish = sha256(imageGuide("finish"));
+  assert.equal(
+    res.text,
+    `${sha256(macCommandFile(NAMES))}  mac-command\n${sha256(startScriptFile({ ...NAMES, hub: hub.url }))}  start-script\n` +
+      `${upload}  guide-upload\n${finish}  guide-finish\n`,
+  );
+  // What this hub's install line writes on a Mac is what the hub vouches for, byte for byte.
+  const w = await installed(t);
+  assert.equal(`${sha256(readFileSync(commandPath(w), "utf8"))}  mac-command`, res.text.split("\n")[0]);
+  assert.equal(`${sha256(readFileSync(startPath(w), "utf8"))}  start-script`, res.text.split("\n")[1]);
+  // QA's names (D21), as the start script sends them: their own Mac command and start script, the same guides.
+  const launchctl = "/Users/qa/probe/qa-tools/launch_ctl-1.sh";
+  const qa = await call("GET", `/mac-files.sha256?name=pazmo-qa-mac2&launchctl=${launchctl}`);
+  assert.equal(qa.status, 200);
+  const qaNames = { name: "pazmo-qa-mac2", launchctl, hub: hub.url };
+  assert.equal(
+    qa.text,
+    `${sha256(macCommandFile(qaNames))}  mac-command\n${sha256(startScriptFile(qaNames))}  start-script\n${upload}  guide-upload\n${finish}  guide-finish\n`,
+  );
+  // Names no install line writes are refused, with nothing vouched for.
+  for (const query of [
+    "",
+    "?name=pazmo-office",
+    "?launchctl=launchctl",
+    "?name=pazmo-office;id&launchctl=launchctl",
+    "?name=pazmo-qa-Mac&launchctl=launchctl",
+    "?name=pazmo-office&launchctl=qa/launchctl",
+    "?name=pazmo-office&launchctl=%2Ftmp%2Fa%7Cb",
+  ]) {
+    const refused = await call("GET", `/mac-files.sha256${query}`);
+    assert.equal(refused.status, 400, query);
+    assert.doesNotMatch(refused.text, /[0-9a-f]{64}/, query);
+  }
+  assert.equal((await call("GET", "/mac-files.sha256?name=pazmo-office&launchctl=launchctl", { host: "evil.example.com" })).status, 421, "the Host check still comes first");
+  // A hub without the install line answers none: the Mac then keeps its files.
+  const plain = await proxyHub(t);
+  assert.equal((await plain.call("GET", "/mac-files.sha256?name=pazmo-office&launchctl=launchctl")).status, 404);
+  const lan = await startTestHub(t);
+  assert.equal((await lan.call("GET", "/mac-files.sha256?name=pazmo-office&launchctl=launchctl")).status, 404);
+});
+
+test("mac-upload-starts-kit-plan T7, E9, E6: at login a file the Office image gives goes in only when the hub, asked over HTTPS, gives the same sha256; each file written or refused is a line of ~/.pazmo/mac-files.log, which only grows", async (t) => {
+  const { hub } = await proxyHub(t, INSTALLER);
+  const w = await installed(t);
+  // The Mac has an earlier version's Mac command and start script; the Office now runs this hub's version, whose image
+  // prints what the hub vouches for, guides included.
+  const earlierCommand = later(macCommandFile(NAMES), "# an earlier hub version's Mac command");
+  const earlierStart = later(startScriptFile(START_NAMES), "# an earlier hub version's start script");
+  writeFileSync(commandPath(w), earlierCommand);
+  writeFileSync(startPath(w), earlierStart);
+  const files = { command: macCommandFile(NAMES), start: startScriptFile(START_NAMES), upload: imageGuide("upload"), finish: imageGuide("finish") };
+  writeFileSync(`${w.log}.file.mac-command`, files.command);
+  writeFileSync(`${w.log}.file.start-script`, files.start);
+  writeFileSync(`${w.log}.guide.upload`, files.upload);
+  writeFileSync(`${w.log}.guide.finish`, files.finish);
+
+  const r = await login(w, hubAt(hub.port));
+  assert.equal(r.code, 0, r.log);
+  assert.equal(readFileSync(commandPath(w), "utf8"), files.command);
+  assert.equal(readFileSync(startPath(w), "utf8"), files.start);
+  for (const which of ["upload", "finish"]) {
+    assert.equal(readFileSync(join(guideDir(w, which), "SKILL.md"), "utf8"), files[which]);
+    assert.equal(readFileSync(join(guideDir(w, which), ".pazmo-managed"), "utf8"), `${sha256(files[which])}\n`);
+  }
+  assert.match(
+    r.log,
+    /Mac 명령 ~\/\.pazmo\/bin\/pazmo-office를 Office의 버전으로 바꿨습니다\n로그인 스크립트 ~\/\.pazmo\/office-start\.sh를 Office의 버전으로 바꿨습니다\. 다음 로그인부터 씁니다\nclaude용 허브 올리기 안내를 ~\/\.claude\/skills\/pazmo-hub-upload에 두었습니다\nclaude용 결과 승인 안내를 ~\/\.claude\/skills\/pazmo-hub-finish에 두었습니다\n/,
+  );
+  // Asked once, over HTTPS at the address the install line wrote, for this Mac's names.
+  assert.deepEqual(w.calls().filter((c) => c.startsWith("curl ")), [SUMS_CALL]);
+  const first = records(w);
+  assert.equal(first.length, 4, first.join("\n"));
+  for (const [i, key] of ["command", "start", "upload", "finish"].entries())
+    assert.match(first[i], recordLine(SHOWN[key], WROTE, sha256(files[key]), sha256(files[key])));
+
+  // The next login runs the start script the hub vouched for. The Office image now gives other files than the hub
+  // says (E6): none goes in, each is a line of the record, and the record keeps what it had.
+  const other = {
+    command: LATER_COMMAND,
+    start: later(files.start, "# not the hub's start script"),
+    upload: `${files.upload}\n<!-- not the hub's guide -->\n`,
+    finish: `${files.finish}\n<!-- not the hub's guide -->\n`,
+  };
+  writeFileSync(`${w.log}.file.mac-command`, other.command);
+  writeFileSync(`${w.log}.file.start-script`, other.start);
+  writeFileSync(`${w.log}.guide.upload`, other.upload);
+  writeFileSync(`${w.log}.guide.finish`, other.finish);
+  const refused = await login(w, hubAt(hub.port));
+  assert.equal(refused.code, 0, refused.log);
+  assert.equal(readFileSync(commandPath(w), "utf8"), files.command);
+  assert.equal(readFileSync(startPath(w), "utf8"), files.start);
+  for (const which of ["upload", "finish"]) {
+    assert.equal(readFileSync(join(guideDir(w, which), "SKILL.md"), "utf8"), files[which]);
+    assert.equal(readFileSync(join(guideDir(w, which), ".pazmo-managed"), "utf8"), `${sha256(files[which])}\n`);
+  }
+  const kept = "Office가 준 것이 허브가 알려 준 sha256과 달라 그대로 둡니다";
+  assert.match(
+    refused.log,
+    new RegExp(
+      `Mac 명령 ~/\\.pazmo/bin/pazmo-office: ${kept}\\n로그인 스크립트 ~/\\.pazmo/office-start\\.sh: ${kept}\\n` +
+        `claude용 허브 올리기 안내: ${kept}\\nclaude용 결과 승인 안내: ${kept}\\n`,
+    ),
+  );
+  assert.deepEqual(w.calls().filter((c) => c.startsWith("curl ")), [SUMS_CALL]);
+  const second = records(w);
+  assert.equal(second.length, 8, second.join("\n"));
+  assert.deepEqual(second.slice(0, 4), first);
+  for (const [i, key] of ["command", "start", "upload", "finish"].entries())
+    assert.match(second[4 + i], recordLine(SHOWN[key], DIFFERS, sha256(other[key]), sha256(files[key])));
+  assert.equal(readdirSync(join(w.home, ".pazmo")).some((f) => f.endsWith(".tmp")), false, "no temporary file left");
+  assert.deepEqual(readdirSync(join(w.home, ".pazmo", "bin")), ["pazmo-office"]);
+
+  // The record outlives what removes the start script (uninstall here, mac disconnect alike): no script of this Mac
+  // cuts or removes it; the start script only appends to it.
+  const before = readFileSync(recordPath(w), "utf8");
+  const off = await command(w, ["uninstall"], ON);
+  assert.equal(off.code, 0, off.text);
+  assert.equal(existsSync(startPath(w)), false);
+  assert.equal(readFileSync(recordPath(w), "utf8"), before);
+  assert.deepEqual(startScriptFile(START_NAMES).match(/.*\$MAC_FILES_LOG.*/g), [
+    '  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $1 $2 sha256=$FILE_SUM hub=${HUB_SUM:--} office=$(printf \'%s\' "$IMAGE" | tr -c \'A-Za-z0-9._/:@-\' \'?\')" >>"$MAC_FILES_LOG"',
+  ]);
+  for (const text of [script(), startScriptFile(START_NAMES), macCommandFile(NAMES)]) {
+    assert.doesNotMatch(text, /\brm\b[^\n]*(mac-files|MAC_FILES_LOG)/);
+    assert.equal((text.match(/\$MAC_FILES_LOG/g) ?? []).length, (text.match(/>>"\$MAC_FILES_LOG"/g) ?? []).length, "only ever appended to");
+  }
+  assert.doesNotMatch(macCommandFile(NAMES), /mac-files|MAC_FILES_LOG/);
+});
+
+test("mac-upload-starts-kit-plan T7, E9: when the hub cannot say (out of reach, a hub from before it, an answer without the file) the file stays and the record says so; when the record cannot be written, nothing is", async (t) => {
+  const w = await installed(t);
+  const upload = "---\nname: pazmo-hub-upload\ndescription: later\n---\n# later\n";
+  const finish = "---\nname: pazmo-hub-finish\ndescription: later\n---\n# later\n";
+  writeFileSync(`${w.log}.file.mac-command`, LATER_COMMAND);
+  writeFileSync(`${w.log}.file.start-script`, LATER_START);
+  writeFileSync(`${w.log}.guide.upload`, upload);
+  writeFileSync(`${w.log}.guide.finish`, finish);
+  const installedGuide = readFileSync(join(guideDir(w, "upload"), "SKILL.md"), "utf8");
+  const unchanged = () => {
+    assert.equal(readFileSync(commandPath(w), "utf8"), macCommandFile(NAMES));
+    assert.equal(readFileSync(startPath(w), "utf8"), startScriptFile(START_NAMES));
+    assert.equal(readFileSync(join(guideDir(w, "upload"), "SKILL.md"), "utf8"), installedGuide);
+    assert.equal(readdirSync(join(w.home, ".pazmo")).some((f) => f.endsWith(".tmp")), false, "no temporary file left");
+  };
+  const unsaid = "허브에서 sha256을 받지 못해 그대로 둡니다";
+  const saysUnsaid = (log) =>
+    assert.match(
+      log,
+      new RegExp(
+        `Mac 명령 ~/\\.pazmo/bin/pazmo-office: ${unsaid}\\n로그인 스크립트 ~/\\.pazmo/office-start\\.sh: ${unsaid}\\n` +
+          `claude용 허브 올리기 안내: ${unsaid}\\nclaude용 결과 승인 안내: ${unsaid}\\n`,
+      ),
+    );
+  const unsaidLines = (lines) => {
+    assert.equal(lines.length, 4, lines.join("\n"));
+    const sums = [LATER_COMMAND, LATER_START, upload, finish].map(sha256);
+    for (const [i, key] of ["command", "start", "upload", "finish"].entries()) assert.match(lines[i], recordLine(SHOWN[key], UNSAID, sums[i], "-"));
+  };
+
+  // A hub out of reach.
+  const away = await login(w, ON_AT_LOGIN);
+  assert.equal(away.code, 0, away.log);
+  unchanged();
+  saysUnsaid(away.log);
+  assert.deepEqual(w.calls().filter((c) => c.startsWith("curl ")), [SUMS_CALL]);
+  unsaidLines(records(w));
+
+  // A hub from before this (no /mac-files.sha256: 404), as a hub rolled back past this work.
+  const old = await proxyHub(t);
+  const before = await login(w, hubAt(old.hub.port));
+  assert.equal(before.code, 0, before.log);
+  unchanged();
+  saysUnsaid(before.log);
+  unsaidLines(records(w).slice(4));
+
+  // An answer that vouches for the Mac command only (a line it cannot read is no answer): only that goes in.
+  writeFileSync(`${w.log}.sums`, `${sha256(LATER_COMMAND)}  mac-command\n${sha256(LATER_START).toUpperCase()}  start-script\nnot a sum  guide-upload\n`);
+  const part = await login(w, ON_AT_LOGIN);
+  assert.equal(part.code, 0, part.log);
+  assert.equal(readFileSync(commandPath(w), "utf8"), LATER_COMMAND);
+  assert.equal(readFileSync(startPath(w), "utf8"), startScriptFile(START_NAMES));
+  assert.match(part.log, new RegExp(`Mac 명령 ~/\\.pazmo/bin/pazmo-office를 Office의 버전으로 바꿨습니다\\n로그인 스크립트 ~/\\.pazmo/office-start\\.sh: ${unsaid}\\n`));
+  const partLines = records(w).slice(8);
+  assert.equal(partLines.length, 4, partLines.join("\n"));
+  assert.match(partLines[0], recordLine(SHOWN.command, WROTE, sha256(LATER_COMMAND), sha256(LATER_COMMAND)));
+  assert.match(partLines[1], recordLine(SHOWN.start, UNSAID, sha256(LATER_START), "-"));
+
+  // A record that cannot be written: the file the hub vouches for is not written either.
+  const lines = records(w);
+  writeFileSync(commandPath(w), macCommandFile(NAMES));
+  const record = recordPath(w);
+  rmSync(record);
+  mkdirSync(record);
+  vouch(w, { "mac-command": LATER_COMMAND });
+  const blocked = await login(w, ON_AT_LOGIN);
+  assert.equal(blocked.code, 0, blocked.log);
+  assert.equal(readFileSync(commandPath(w), "utf8"), macCommandFile(NAMES), "the Mac command stays as it was");
+  assert.equal(readdirSync(join(w.home, ".pazmo")).some((f) => f.endsWith(".tmp")), false, "no temporary file left");
+  assert.match(blocked.log, /Mac 명령 ~\/\.pazmo\/bin\/pazmo-office: 기록 파일 ~\/\.pazmo\/mac-files\.log에 쓰지 못해 그대로 둡니다\n/);
+  assert.equal(lines.length, 12);
 });
 
 // ---- E4: a Mac the earlier install line set up ----
@@ -1780,7 +2057,7 @@ test("D21: under PAZMO_QA_NAME the Office VM, container, volume, LaunchAgent and
   // are what the install line wrote; launchd is not asked.
   const qaNames = { name: "pazmo-qa", launchctl: stand.file };
   assert.ok(start.split("\n").includes(`LAUNCHCTL=${stand.file}`));
-  assert.equal(start, startScriptFile(qaNames));
+  assert.equal(start, startScriptFile({ ...qaNames, hub: PUBLIC }));
   assert.equal(command, macCommandFile(qaNames));
   const launchctlBefore = stand.calls().length;
   const on = await login(w, { FAKE_STATES: "pazmo-qa=true", FAKE_RUN_IMAGE: image });
@@ -1788,7 +2065,7 @@ test("D21: under PAZMO_QA_NAME the Office VM, container, volume, LaunchAgent and
   const asked = w.calls().map((c) => c.replace(`docker --host ${socket} `, "docker ")).filter((c) => c.startsWith("docker exec "));
   assert.deepEqual(asked, [
     `docker exec pazmo-qa pazmo-office container mac-command --name pazmo-qa --launchctl ${stand.file}`,
-    `docker exec pazmo-qa pazmo-office container start-script --name pazmo-qa --launchctl ${stand.file}`,
+    `docker exec pazmo-qa pazmo-office container start-script --name pazmo-qa --launchctl ${stand.file} --hub ${PUBLIC}`,
     "docker exec pazmo-qa pazmo-office team upload --guide",
     "docker exec pazmo-qa pazmo-office team finish --guide",
   ]);

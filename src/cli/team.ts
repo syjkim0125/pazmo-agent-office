@@ -1,10 +1,11 @@
-import { join, resolve } from "node:path";
-import { dataRoot, fail, packageRoot } from "./project.ts";
+import { resolve } from "node:path";
+import { dataRoot, fail } from "./project.ts";
 import { addTeamRepo, readTeam, removeTeamRepo, teamDir } from "../team/registry.ts";
 import { openTeamStore, waitingOf } from "../team/store.ts";
 import { runUpload } from "../team/upload.ts";
 import { runFinish } from "../team/finish.ts";
 import { planRequest, readPlanText, runPlan } from "../team/kit-plan.ts";
+import { HUB_GUIDE_FILES } from "../hub/installer.ts";
 import type { PlanAction, PlanOptions } from "../team/kit-plan.ts";
 
 export const TEAM_ACTIONS: readonly string[] = [
@@ -21,10 +22,11 @@ export const TEAM_ACTIONS: readonly string[] = [
   "plan",
 ];
 
-/** The claude guide `team upload --guide` prints: the same file the repo keeps as a skill (K8). */
-export const UPLOAD_GUIDE = join(packageRoot, "skills", "pazmo-hub-upload", "SKILL.md");
+/** The claude guide `team upload --guide` prints: the same file the repo keeps as a skill (K8), and the one whose sha256
+ * the hub gives the Mac's start script (mac-upload-starts-kit-plan T7). */
+export const UPLOAD_GUIDE = HUB_GUIDE_FILES.upload;
 /** The claude guide `team finish --guide` prints, kept as a skill like the upload's (D48). */
-export const FINISH_GUIDE = join(packageRoot, "skills", "pazmo-hub-finish", "SKILL.md");
+export const FINISH_GUIDE = HUB_GUIDE_FILES.finish;
 
 /** `cap` is N or `off`. Anything else becomes NaN, which the store refuses as INVALID. */
 function parseCap(value: string | undefined): number | null {

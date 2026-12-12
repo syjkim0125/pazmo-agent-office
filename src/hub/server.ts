@@ -14,7 +14,7 @@ import { COPY_SCRIPT } from "./copy-script.ts";
 import { LIVE_SCRIPT } from "./live-script.ts";
 import { macApi } from "./mac-api.ts";
 import { createRateLimit } from "./rate-limit.ts";
-import { installScript, type InstallerConfig } from "./installer.ts";
+import { installScript, macFileSums, type InstallerConfig } from "./installer.ts";
 import type { StoryBoard } from "./story-store.ts";
 import type { PlanBoard } from "./plan-store.ts";
 import { PLAN_LIMITS } from "./plan-protocol.ts";
@@ -210,6 +210,15 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
     // Open on purpose, like /copy.js: a Mac runs it before it has any session, and the script holds no secret.
     if (!post && path === "/install.sh")
       return installer === null ? html(res, 404, page.error("페이지를 찾을 수 없습니다.")) : send(res, 200, "text/plain; charset=utf-8", installer());
+    // Open under the same rule as /install.sh, on the hubs that serve it (mac-upload-starts-kit-plan F2 (b), T7): the
+    // sha256 of each file the start script that line wrote may put on a Mac with these names at login. Hashes only.
+    if (!post && path === "/mac-files.sha256") {
+      if (installer === null) return html(res, 404, page.error("페이지를 찾을 수 없습니다."));
+      const sums = macFileSums({ hub: base, name: url.searchParams.get("name") ?? "", launchctl: url.searchParams.get("launchctl") ?? "" });
+      return sums === null
+        ? send(res, 400, "text/plain; charset=utf-8", "name is pazmo-office, pazmo-qa or pazmo-qa-<1 to 12 lowercase letters or digits>, and launchctl is launchctl or an absolute path.\n")
+        : send(res, 200, "text/plain; charset=utf-8", sums);
+    }
     if (!post && path === "/trust" && tls) return html(res, 200, page.trust(tls.fingerprint));
     if (post && !origins.has(String(req.headers.origin ?? "")))
       throw new HubError("ORIGIN", 403, "다른 사이트에서 보낸 요청은 받지 않습니다.");

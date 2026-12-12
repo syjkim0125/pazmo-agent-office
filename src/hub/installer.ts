@@ -1,5 +1,17 @@
-import { fail } from "../cli/project.ts";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fail, packageRoot } from "../cli/project.ts";
 import { OFFICE_IMAGE_REPOSITORY } from "../team/office-image.ts";
+
+/**
+ * The claude guides of the PL's hub upload and result approval: what `team upload|finish --guide` prints (in the Office
+ * image), and what the hub's `/mac-files.sha256` vouches for. The hub bundle carries both files (scripts/hub-bundle.mjs).
+ */
+export const HUB_GUIDE_FILES = {
+  upload: join(packageRoot, "skills", "pazmo-hub-upload", "SKILL.md"),
+  finish: join(packageRoot, "skills", "pazmo-hub-finish", "SKILL.md"),
+} as const;
 
 /** What a hub's install line installs: the Office image of the commit this hub runs (null: it names none). */
 export type InstallerConfig = { officeCommit: string | null };
@@ -18,17 +30,27 @@ const LAUNCHCTL = /^(launchctl|\/[A-Za-z0-9._/-]+)$/;
 
 // sh functions of the install line and of the start script at login: the claude guides of the PL's hub upload and
 // result approval, from the Office container (office-in-container H5, T9; mac-upload-starts-kit-plan S5, E9). They use
-// the script's own office_docker and CONTAINER.
+// the script's own office_docker, CONTAINER and vet_file (mac-upload-starts-kit-plan F2 (b), T7): the install line's
+// takes the image's guide as it comes, as it always has; the start script's at login only what the hub vouches for.
 const GUIDES = `sha256_of() {
   shasum -a 256 "$1" </dev/null | cut -d ' ' -f 1
+}
+
+# Why a file the Office image gave was left as it is ($1: what vet_file answered).
+kept_why() {
+  case "$1" in
+    4) echo "Office가 준 것이 허브가 알려 준 sha256과 달라 그대로 둡니다" ;;
+    5) echo "허브에서 sha256을 받지 못해 그대로 둡니다" ;;
+    *) echo "기록 파일 ~/.pazmo/mac-files.log에 쓰지 못해 그대로 둡니다" ;;
+  esac
 }
 
 # One claude guide for the PL's hub upload or result approval (H5): ~/.claude/skills/pazmo-hub-$1/SKILL.md as the
 # Office image prints it (team $1 --guide), so that the PL's claude runs ~/.pazmo/bin/pazmo-office for it. A guide
 # the install line or the start script wrote is brought up to date: beside it, .pazmo-managed holds the sha256 of what
 # was written (the guide's front matter stays at its first byte). Any other guide, or one reached through a link, is
-# the person's and stays.
-# 0: written. 1: not written. 2: the person's. 3: the same already.
+# the person's and stays. One that differs goes in only when vet_file takes it.
+# 0: written. 1: not written. 2: the person's. 3: the same already. 4, 5, 6: vet_file did not take it (kept_why).
 hub_guide() {
   G="$HOME/.claude/skills/pazmo-hub-$1"
   for P in "$HOME/.claude" "$HOME/.claude/skills" "$G" "$G/SKILL.md" "$G/.pazmo-managed"; do
@@ -49,6 +71,12 @@ hub_guide() {
     rm -f "$T"
     return 3
   fi
+  vet_file "guide-$1" "$T" "~/.claude/skills/pazmo-hub-$1/SKILL.md"
+  VETTED=$?
+  if [ "$VETTED" != 0 ]; then
+    rm -f "$T"
+    return "$VETTED"
+  fi
   M="$G/.pazmo-managed.$$.tmp"
   # The sidecar first: if the guide's own move then fails, a guide that was not there is simply written next time.
   if mkdir -p "$G" && sha256_of "$T" >"$M" && mv -f "$M" "$G/.pazmo-managed" && mv -f "$T" "$G/SKILL.md"; then
@@ -61,17 +89,21 @@ hub_guide() {
 # The Mac connection stands whatever happens to the guides: each says how it went.
 hub_guides() {
   hub_guide upload
-  case $? in
+  GOT=$?
+  case $GOT in
     0) echo "claude용 허브 올리기 안내를 ~/.claude/skills/pazmo-hub-upload에 두었습니다" ;;
     2) echo "claude용 허브 올리기 안내: 고친 안내가 있어 그대로 둡니다" ;;
     3) echo "claude용 허브 올리기 안내는 이미 최신입니다" ;;
+    4 | 5 | 6) echo "claude용 허브 올리기 안내: $(kept_why "$GOT")" ;;
     *) echo "claude용 허브 올리기 안내를 두지 못했습니다. ~/.pazmo/bin/pazmo-office team upload --guide로 볼 수 있습니다" ;;
   esac
   hub_guide finish
-  case $? in
+  GOT=$?
+  case $GOT in
     0) echo "claude용 결과 승인 안내를 ~/.claude/skills/pazmo-hub-finish에 두었습니다" ;;
     2) echo "claude용 결과 승인 안내: 고친 안내가 있어 그대로 둡니다" ;;
     3) echo "claude용 결과 승인 안내는 이미 최신입니다" ;;
+    4 | 5 | 6) echo "claude용 결과 승인 안내: $(kept_why "$GOT")" ;;
     *) echo "claude용 결과 승인 안내를 두지 못했습니다. ~/.pazmo/bin/pazmo-office team finish --guide로 볼 수 있습니다" ;;
   esac
 }
@@ -84,11 +116,15 @@ const START_SCRIPT = `#!/bin/sh
 # Office container it only says so, and the install line makes them again. Once the Office container is on, it puts
 # what that Office has for this Mac in place, as the install line does: the Mac's command ~/.pazmo/bin/pazmo-office,
 # this script, and the claude guides of the hub upload and the result approval (a guide the person changed stays).
-# So a later hub version reaches this Mac at its next login.
+# Each goes in only when the hub, asked over HTTPS, gives the same sha256 for it; every file written or left that way
+# is a line of ~/.pazmo/mac-files.log, which this script only adds to. So a later hub version reaches this Mac at its
+# next login.
 BREW="\${PAZMO_BREW_PREFIX:-/opt/homebrew}"
 PROFILE=__NAME__
 CONTAINER=__NAME__
 LAUNCHCTL=__LAUNCHCTL__
+# The hub whose install line wrote this script, as that line named it.
+HUB=__HUB__
 COLIMA_HOME="$HOME/.colima"
 DOCKER_CONFIG="$HOME/.pazmo/docker"
 PATH="$BREW/bin:$PATH"
@@ -97,6 +133,7 @@ unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
 SOCKET="unix://$COLIMA_HOME/$PROFILE/docker.sock"
 START="$HOME/.pazmo/office-start.sh"
 MAC_COMMAND="$HOME/.pazmo/bin/pazmo-office"
+MAC_FILES_LOG="$HOME/.pazmo/mac-files.log"
 # The lines of the last login only.
 exec >"$HOME/.pazmo/office-start.log" 2>&1 </dev/null
 
@@ -142,26 +179,69 @@ start_office() {
   esac
 }
 
+# What the hub says this Mac's files are (mac-upload-starts-kit-plan F2 (b)): the "<sha256>  <file>" lines of its
+# /mac-files.sha256 for this Mac's names, asked over HTTPS the way the install line was fetched (curl with the system's
+# trust, at the address that line wrote above, no redirect), once for each Office image. None when the hub cannot say:
+# a hub from before it answers 404, and one out of reach nothing.
+hub_sums() {
+  if [ -n "$SUMS_ASKED" ]; then return 0; fi
+  SUMS_ASKED=1
+  SUMS="$(curl -fsS --proto =https --max-time 30 --max-filesize 65536 "$HUB/mac-files.sha256?name=$CONTAINER&launchctl=$LAUNCHCTL" 2>/dev/null)" || SUMS=""
+}
+
+# One line of the record of this Mac's files: the time, the file, what was done, the sha256 of what the Office image gave
+# and of what the hub said, and the image. Appended: this script never cuts or removes the record.
+record() {
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $1 $2 sha256=$FILE_SUM hub=\${HUB_SUM:--} office=$(printf '%s' "$IMAGE" | tr -c 'A-Za-z0-9._/:@-' '?')" >>"$MAC_FILES_LOG"
+}
+
+# Whether what the Office image gave for this Mac's file $1 (in the file $2; $3 is the file as the record names it) goes
+# in: only when the hub says the same sha256 for it. Each answer is a line of the record, written before the file is.
+# 0: the hub's, recorded. 4: not what the hub says. 5: the hub cannot say. 6: the record could not be written.
+vet_file() {
+  FILE_SUM="$(sha256_of "$2")"
+  hub_sums
+  HUB_SUM="$(printf '%s\\n' "$SUMS" | awk -v k="$1" 'NF == 2 && $2 == k && length($1) == 64 && $1 !~ /[^0-9a-f]/ { print $1; exit }')"
+  if [ -z "$HUB_SUM" ]; then
+    record "$3" "허브가 sha256을 알려 주지 않아 그대로 둡니다"
+    return 5
+  fi
+  if [ "$FILE_SUM" != "$HUB_SUM" ]; then
+    record "$3" "허브가 알려 준 sha256과 달라 그대로 둡니다"
+    return 4
+  fi
+  record "$3" "허브가 알려 준 sha256과 같아 씁니다" || return 6
+}
+
 ${GUIDES}
 # One of this Mac's own Office files ($1: mac-command or start-script) as the Office's image writes it with this Mac's
-# names, put in place of the file $2 when it differs, as the install line puts it: a new file in its place, never one
-# written over (this script runs on from the file it started from). Only what the image's run printed in full and is a
-# whole sh script goes in. A file that is not there is left to the install line: mac disconnect and uninstall remove
-# this script, and it must not come back.
-# 0: written. 1: not written. 2: not there. 3: the same already.
+# names (and the options after $3), put in place of the file $2 when it differs and vet_file takes it ($3: the file as
+# the record names it), as the install line puts it: a new file in its place, never one written over (this script runs
+# on from the file it started from). Only what the image's run printed in full and is a whole sh script is looked at. A
+# file that is not there is left to the install line: mac disconnect and uninstall remove this script, and it must not
+# come back.
+# 0: written. 1: not written. 2: not there. 3: the same already. 4, 5, 6: vet_file did not take it (kept_why).
 mac_file() {
-  if [ ! -f "$2" ]; then return 2; fi
-  T="$2.$$.tmp"
-  if ! office_docker exec "$CONTAINER" pazmo-office container "$1" --name "$CONTAINER" --launchctl "$LAUNCHCTL" >"$T" 2>/dev/null ||
+  KEY="$1" FILE="$2" SHOWN="$3"
+  shift 3
+  if [ ! -f "$FILE" ]; then return 2; fi
+  T="$FILE.$$.tmp"
+  if ! office_docker exec "$CONTAINER" pazmo-office container "$KEY" --name "$CONTAINER" --launchctl "$LAUNCHCTL" "$@" >"$T" 2>/dev/null ||
     [ "$(sed -n 1p "$T")" != "#!/bin/sh" ] || ! /bin/sh -n "$T" 2>/dev/null; then
     rm -f "$T"
     return 1
   fi
-  if cmp -s "$T" "$2"; then
+  if cmp -s "$T" "$FILE"; then
     rm -f "$T"
     return 3
   fi
-  if chmod 0755 "$T" && mv -f "$T" "$2"; then return 0; fi
+  vet_file "$KEY" "$T" "$SHOWN"
+  VETTED=$?
+  if [ "$VETTED" != 0 ]; then
+    rm -f "$T"
+    return "$VETTED"
+  fi
+  if chmod 0755 "$T" && mv -f "$T" "$FILE"; then return 0; fi
   rm -f "$T"
   return 1
 }
@@ -169,18 +249,24 @@ mac_file() {
 # What the Office container on now has for this Mac: the Mac's command, this script, then the claude guides. An Office
 # image from before this script (an earlier hub version) gives no Mac command or script: those stay as they are.
 office_files() {
-  mac_file mac-command "$MAC_COMMAND"
-  case $? in
+  # The hub is asked again for each image.
+  SUMS_ASKED=""
+  mac_file mac-command "$MAC_COMMAND" "~/.pazmo/bin/pazmo-office"
+  GOT=$?
+  case $GOT in
     0) echo "Mac 명령 ~/.pazmo/bin/pazmo-office를 Office의 버전으로 바꿨습니다" ;;
     2) echo "Mac 명령 ~/.pazmo/bin/pazmo-office가 없어 두지 않았습니다. 허브 /mac의 설치 명령이 다시 둡니다" ;;
     3) echo "Mac 명령 ~/.pazmo/bin/pazmo-office는 이미 최신입니다" ;;
+    4 | 5 | 6) echo "Mac 명령 ~/.pazmo/bin/pazmo-office: $(kept_why "$GOT")" ;;
     *) echo "Mac 명령 ~/.pazmo/bin/pazmo-office를 Office에서 받지 못해 그대로 둡니다" ;;
   esac
-  mac_file start-script "$START"
-  case $? in
+  mac_file start-script "$START" "~/.pazmo/office-start.sh" --hub "$HUB"
+  GOT=$?
+  case $GOT in
     0) echo "로그인 스크립트 ~/.pazmo/office-start.sh를 Office의 버전으로 바꿨습니다. 다음 로그인부터 씁니다" ;;
     2) echo "로그인 스크립트 ~/.pazmo/office-start.sh가 없어 두지 않았습니다. 허브 /mac의 설치 명령이 다시 둡니다" ;;
     3) echo "로그인 스크립트 ~/.pazmo/office-start.sh는 이미 최신입니다" ;;
+    4 | 5 | 6) echo "로그인 스크립트 ~/.pazmo/office-start.sh: $(kept_why "$GOT")" ;;
     *) echo "로그인 스크립트 ~/.pazmo/office-start.sh를 Office에서 받지 못해 그대로 둡니다" ;;
   esac
   hub_guides
@@ -554,28 +640,69 @@ else
 fi
 `;
 
-/** A file of the Mac's own above with this Mac's names, as the install line's sed writes it. */
-function macFile(template: string, o: { name: string; launchctl: string }): string {
+/** A file of the Mac's own above with this Mac's names (and, for the start script, its hub), as the install line's sed
+ * writes it. */
+function macFile(template: string, o: { name: string; launchctl: string; hub?: string }): string {
   if (!NAME.test(o.name))
     fail("ARGUMENT", "--name is the Office's name on the Mac: pazmo-office, pazmo-qa or pazmo-qa-<1 to 12 lowercase letters or digits>.");
   if (!LAUNCHCTL.test(o.launchctl))
     fail("ARGUMENT", "--launchctl is launchctl or an absolute path with only letters, digits, ., _, / and -.");
+  if (template.includes("__HUB__") && (o.hub === undefined || !HUB.test(o.hub)))
+    fail("ARGUMENT", "--hub is the hub's origin: https://<host>[:<port>] with letters, digits, . and - only.");
   // The install line's labels: the production one, or QA's com.<name>.container.
   const label = o.name === "pazmo-office" ? "com.pazmo.office.container" : `com.${o.name}.container`;
   // In the install line's order, each value as it is (function replacers: never read as a replacement pattern).
   return template
     .replaceAll("__NAME__", () => o.name)
     .replaceAll("__AGENT_LABEL__", () => label)
-    .replaceAll("__LAUNCHCTL__", () => o.launchctl);
+    .replaceAll("__LAUNCHCTL__", () => o.launchctl)
+    .replaceAll("__HUB__", () => o.hub ?? "");
 }
 
 /**
- * `container mac-command` and `container start-script` (mac-upload-starts-kit-plan S5, E9): the Mac's
+ * `container mac-command` and `container start-script` (mac-upload-starts-kit-plan S5, E9; T7): the Mac's
  * ~/.pazmo/bin/pazmo-office and ~/.pazmo/office-start.sh as this Office image's install line writes them, with the
- * names the Mac's start script gives (its Office name and launchctl). The start script puts them in place at login.
+ * names the Mac's start script gives (its Office name and launchctl) and, in the start script, the hub its install line
+ * came from. The start script puts them in place at login when the hub vouches for them (macFileSums).
  */
 export const macCommandFile = (o: { name: string; launchctl: string }): string => macFile(MAC_COMMAND, o);
-export const startScriptFile = (o: { name: string; launchctl: string }): string => macFile(START_SCRIPT, o);
+export const startScriptFile = (o: { name: string; launchctl: string; hub: string }): string => macFile(START_SCRIPT, o);
+
+const sha256 = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
+
+/** The guides' sums, read once: the files do not change under a running hub. A file it cannot read is not kept. */
+const guideSums = new Map<keyof typeof HUB_GUIDE_FILES, string>();
+function guideSum(which: keyof typeof HUB_GUIDE_FILES): string | null {
+  let sum = guideSums.get(which);
+  if (sum === undefined) {
+    try {
+      // As `team upload|finish --guide` prints it: the file read as UTF-8 and written out again.
+      sum = sha256(readFileSync(HUB_GUIDE_FILES[which], "utf8"));
+    } catch {
+      return null;
+    }
+    guideSums.set(which, sum);
+  }
+  return sum;
+}
+
+/**
+ * `GET /mac-files.sha256?name=<name>&launchctl=<launchctl>` (mac-upload-starts-kit-plan F2 (b), T7): the sha256 of each
+ * file the start script at login may put on a Mac with these names, as this hub's install line and its Office image
+ * write them, one `<sha256>  <file>` line each (mac-command, start-script, guide-upload, guide-finish). The start
+ * script writes one only when the Office image gave exactly that. Null for names no install line writes. A guide this
+ * hub cannot read has no line, so that the Mac keeps its own.
+ */
+export function macFileSums(o: { hub: string; name: string; launchctl: string }): string | null {
+  if (!HUB.test(o.hub) || !NAME.test(o.name) || !LAUNCHCTL.test(o.launchctl)) return null;
+  const sums: [string, string | null][] = [
+    ["mac-command", sha256(macCommandFile(o))],
+    ["start-script", sha256(startScriptFile(o))],
+    ["guide-upload", guideSum("upload")],
+    ["guide-finish", guideSum("finish")],
+  ];
+  return sums.flatMap(([file, sum]) => (sum === null ? [] : [`${sum}  ${file}\n`])).join("");
+}
 
 /** Shell text for inside the install line's main: each line that has any, two spaces in. */
 const indent = (text: string): string => text.replace(/^(?=.)/gm, "  ");
@@ -830,8 +957,9 @@ main() {
   autostart() {
     mkdir -p "$HOME/.pazmo" "$HOME/Library/LaunchAgents" || return 1
     T="$START.$$.tmp"
-    # The names are this line's (QA's under PAZMO_QA_NAME and PAZMO_QA_LAUNCHCTL, D21).
-    sed -e "s|__NAME__|$NAME|g" -e "s|__AGENT_LABEL__|$AGENT_LABEL|g" -e "s|__LAUNCHCTL__|$LAUNCHCTL|g" >"$T" <<'START_EOF'
+    # The names are this line's (QA's under PAZMO_QA_NAME and PAZMO_QA_LAUNCHCTL, D21), and so is the hub the script asks
+    # what its files are (mac-upload-starts-kit-plan T7).
+    sed -e "s|__NAME__|$NAME|g" -e "s|__AGENT_LABEL__|$AGENT_LABEL|g" -e "s|__LAUNCHCTL__|$LAUNCHCTL|g" -e "s|__HUB__|$HUB|g" >"$T" <<'START_EOF'
 ${START_SCRIPT}START_EOF
     chmod 0755 "$T" && mv -f "$T" "$START" || { rm -f "$T"; return 1; }
     X="$(printf '%s\\n' "$START" | sed -e 's/&/\\&amp;/g' -e 's/</\\&lt;/g' -e 's/>/\\&gt;/g')"
@@ -1028,6 +1156,12 @@ ${MAC_COMMAND}COMMAND_EOF
       return 0
     fi
     office_docker exec "$CONTAINER" pazmo-office container git-identity >/dev/null </dev/null
+  }
+
+  # The claude guides go in as the Office image prints them: the person runs this line, on the image it just checked.
+  # The start script at login puts one only when the hub vouches for it (mac-upload-starts-kit-plan F2 (b)).
+  vet_file() {
+    return 0
   }
 
 ${indent(GUIDES)}

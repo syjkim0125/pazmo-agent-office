@@ -254,14 +254,17 @@ PL의 Hub 일도 같은 명령으로 한다: kit 기획(`team plan`, [Story](sto
 
 **로그인 때 다시 놓이는 것**
 
-로그인 때 `com.pazmo.office.container`가 돌리는 `~/.pazmo/office-start.sh`는 Office 컨테이너를 켠 뒤, 그 Office가 이 Mac에 둘 것을 설치 명령처럼 제자리에 놓는다. 그래서 허브가 다음 버전으로 올라가 Mac 명령이나 claude 안내가 바뀌어도 설치 명령을 다시 실행하지 않아도 된다. 이 동작은 이 버전의 설치 명령을 한 번 실행한 Mac부터이고, 그 전의 Mac에는 로그인 때 새로 놓는 장치가 없어 설치 명령을 한 번 다시 실행해야 한다. 결정은 [D14·D15](stories/mac-upload-starts-kit-plan.decisions.md)다.
+로그인 때 `com.pazmo.office.container`가 돌리는 `~/.pazmo/office-start.sh`는 Office 컨테이너를 켠 뒤, 그 Office가 이 Mac에 둘 것을 설치 명령처럼 제자리에 놓는다. 그래서 허브가 다음 버전으로 올라가 Mac 명령이나 claude 안내가 바뀌어도 설치 명령을 다시 실행하지 않아도 된다. 이 동작은 이 버전의 설치 명령을 한 번 실행한 Mac부터이고, 그 전의 Mac에는 로그인 때 새로 놓는 장치가 없어 설치 명령을 한 번 다시 실행해야 한다. 결정은 [D14–D17](stories/mac-upload-starts-kit-plan.decisions.md)다.
 
-- 놓는 것: Mac 명령 `~/.pazmo/bin/pazmo-office`, 스크립트 자신, claude 안내 `pazmo-hub-upload`·`pazmo-hub-finish`. 앞의 둘은 켜진 Office 이미지의 `container mac-command|start-script`가 이 Mac의 이름으로 찍은 것(그 이미지의 설치 명령이 쓰는 것과 같은 바이트)이고, 안내는 그 이미지의 `team upload|finish --guide`다. 출처는 Office 이미지 하나다.
+- 놓는 것: Mac 명령 `~/.pazmo/bin/pazmo-office`, 스크립트 자신, claude 안내 `pazmo-hub-upload`·`pazmo-hub-finish`. 앞의 둘은 켜진 Office 이미지의 `container mac-command|start-script`가 이 Mac의 이름(스크립트는 허브 주소도)으로 찍은 것(그 이미지의 설치 명령이 쓰는 것과 같은 바이트)이고, 안내는 그 이미지의 `team upload|finish --guide`다.
+- 넷 다 허브가 HTTPS로 알려 준 sha256과 같을 때만 쓴다. 스크립트는 설치 명령이 적어 둔 허브 주소의 `/mac-files.sha256?name=<Office 이름>&launchctl=<launchctl>`을 설치 명령을 받을 때처럼 `curl`(시스템이 믿는 인증서, 리다이렉트 없음)로 이미지마다 한 번 묻는다. 허브는 자기 설치 명령과 같은 커밋의 Office 이미지가 이 Mac에 쓸 것의 sha256을 한 줄씩(`<sha256>  mac-command|start-script|guide-upload|guide-finish`) 답한다. 이 길은 `/install.sh`처럼 로그인 없이 열려 있고 sha256만 준다. 설치 명령이 없는 허브(자체 인증서 허브, 설치기 없는 허브)는 404다. 허브 묶음(`npm run hub:bundle`)에는 그래서 두 안내 파일도 들어간다.
+- 이미지가 준 것이 허브의 sha256과 다르거나, 허브가 알려 주지 못하면(이 버전 전의 허브, 닿지 않는 허브) 그 파일을 그대로 둔다. 허브의 Office 커밋(`PAZMO_OFFICE_COMMIT`)이 허브 자신의 커밋과 다르면 그 사이에 바뀐 파일도 그대로 남는다.
+- 그렇게 쓰거나 두었을 때마다 `~/.pazmo/mac-files.log`에 한 줄을 이어 쓴다: 시각(UTC), 파일, 한 일("허브가 알려 준 sha256과 같아 씁니다", "…달라 그대로 둡니다", "허브가 sha256을 알려 주지 않아 그대로 둡니다"), 이미지가 준 것과 허브가 알려 준 sha256, Office 이미지. 쓰는 줄은 파일보다 먼저 남기고, 줄을 남기지 못하면 파일도 쓰지 않는다. 이 기록은 스크립트도 `mac disconnect`·`uninstall`도 자르거나 지우지 않는다.
 - Mac 명령과 스크립트는 그 실행이 끝까지 됐고, `#!/bin/sh`로 시작하고, `sh -n`이 읽고, 지금 것과 다를 때만 새 파일로 자리를 바꾼다(덮어쓰지 않는다. 도는 스크립트는 자기 파일을 이어 읽는다). 바뀐 스크립트는 다음 로그인부터 쓴다.
 - Mac 명령과 스크립트는 있을 때만 바꾼다. `mac disconnect`·`uninstall`이 지운 스크립트는 되살리지 않는다. 안내는 설치 명령과 같은 규칙이다: 없으면 새로 두고, PL이 고친 안내나 링크로 닿는 안내는 그대로 둔다.
-- 이 버전 전의 Office 이미지(허브를 그 전으로 되돌린 경우도)는 Mac 명령과 스크립트를 주지 않아 둘은 그대로 남고, 안내는 그 이미지의 것으로 돌아간다.
+- 이 버전 전의 Office 이미지(허브를 그 전으로 되돌린 경우도)는 Mac 명령과 스크립트를 주지 않아 둘은 그대로 남는다. 그 전 허브는 sha256을 알려 주지 못해 안내도 그대로 남는다(되돌린 허브에서 Mac의 안내는 E4의 "옛 허브" 문장으로 웹 새 Story를 가리킨다).
 - Office가 켜진 뒤 30분 동안 1분마다 Office 컨테이너가 도는 이미지를 보고, 새 이미지(허브 버전을 따라 바뀐 Office)가 보일 때마다 한 번 다시 놓는다.
-- 한 일은 줄마다 `~/.pazmo/office-start.log`에 남는다(마지막 로그인 것만). 예: "Mac 명령 ~/.pazmo/bin/pazmo-office를 Office의 버전으로 바꿨습니다", "claude용 허브 올리기 안내: 고친 안내가 있어 그대로 둡니다".
+- 한 일은 줄마다 `~/.pazmo/office-start.log`에 남는다(마지막 로그인 것만). 예: "Mac 명령 ~/.pazmo/bin/pazmo-office를 Office의 버전으로 바꿨습니다", "claude용 허브 올리기 안내: 고친 안내가 있어 그대로 둡니다", "로그인 스크립트 ~/.pazmo/office-start.sh: Office가 준 것이 허브가 알려 준 sha256과 달라 그대로 둡니다".
 
 **허브 운영자**
 
