@@ -3,8 +3,8 @@ set -u
 # Whole QA run for docs/stories/mac-upload-starts-kit-plan.md (E1–E13 as far as the Hub, the Mac command and the login
 # script show them), no model needed.
 # Run: [QA_KIT_SOURCE=<a local git copy of the public kit>] [QA_EXAMPLES=E9] bash qa/mac-upload-starts-kit-plan.run.sh [--serve]
-#   0. (checks only; QA_EXAMPLES=E9 runs only this) E9 and E6's Office-image bullet: four test Macs
-#      ($T/login/home.a … home.d) as this version's install line leaves them (its own text writes
+#   0. (checks only; QA_EXAMPLES=E9 runs only this) E9 and E6's Office-image bullet: five test Macs
+#      ($T/login/home.a … home.e) as this version's install line leaves them (its own text writes
 #      ~/.pazmo/bin/pazmo-office and ~/.pazmo/office-start.sh with QA's names and the hub https://hub.example.test, and
 #      its own hub_guides the two claude guides), the Office VM then off and the Office container stopped. The next Hub
 #      version is this commit's tree (`git archive HEAD`) with a line added to each claude guide, to the Mac command and
@@ -96,7 +96,8 @@ login_fixture() {
 #!/bin/sh
 # QA stand-in for the test Office VM's docker (E9). Its state is the test Mac's own, in $HOME/.qa-office: vm (on|off),
 # name (the Office container), running (true|false), image (the image the Office container runs) and trees/<commit>
-# (the Office of that image's commit). Every call is appended to $HOME/docker.log.
+# (the Office of that image's commit), and withhold (a run of the Office that fails). Every call is appended to
+# $HOME/docker.log.
 S="$HOME/.qa-office"
 printf '%s\n' "$*" >>"$HOME/docker.log"
 [ "${1:-}" = --host ] && shift 2
@@ -125,6 +126,8 @@ case "${1:-}" in
     shift
     [ "${1:-}" = pazmo-office ] || exit 127
     shift
+    # The Office image does not give what $S/withhold names (its run fails), e.g. "team finish --guide".
+    if [ -f "$S/withhold" ] && [ "$*" = "$(cat "$S/withhold")" ]; then echo "QA: the Office image does not give this" >&2; exit 1; fi
     IMAGE=$(cat "$S/image")
     TREE=$(cat "$S/trees/${IMAGE##*:}") || exit 125
     exec @NODE@ "$TREE/bin/pazmo-office.mjs" "$@" ;;
@@ -145,10 +148,13 @@ SH
     const { installScript } = await import(process.argv[1] + "/src/hub/installer.ts");
     process.stdout.write(installScript({ hub: "https://hub.example.test", officeCommit: null }));' "$ROOT" >"$L/install.sh" || return 1
   heredoc() { sed -n "/<<'$1'\$/,/^$1\$/p" "$L/install.sh" | sed '1d;$d'; }
-  # The install line's own vet_file (it takes the image's guide as it comes) and its guide functions.
-  awk '/^  vet_file\(\) \{$/ { p = 1 } p { print } p && /^  hub_guides\(\) \{$/ { g = 1 } g && /^  }$/ { exit }' "$L/install.sh" >"$L/guides.sh"
-  grep -q '^  hub_guides() {$' "$L/guides.sh" && grep -q '^  vet_file() {$' "$L/guides.sh" || { echo "no vet_file and hub_guides in the install line"; return 1; }
-  for H in "$L/home.a" "$L/home.b" "$L/home.c" "$L/home.d"; do
+  # The install line's own vet_file (it takes the image's guide as it comes) and its guide functions: from vet_file to
+  # the end of say_guide, the last of the guide functions it shares with the start script.
+  awk '/^  vet_file\(\) \{$/ { p = 1 } p { print } p && /^  say_guide\(\) \{$/ { g = 1 } g && /^  }$/ { exit }' "$L/install.sh" >"$L/guides.sh"
+  for f in vet_file hub_guides sha256_of kept_why hub_guide say_guide; do
+    grep -q "^  $f() {\$" "$L/guides.sh" || { echo "no $f in the install line's guide functions"; return 1; }
+  done
+  for H in "$L/home.a" "$L/home.b" "$L/home.c" "$L/home.d" "$L/home.e"; do
     mkdir -p "$H/.pazmo/bin" "$H/.colima/$QA_NAME" "$H/.qa-office/trees" "$H/Library/LaunchAgents" && chmod 700 "$H" || return 1
     echo "$QA_NAME" >"$H/.qa-office/name"; echo on >"$H/.qa-office/vm"; echo true >"$H/.qa-office/running"
     echo "localhost:5000/pazmo-office:$THIS_COMMIT" >"$H/.qa-office/image"
@@ -174,6 +180,8 @@ SH
   echo "localhost:5000/pazmo-office:$OTHER_COMMIT" >"$L/home.c/.qa-office/image"
   # home.d: the Office followed the Hub, but at the first logins the Hub cannot say (out of reach, then the base commit's).
   echo "localhost:5000/pazmo-office:$NEXT_COMMIT" >"$L/home.d/.qa-office/image"
+  # home.e: the Office followed the Hub; in one login the network to the Hub comes up after the Office (a VPN).
+  echo "localhost:5000/pazmo-office:$NEXT_COMMIT" >"$L/home.e/.qa-office/image"
 }
 # login_hubs: the next version's Hub and the base commit's, each in router mode (plain HTTP on 127.0.0.1) behind one
 # TLS front that plays the router for https://hub.example.test with its own CA; then the ~/.curlrc lines a test Mac uses

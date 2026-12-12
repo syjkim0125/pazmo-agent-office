@@ -13,7 +13,7 @@ set -u
 #   main    this branch's Hub with its kit: E7, E8, E5, then E1, E2, E10–E13, E3, E4 and E6, the Unchanged items (새 Story
 #           and a web plan's 이대로 시작, team upload's kit 0.5 refusal, team finish's guide) and [quality: a11y-scan] of
 #           /board and the plan pages, through QA_PROXY=<a local proxy that signs in as the PL> (SKIP without it)
-#   login   E9 (and E6's bullet on files from the Office image): logins on four test Macs that ran this version's
+#   login   E9 (and E6's bullet on files from the Office image): logins on five test Macs that ran this version's
 #           install line, with the next version's Hub, the base commit's Hub or none (see the phase below), and the
 #           Unchanged item on what the Mac's claude gets
 # E5_OFFICE is this Mac's Office data folder as `mac connect` leaves it (the Mac link of "QA 맥북", app-be registered and
@@ -52,7 +52,7 @@ if [ "$QA_PHASE" = login ]; then
   #                  the ~/.curlrc a test Mac has to reach E9_HUB (https://hub.example.test) as the next version's Hub,
   #                  as the base commit's Hub, or nowhere (a port nothing listens on); both Hubs run in router mode
   #                  behind the run's TLS front, whose CA the file names (the test Mac's DNS and trust)
-  #   home.a … home.d four test Macs as this version's install line left them (~/.pazmo/bin/pazmo-office,
+  #   home.a … home.e five test Macs as this version's install line left them (~/.pazmo/bin/pazmo-office,
   #                  ~/.pazmo/office-start.sh with HUB=E9_HUB, and the two claude guides, written by the install line's
   #                  own text), with the Office VM off and the Office container stopped:
   #     home.a  the Office container already runs the next version (it followed the Hub while the Mac was on); the PL
@@ -62,6 +62,9 @@ if [ "$QA_PHASE" = login ]; then
   #     home.c  the Office container runs other/ (E6: an image that gives other files than the Hub says)
   #     home.d  the Office container runs the next version; three logins: the Hub out of reach, the base commit's Hub,
   #             then the next version's; then `mac disconnect`
+  #     home.e  the Office container runs the next version; one login whose network to the Hub comes up after the
+  #             Office: looks 1 and 2 the Hub out of reach, look 3 it answers (the image withholds the finish guide),
+  #             look 4 (T7)
   # The login is what launchd does at login: /bin/sh ~/.pazmo/office-start.sh with launchd's environment (the test
   # Homebrew prefix in PAZMO_BREW_PREFIX, so the script reaches the stand-ins).
   QA_LOGIN="${QA_LOGIN:?set QA_LOGIN}"
@@ -131,7 +134,7 @@ if [ "$QA_PHASE" = login ]; then
   OLD_SUMS=$(curl -sS -K "$QA_LOGIN/curlrc.old" -o "$QA_LOGIN/old-sums.body" -w '%{http_code}' "$E9_HUB/mac-files.sha256?name=pazmo-qa&launchctl=$QA_LAUNCHCTL" 2>&1)
   same E9 "the base commit's Hub's /mac-files.sha256 (it answers $OLD_SUMS): lines with a sha256" "$(grep -cE '^[0-9a-f]{64}  ' "$QA_LOGIN/old-sums.body")" 0
   # What this version's install line left on each test Mac is this version's files.
-  for H in "$QA_LOGIN/home.a" "$QA_LOGIN/home.b" "$QA_LOGIN/home.c" "$QA_LOGIN/home.d"; do
+  for H in "$QA_LOGIN/home.a" "$QA_LOGIN/home.b" "$QA_LOGIN/home.c" "$QA_LOGIN/home.d" "$QA_LOGIN/home.e"; do
     same_file E9 "before the login, $(basename "$H")'s ~/.pazmo/bin/pazmo-office" "$H/.pazmo/bin/pazmo-office" "$X/this/mac-command" "this version's"
     same_file E9 "before the login, $(basename "$H")'s ~/.pazmo/office-start.sh" "$H/.pazmo/office-start.sh" "$X/this/start-script" "this version's"
     same_file E9 "before the login, $(basename "$H")'s pazmo-hub-finish guide" "$H/.claude/skills/pazmo-hub-finish/SKILL.md" "$X/this/finish" "this version's"
@@ -311,6 +314,75 @@ if [ "$QA_PHASE" = login ]; then
         else if ($0 ~ /echo "기록 파일 ~\/\.pazmo\/mac-files\.log에 쓰지 못해 그대로 둡니다"/) next;
         else print "other: " $0 }' <<<"$INSTALL")" \
     "$(printf 'names it\nappends a line')"
+
+  # -- home.e (E9, T7): one login whose network to the Hub comes up after the Office (a VPN), the Office on the next
+  # version. The login's looks are a minute apart. Looks 1 and 2: the Hub out of reach; the four files stay, and the
+  # record says so once a file in the login. Look 3: the Hub answers, but the Office image does not give the finish guide
+  # (the stand-in withholds `team finish --guide`): the other three go in. Look 4: only the finish guide is looked at
+  # again, and it goes in. Then the image is done: no fifth look at it.
+  # looks <home> <image>: how many looks at that image the login's log shows.
+  looks() { [ -s "$1/.pazmo/office-start.log" ] || { echo 0; return; }
+    IMG="$2" perl -0777 -ne 'my $c = () = m{Office\(\Q$ENV{IMG}\E\)가 이 Mac에 둘 것을 확인합니다\n}g; print $c' "$1/.pazmo/office-start.log"; }
+  # look_text <home> <image> <n>: the log of the login's nth look at that image (up to the next look, or the end).
+  look_text() { IMG="$2" N="$3" perl -0777 -ne 'my @b = grep { /^Office\(\Q$ENV{IMG}\E\)/ } split m{(?=Office\(\Q$ENV{IMG}\E\)가 이 Mac에 둘 것을 확인합니다\n)};
+      print $b[$ENV{N} - 1] // ""' "$1/.pazmo/office-start.log" 2>/dev/null; }
+  # waitlook <home> <image> <n> <seconds>: until the nth look has come to the finish guide (the last file it looks at).
+  waitlook() { local _; for _ in $(seq 1 $(( $4 * 5 ))); do
+      [ "$(looks "$1" "$2")" -ge "$3" ] && grep -q '결과 승인 안내' <<<"$(look_text "$1" "$2" "$3")" && return 0
+      sleep 0.2; done; return 1; }
+  # execs <home> <from line>: the Office runs (docker exec) the stand-in saw after that line of its log.
+  execs() { tail -n +"$(( $2 + 1 ))" "$1/docker.log" | sed -E 's/^--host [^ ]+ //' | grep '^exec ' | sed -E 's/ --launchctl [^ ]+/ --launchctl …/'; }
+  H="$QA_LOGIN/home.e"
+  same_file E9 "before the login, home.e's ~/.claude/skills/pazmo-hub-upload/SKILL.md" "$H/.claude/skills/pazmo-hub-upload/SKILL.md" "$X/this/upload" "this version's"
+  same E9 "before the login, home.e's ~/.pazmo/mac-files.log (lines)" "$(records "$H" | grep -c .)" 0
+  cp "$QA_LOGIN/curlrc.none" "$H/.curlrc" || exit 1
+  KEPT_E() { printf 'Office(%s)가 이 Mac에 둘 것을 확인합니다\nMac 명령 ~/.pazmo/bin/pazmo-office: %s\n로그인 스크립트 ~/.pazmo/office-start.sh: %s\nclaude용 허브 올리기 안내: %s\nclaude용 결과 승인 안내: %s' \
+    "$NEXT_IMAGE" "$KEPT" "$KEPT" "$KEPT" "$KEPT"; }
+  login "$H"
+  T0=$(date +%s)
+  if waitlook "$H" "$NEXT_IMAGE" 1 120; then pass E9 "home.e's login: look 1 done $(( $(date +%s) - T0 )) s after the login"; else fail E9 "home.e's look 1 never came in 120 s (log: $(tr '\n' '|' <"$H/.pazmo/office-start.log" 2>/dev/null))"; fi
+  same E9 "home.e's look 1 (the Hub out of reach), its log" "$(look_text "$H" "$NEXT_IMAGE" 1)" "$(KEPT_E)"
+  same E9 "home.e's ~/.pazmo/mac-files.log after look 1 (each line without its UTC time)" "$(records "$H")" \
+    "$(for f in mac-command start-script upload finish; do rec "$f" "$NO_SUMS" "$(sha "$X/next/$f")" - "$NEXT_IMAGE"; done)"
+  if waitlook "$H" "$NEXT_IMAGE" 2 150; then pass E9 "home.e's login: look 2 done $(( $(date +%s) - T0 )) s after the login"; else fail E9 "home.e's look 2 never came in 150 s (log: $(tr '\n' '|' <"$H/.pazmo/office-start.log" 2>/dev/null))"; fi
+  same E9 "home.e's look 2 (the Hub still out of reach), its log" "$(look_text "$H" "$NEXT_IMAGE" 2)" "$(KEPT_E)"
+  same E9 "home.e's ~/.pazmo/mac-files.log after look 2: no line more (once a file in the login)" "$(records "$H")" \
+    "$(for f in mac-command start-script upload finish; do rec "$f" "$NO_SUMS" "$(sha "$X/next/$f")" - "$NEXT_IMAGE"; done)"
+  for f in mac-command start-script upload finish; do
+    case $f in mac-command) p="$H/.pazmo/bin/pazmo-office" ;; start-script) p="$H/.pazmo/office-start.sh" ;; *) p="$H/.claude/skills/pazmo-hub-$f/SKILL.md" ;; esac
+    same_file E9 "after look 2 (the Hub out of reach), home.e's $(shown "$f")" "$p" "$X/this/$f" "this version's, as it was"
+  done
+  # The network to the Hub comes up; the Office image's run of the finish guide fails at the next look.
+  cp "$QA_LOGIN/curlrc.next" "$H/.curlrc" || exit 1
+  echo "team finish --guide" >"$H/.qa-office/withhold"
+  if waitlook "$H" "$NEXT_IMAGE" 3 150; then pass E9 "home.e's login: look 3 done $(( $(date +%s) - T0 )) s after the login"; else fail E9 "home.e's look 3 never came in 150 s (log: $(tr '\n' '|' <"$H/.pazmo/office-start.log" 2>/dev/null))"; fi
+  rm -f "$H/.qa-office/withhold"
+  D3=$(wc -l <"$H/docker.log" | tr -d ' ')
+  same E9 "home.e's look 3 (the Hub answers; the image does not give the finish guide), its log" "$(look_text "$H" "$NEXT_IMAGE" 3)" \
+    "$(printf 'Office(%s)가 이 Mac에 둘 것을 확인합니다\nMac 명령 ~/.pazmo/bin/pazmo-office를 Office의 버전으로 바꿨습니다\n로그인 스크립트 ~/.pazmo/office-start.sh를 Office의 버전으로 바꿨습니다. 다음 로그인부터 씁니다\nclaude용 허브 올리기 안내를 ~/.claude/skills/pazmo-hub-upload에 두었습니다\nclaude용 결과 승인 안내를 두지 못했습니다. ~/.pazmo/bin/pazmo-office team finish --guide로 볼 수 있습니다' "$NEXT_IMAGE")"
+  same_file E9 "after look 3, home.e's ~/.pazmo/bin/pazmo-office" "$H/.pazmo/bin/pazmo-office" "$X/next/mac-command" "the next version's"
+  same_file E9 "after look 3, home.e's ~/.pazmo/office-start.sh" "$H/.pazmo/office-start.sh" "$X/next/start-script" "the next version's"
+  same_file E9 "after look 3, home.e's ~/.claude/skills/pazmo-hub-upload/SKILL.md" "$H/.claude/skills/pazmo-hub-upload/SKILL.md" "$X/next/upload" "the next version's"
+  same_file E9 "after look 3 (the image did not give it), home.e's ~/.claude/skills/pazmo-hub-finish/SKILL.md" "$H/.claude/skills/pazmo-hub-finish/SKILL.md" "$X/this/finish" "this version's, as it was"
+  if waitlook "$H" "$NEXT_IMAGE" 4 150; then pass E9 "home.e's login: look 4 done $(( $(date +%s) - T0 )) s after the login"; else fail E9 "home.e's look 4 never came in 150 s (log: $(tr '\n' '|' <"$H/.pazmo/office-start.log" 2>/dev/null))"; fi
+  D4=$(wc -l <"$H/docker.log" | tr -d ' ')
+  same E9 "home.e's look 4: only the finish guide is looked at again, its log" "$(look_text "$H" "$NEXT_IMAGE" 4)" \
+    "$(printf 'Office(%s)가 이 Mac에 둘 것을 확인합니다\nclaude용 결과 승인 안내를 ~/.claude/skills/pazmo-hub-finish에 두었습니다' "$NEXT_IMAGE")"
+  same E9 "home.e's look 4: what it ran in the Office (docker exec)" "$(execs "$H" "$D3")" "exec pazmo-qa pazmo-office team finish --guide"
+  same_file E9 "after look 4, home.e's ~/.claude/skills/pazmo-hub-finish/SKILL.md" "$H/.claude/skills/pazmo-hub-finish/SKILL.md" "$X/next/finish" "the next version's"
+  same E9 "home.e's ~/.pazmo/mac-files.log after look 4 (each line without its UTC time): one line a file that the Hub could not say, then the lines of what was written" "$(records "$H")" \
+    "$(for f in mac-command start-script upload finish; do rec "$f" "$NO_SUMS" "$(sha "$X/next/$f")" - "$NEXT_IMAGE"; done
+       for f in mac-command start-script upload finish; do rec "$f" "$WROTE" "$(sha "$X/next/$f")" "$(sha "$X/next/$f")" "$NEXT_IMAGE"; done)"
+  same E9 "home.e's ~/.pazmo/mac-files.log lines that do not start with a UTC time" "$(untimed "$H")" 0
+  # A minute and more later the image is done: no fifth look, nothing more run in the Office, nothing more recorded.
+  R4=$(records "$H")
+  sleep 75
+  same E9 "home.e's looks at the next version's Office 75 s after look 4" "$(looks "$H" "$NEXT_IMAGE")" 4
+  same E9 "home.e's Office runs (docker exec) in the 75 s after look 4" "$(execs "$H" "$D4" | grep -c .)" 0
+  same E9 "home.e's ~/.pazmo/mac-files.log 75 s after look 4 (as it was after look 4)" "$(records "$H")" "$R4"
+  if kill -0 "${LOGIN_PIDS##* }" 2>/dev/null; then pass E9 "home.e's login script still runs (its looks go on for half an hour)"; else fail E9 "home.e's login script stopped"; fi
+  lacks E9 "home.e's login log" "$(cat "$H/.pazmo/office-start.log")" "rror"
+  stop_logins
   exit $failed
 fi
 
