@@ -1,28 +1,39 @@
 #!/usr/bin/env bash
-# QA checks for docs/stories/mac-upload-starts-kit-plan.md (E5, E7, E8). Run through qa/mac-upload-starts-kit-plan.run.sh,
-# which starts the Hub and makes the test data, or by hand from the repository root with:
+set -u
+# QA checks for docs/stories/mac-upload-starts-kit-plan.md. Run through qa/mac-upload-starts-kit-plan.run.sh, which starts
+# the Hubs and makes the test data, or by hand from the repository root with:
 #   BASE_URL=https://127.0.0.1:<port> HUB_CA=<the Hub's ca.pem> QA_STATE=<the run's state folder>
-#   E5_OFFICE=<the run's Office data folder> bash qa/mac-upload-starts-kit-plan.sh
+#   E5_OFFICE=<the run's Office data folder> QA_HOME=<the test home> QA_BREW=<the test Homebrew prefix>
+#   [QA_PHASE=oldhub|nokit|main] [QA_OFFICE2=<a second Office data folder> QA_CLONE=<the PL's app-be clone>
+#   QA_FIXTURE=<the run's fixture command>] bash qa/mac-upload-starts-kit-plan.sh
+# QA_PHASE (default main) says which Hub this is:
+#   oldhub  the base commit's Hub (no kit plan routes for a Mac): E4's 옛 허브
+#   nokit   this branch's Hub before it got a kit: E4's kit 없음
+#   main    this branch's Hub with its kit: E7, E8, E5, then E1, E2, E10–E13, E3, E4 and E6
 # E5_OFFICE is this Mac's Office data folder as `mac connect` leaves it (the Mac link of "QA 맥북", app-be registered and
-# linked), on which E5 runs `pazmo-office team plan start` as the PL's claude does; E5 changes the board, so it runs last.
+# linked). The PL's claude runs the Mac's `~/.pazmo/bin/pazmo-office team plan …`: these checks run the same command, in
+# the test home QA_HOME whose Office VM docker (QA_BREW/bin/docker) hands `container plan` to this repository's Office
+# CLI on the Office data folder in QA_OFFICE.
 # The state folder holds two kit plans of one project (app-be, app-fe), each after the PL Office's split proposal
 # (kit-split-next, kit-split-result on the PL's app-be link):
 #   plan.mac  started by the PL's claude through the link of the PL's current Mac "QA 맥북" (kit-plan-start)
 #   plan.web  started on the web's 새 Story
-# and the sessions of the PL (session.pl) and of QA 팀원, a co-owner of app-fe (session.member), and the header file
-# of the PL's app-be link (link.app-be.header; never printed).
-set -u
+# and the sessions of the PL (session.pl) and of QA 팀원, a co-owner of app-fe (session.member), the repo ids
+# (repos.json) and the header file of the PL's app-be link (link.app-be.header; never printed).
 BASE_URL="${BASE_URL:?set BASE_URL}"
 HUB_CA="${HUB_CA:?set HUB_CA}"
 QA_STATE="${QA_STATE:?set QA_STATE}"
 E5_OFFICE="${E5_OFFICE:?set E5_OFFICE}"
+QA_HOME="${QA_HOME:?set QA_HOME}"
+QA_BREW="${QA_BREW:?set QA_BREW}"
+QA_PHASE="${QA_PHASE:-main}"
 ROOT=$(git rev-parse --show-toplevel) || exit 1
 failed=0
 PL=$(cat "$QA_STATE/session.pl")
-MEMBER=$(cat "$QA_STATE/session.member")
-MAC_PLAN=$(cat "$QA_STATE/plan.mac")
-WEB_PLAN=$(cat "$QA_STATE/plan.web")
 MAC_NAME="QA 맥북"
+PROJECT="QA Mac 기획 프로젝트"
+OTHER_PROJECT="QA 남의 레포 프로젝트"
+CHANGED="그사이 기획이 바뀌었습니다. team plan status로 지금 상태를 다시 확인하세요."
 pass() { echo "PASS $1: $2"; }
 fail() { echo "FAIL $1: $2"; failed=1; }
 # has <id> <what> <text> <needle>: the needle must appear in the text.
@@ -35,13 +46,114 @@ same() { if [ "$3" = "$4" ]; then pass "$1" "$2 is \"$3\""; else fail "$1" "$2 i
 page() { curl -sS --max-time 15 --cacert "$HUB_CA" -H "Cookie: pazmo_hub=$1" -w '\n%{http_code}' "$BASE_URL$2"; }
 get() { local out; out=$(page "$1" "$2"); [ "${out##*$'\n'}" = 200 ] || fail "$3" "GET $2 answered ${out##*$'\n'}"; printf '%s' "${out%$'\n'*}"; }
 # text <html>: the words without tags, entities decoded (what the member reads).
-text() { perl -0pe 's/<[^>]+>/ /g; s/&quot;/"/g; s/&#39;/\x27/g; s/&lt;/</g; s/&gt;/>/g; s/&amp;/&/g; s/\s+/ /g' <<<"$1"; }
+text() { perl -0pe 's/<[^>]+>/ /g; s/&#(\d+);/chr($1)/ge; s/&quot;/"/g; s/&#39;/\x27/g; s/&lt;/</g; s/&gt;/>/g; s/&amp;/&/g; s/\s+/ /g' <<<"$1"; }
 # stepnow <html>: the name of the step bar's current step (aria-current="step").
 stepnow() { perl -CSD -Mutf8 -0ne 'print $1 if m{<li class="now" aria-current="step"><span class="sn">([^<]*)</span></li>}' <<<"$1"; }
+# steps <html>: the step bar's steps in order, joined with " → ".
+steps() { perl -CSD -Mutf8 -0ne 'if (m{<ol class="steps plansteps" aria-label="기획 단계">(.*?)</ol>}s) { my $o = $1; my @s = $o =~ m{<span class="sn">([^<]*)</span>}g; print join(" → ", @s) }' <<<"$1"; }
 # headline <html>: the plan page head's line under the title (PL · kit · 직접 수행 · where it started).
 headline() { text "$(perl -0ne 'print $1 if m{<section class="head">.*?</h1><p class="muted wrap">(.*?)</p>}s' <<<"$1")"; }
 # kind <board html> <plan id>: the kind line of that plan's card on the board.
 kind() { perl -0ne 'print $1 if m{<li class="scard draft"><p class="kind">([^<]*)</p><a class="stitle" href="/plans/\Q'"$2"'\E">}' <<<"$1"; }
+# planning <board html> <plan id>: "yes" when that plan's card is in a 기획 중 column.
+planning() { ID_="$2" perl -0ne 'while (m{<div class="stage" data-stage="planning">(.*?)</ul></div>}gs) { my $c = $1; if ($c =~ m{href="/plans/\Q$ENV{ID_}\E"}) { print "yes"; last } }' <<<"$1"; }
+# titled <board html> <title>: the plan ids of the board's cards with that title, space-separated.
+titled() { T_="$2" perl -0ne 'my @i; while (m{<a class="stitle" href="/plans/([^"]+)">\Q$ENV{T_}\E</a>}g) { push @i, $1 } print join(" ", @i)' <<<"$1"; }
+# raw <text>: entities decoded, nothing else (text shown verbatim).
+raw() { perl -0pe 's/&#(\d+);/chr($1)/ge; s/&quot;/"/g; s/&#39;/\x27/g; s/&lt;/</g; s/&gt;/>/g; s/&amp;/&/g' <<<"$1"; }
+# intent <plan html>: the plan page's "처음에 적은 하고 싶은 일", as shown.
+intent() { raw "$(perl -0ne 'print $1 if m{<h2>처음에 적은 하고 싶은 일</h2><details><summary>펼쳐 보기</summary><div class="kittext">(.*?)</div>}s' <<<"$1")"; }
+# box <plan html> <share id>: that repo share's box on the plan page.
+box() { ID_="$2" perl -0ne 'print $1 if m{(<h3 id="share-\Q$ENV{ID_}\E">.*?)(?=<h3 id="share-|\z)}s' <<<"$1"; }
+# plsaid <share box html>: the PL's words in that box, one per line as "<who line> | <words>".
+plsaid() { perl -0ne 'while (m{<li class="pl"><p class="kitwho">(.*?)<span class="muted">.*?</p><div class="kittext">(.*?)</div></li>}gs) { my ($w, $t) = ($1, $2); for ($w, $t) { s/&#(\d+);/chr($1)/ge; s/&quot;/"/g; s/&#39;/\x27/g; s/&lt;/</g; s/&gt;/>/g; s/&amp;/&/g } $t =~ s/\n/\\n/g; print "$w | $t\n" }' <<<"$1"; }
+# mc <Office data folder> <args…>: the Mac's ~/.pazmo/bin/pazmo-office as the PL's claude runs it, on that Office's
+# data; standard input passes through. Prints what it printed (stdout and stderr), then its exit code on the last line.
+mc() { local office="$1" out rc; shift
+  out=$(HOME="$QA_HOME" PAZMO_BREW_PREFIX="$QA_BREW" QA_ROOT="$ROOT" QA_OFFICE="$office" "$QA_HOME/.pazmo/bin/pazmo-office" "$@" 2>&1); rc=$?
+  printf '%s\n%s' "$out" "$rc"; }
+rcof() { printf '%s' "${1##*$'\n'}"; }
+outof() { printf '%s' "${1%$'\n'*}"; }
+# jv <command output> <JavaScript expression on j>: the value from the output's last JSON line.
+jv() { node -e 'const [out, expr] = process.argv.slice(1); let j = null;
+  for (const line of out.trim().split("\n").reverse()) { try { j = JSON.parse(line); break; } catch {} }
+  let v; try { v = j === null ? "(no JSON)" : new Function("j", `return (${expr});`)(j); } catch (e) { v = `(error: ${e.message})`; }
+  console.log(v === undefined ? "(undefined)" : typeof v === "string" ? v : JSON.stringify(v));' "$1" "$2"; }
+
+# ---- The PL's Office, on its app-be link (what the Office sends the Hub between the PL's words).
+repo_id() { node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))[process.argv[2]])' "$QA_STATE/repos.json" "$1"; }
+link() { curl -sS --max-time 15 --cacert "$HUB_CA" -H @"${3:-$QA_STATE/link.app-be.header}" -H "X-Pazmo-Hub-Protocol: 3" \
+  -H "Content-Type: application/json" --data "$2" "$BASE_URL/api/link/story/$1"; }
+# office_split <plan id>: the PL's Office takes that plan's split lease and proposes app-be then app-fe.
+office_split() { local _ h out ok lease rev body
+  for _ in $(seq 1 12); do h=$(openssl rand -hex 16)
+    out=$(link kit-split-next "{\"holder\":\"$h\"}")
+    read -r ok lease rev <<<"$(node -e 'let a; try { a = JSON.parse(process.argv[1]) } catch { a = {} } const l = a.lease;
+      console.log(l && l.plan.id === process.argv[2] ? `yes ${l.leaseId} ${l.revision}` : l ? "other - -" : "none - -")' "$out" "$1")"
+    [ "$ok" = none ] && return 1
+    [ "$ok" = yes ] || continue
+    body=$(node -e 'const [h, p, l, r, be, fe] = process.argv.slice(1); console.log(JSON.stringify({ holder: h, planId: p, leaseId: l, revision: Number(r),
+      result: { kind: "proposal", shares: [{ repoId: be, text: "결제 API를 더한다" }, { repoId: fe, text: "결제 화면을 만든다" }] } }))' \
+      "$h" "$1" "$lease" "$rev" "$(repo_id app-be)" "$(repo_id app-fe)")
+    link kit-split-result "$body" | grep -q '"revision"'; return
+  done; return 1; }
+# office_lease <plan id> <position>: the PL's app-be Office takes that share's lease; sets LH (holder), LL (lease), LS
+# (share) and LT (turn).
+office_lease() { local _ h out r
+  for _ in $(seq 1 12); do h=$(openssl rand -hex 16)
+    out=$(link kit-share-next "{\"holder\":\"$h\"}")
+    r=$(node -e 'let a; try { a = JSON.parse(process.argv[1]) } catch { a = {} } const l = a.lease, s = l && l.share;
+      console.log(!l ? "none" : s.planId === process.argv[2] && s.position === Number(process.argv[3]) ? `${l.leaseId} ${s.shareId} ${s.turn}` : "other")' "$out" "$1" "$2")
+    [ "$r" = none ] && return 1
+    [ "$r" = other ] && continue
+    LH=$h; read -r LL LS LT <<<"$r"; return 0
+  done; return 1; }
+# lease_json <holder> <lease> <share> [extra JSON fields]: a lease call's body.
+lease_json() { node -e 'const [h, l, s, x] = process.argv.slice(1); console.log(JSON.stringify({ holder: h, leaseId: l, shareId: s, ...JSON.parse(x || "{}") }))' "$@"; }
+# office_report <turn> <stage> <kit message> [plan or review text]: one turn's outcome of the lease LH/LL/LS.
+office_report() { link kit-share-report "$(lease_json "$LH" "$LL" "$LS" "$(node -e 'const [t, stage, message, doc] = process.argv.slice(1);
+  const report = { stage, message, ...(stage === "plan" ? { plan: { path: "docs/stories/qa-pay.md", text: doc } } : {}),
+    ...(stage === "review" ? { review: { path: "docs/stories/qa-pay.review.md", text: doc } } : {}) };
+  console.log(JSON.stringify({ turn: Number(t), report }))' "$@")")"; }
+# office_next: what the Office's next lease call gives back for its held lease (the share record), as JSON.
+office_next() { link kit-share-next "{\"holder\":\"$LH\"}"; }
+# web_send <plan id> <share id> <turn> <words>: the PL's 보내기 on the plan page; prints the status.
+web_send() { local html csrf
+  html=$(get "$PL" "/plans/$1" "$5")
+  csrf=$(perl -0ne 'print $1 if m{name="csrf" value="([^"]+)"}' <<<"$html")
+  curl -sS --max-time 15 --cacert "$HUB_CA" -o /dev/null -w '%{http_code}' -H "Cookie: pazmo_hub=$PL" -H "Origin: $BASE_URL" \
+    --data-urlencode "csrf=$csrf" --data-urlencode "turn=$3" --data-urlencode "text=$4" "$BASE_URL/plans/$1/shares/$2/send"; }
+
+# ===================================================================================================================
+if [ "$QA_PHASE" = oldhub ]; then
+  # ---- E4: a Hub that does not know a kit plan from a Mac yet (the base commit's). Nothing is made on it.
+  OLD_TITLE="QA 옛 허브에 올리기 (E4)"
+  r=$(mc "$E5_OFFICE" team plan start --title "$OLD_TITLE" --text - <<<"결제 기능을 만들고 싶습니다.")
+  same E4 "team plan start on the old Hub (exit, code)" "$(rcof "$r") $(jv "$(outof "$r")" j.code)" "1 PLAN_HUB_OLD"
+  same E4 "its sentence" "$(jv "$(outof "$r")" j.error)" "허브가 아직 Mac에서 기획 시작하기를 모릅니다. 허브 관리자에게 업데이트를 요청하거나, 허브 웹의 새 Story에 붙여 넣으세요."
+  r=$(mc "$E5_OFFICE" team plan status)
+  same E4 "team plan status on the old Hub (exit, code)" "$(rcof "$r") $(jv "$(outof "$r")" j.code)" "1 PLAN_HUB_OLD"
+  same E4 "its sentence" "$(jv "$(outof "$r")" j.error)" "허브가 아직 Mac에서 기획을 읽고 답하기를 모릅니다. 허브 관리자에게 업데이트를 요청하거나, 허브 웹의 기획 화면에서 보고 답하세요."
+  board=$(get "$PL" /board E4)
+  lacks E4 "the old Hub's /board (PL)" "$board" "$OLD_TITLE"
+  exit $failed
+fi
+
+if [ "$QA_PHASE" = nokit ]; then
+  # ---- E4: this Hub has not got its kit yet. Nothing is made.
+  NOKIT_TITLE="QA kit 없는 허브에 올리기 (E4)"
+  r=$(mc "$E5_OFFICE" team plan start --title "$NOKIT_TITLE" --text - <<<"결제 기능을 만들고 싶습니다.")
+  same E4 "team plan start before the Hub has a kit (exit, code)" "$(rcof "$r") $(jv "$(outof "$r")" j.code)" "1 NO_KIT"
+  same E4 "its sentence" "$(jv "$(outof "$r")" j.error)" "아직 kit를 받지 못했습니다. 허브가 kit 저장소를 확인하면 새 Story를 시작할 수 있습니다. 몇 분 뒤 다시 실행하고, 계속 이러면 허브 관리자에게 kit 저장소를 확인해 달라고 하세요."
+  lacks E4 "/board (PL)" "$(get "$PL" /board E4)" "$NOKIT_TITLE"
+  exit $failed
+fi
+
+# ===================================================================================================================
+# QA_PHASE=main
+MEMBER=$(cat "$QA_STATE/session.member")
+MAC_PLAN=$(cat "$QA_STATE/plan.mac")
+WEB_PLAN=$(cat "$QA_STATE/plan.web")
 
 # ---- E7: the Mac plan is past 나누기 확인 once the PL Office's split arrived; its first share started.
 mac=$(get "$PL" "/plans/$MAC_PLAN" E7)
@@ -121,5 +233,220 @@ same E5 "the new plan's address" "$url3" "$BASE_URL/plans/$id3"
 same E5 "the PL's /board cards titled \"$E5_TITLE\" after the cancel" "$(cards "$(get "$PL" /board E5)" | tr '\n' ' ')" "$id3 "
 read -r rc4 id4 already4 url4 <<<"$(plan_start)"
 same E5 "the same upload run again after that (exit, already, address)" "$rc4 $already4 $url4" "0 true $url3"
+
+# ---- E1: "허브에 올려줘" with one project whose repos are all the PL's: `team plan start` with no --project (claude asks
+# nothing), the request on standard input as the guide writes it. It answers the plan's title, address and project.
+E1_TITLE="QA 결제 기능 (E1)"
+E1_TEXT=$(printf '%s\n' "## 무엇을 왜 만드는지" "고객이 주문을 카드로 결제하는 기능을 만듭니다. 지금은 결제 없이 주문만 받습니다." "" \
+  "## 정한 것" "- 카드 결제만 먼저 합니다." "- 결제 실패 문구는 \"다시 시도해 주세요\"로 둡니다." "" "## 뺀 것" "- 계좌 이체" "" \
+  "## 남은 질문" "- 환불은 누가 승인하나요?" "" "대화에 있던 비밀번호와 토큰은 이 글에서 뺐습니다.")
+r=$(mc "$E5_OFFICE" team plan start --title "$E1_TITLE" --text - <<<"$E1_TEXT")
+E1_PLAN=$(jv "$(outof "$r")" j.planId)
+same E1 "team plan start with one project the PL may plan in (exit, already, direct)" "$(rcof "$r") $(jv "$(outof "$r")" j.already) $(jv "$(outof "$r")" j.direct)" "0 false false"
+same E1 "the title it answers" "$(jv "$(outof "$r")" j.title)" "$E1_TITLE"
+same E1 "the plan address it answers" "$(jv "$(outof "$r")" j.url)" "$BASE_URL/plans/$E1_PLAN"
+same E1 "the project it answers (the only one whose repos are all the PL's)" "$(jv "$(outof "$r")" j.project.name)" "$PROJECT"
+e1=$(get "$PL" "/plans/$E1_PLAN" E1)
+same E1 "the plan page's step bar" "$(steps "$e1")" "하고 싶은 일 → 레포 나누기 → 레포별 kit 진행 → 모두 수락"
+same E1 "a web plan's step bar, for comparison" "$(steps "$web")" "하고 싶은 일 → 레포 나누기 → 레포별 kit 진행 → 모두 수락"
+same E1 "the plan page's \"처음에 적은 하고 싶은 일\" (the request as sent)" "$(intent "$e1")" "$E1_TEXT"
+has E1 "the plan page's head line" "$(headline "$e1")" "Mac $MAC_NAME의 claude에서 시작"
+board=$(get "$PL" /board E1)
+same E1 "the plan's card in the board's 기획 중 column" "$(planning "$board" "$E1_PLAN")" "yes"
+same E1 "the plan's card kind" "$(kind "$board" "$E1_PLAN")" "Mac 기획"
+# The PL's Office proposes the split: the plan goes on to 레포별 kit 진행 with no 이대로 시작 (E7, F1).
+office_split "$E1_PLAN" && pass E1 "the PL's Office proposed the split (app-be, app-fe)" || fail E1 "the PL's Office could not propose the split"
+e1=$(get "$PL" "/plans/$E1_PLAN" E1)
+same E1 "the plan page's current step after the split" "$(stepnow "$e1")" "레포별 kit 진행"
+lacks E1 "the plan page after the split" "$(text "$e1")" "이대로 시작"
+has E1 "the app-fe share's executor (not 직접 수행)" "$(text "$e1")" "실행 Office: 담당 QA 팀원"
+
+# ---- E2: "직접 수행으로 허브에 올려줘": --direct; the head line says 직접 수행 and every share runs on the PL's Office.
+E2_TITLE="QA 결제 기능 직접 수행 (E2)"
+r=$(mc "$E5_OFFICE" team plan start --title "$E2_TITLE" --direct --text - <<<"$E1_TEXT")
+E2_PLAN=$(jv "$(outof "$r")" j.planId)
+same E2 "team plan start --direct (exit, already, direct)" "$(rcof "$r") $(jv "$(outof "$r")" j.already) $(jv "$(outof "$r")" j.direct)" "0 false true"
+same E2 "the plan address it answers" "$(jv "$(outof "$r")" j.url)" "$BASE_URL/plans/$E2_PLAN"
+if [ "$E2_PLAN" != "$E1_PLAN" ]; then pass E2 "it is a new plan ($E2_PLAN)"; else fail E2 "it answered the E1 plan"; fi
+has E2 "the plan page's head line" "$(headline "$(get "$PL" "/plans/$E2_PLAN" E2)")" " · 직접 수행"
+office_split "$E2_PLAN" && pass E2 "the PL's Office proposed the split (app-be, app-fe)" || fail E2 "the PL's Office could not propose the split"
+e2=$(get "$PL" "/plans/$E2_PLAN" E2)
+for repo in app-be app-fe; do
+  has E2 "the $repo share's box" "$(text "$(perl -0ne 'print $1 if m{(<h3 id="share-[^"]+">\d+\. '"$repo"'</h3>.*?)(?=<h3 id="share-|\z)}s' <<<"$e2")")" "실행 Office: PL Office"
+done
+has E2 "the plan page's head line after the split" "$(headline "$e2")" "PL "
+has E2 "the plan page's head line after the split" "$(headline "$e2")" " · 직접 수행 · Mac $MAC_NAME의 claude에서 시작"
+
+# ---- E10: "허브 기획 어떻게 됐어?" while nothing waits on the PL's word: every plan's `waiting` is empty.
+r=$(mc "$E5_OFFICE" team plan status)
+same E10 "team plan status (exit)" "$(rcof "$r")" "0"
+same E10 "the E1 plan in it (title, address, word, repo)" \
+  "$(jv "$(outof "$r")" 'j.plans.filter(p => p.id === "'"$E1_PLAN"'").map(p => `${p.title} | ${p.url} | ${p.word} | ${p.repo}`).join()')" \
+  "$E1_TITLE | $BASE_URL/plans/$E1_PLAN | 시작 대기 | app-be"
+same E10 "the web plan in it (word, Mac)" "$(jv "$(outof "$r")" 'j.plans.filter(p => p.id === "'"$WEB_PLAN"'").map(p => `${p.word} | ${p.macName}`).join()')" "나누기 확인 | null"
+same E10 "the entries waiting on the PL's word, over every plan" "$(jv "$(outof "$r")" 'j.plans.reduce((n, p) => n + p.waiting.length, 0)')" "0"
+
+# The PL's app-be Office runs the first turn of each plan's app-be share: the kit asks.
+office_lease "$E1_PLAN" 1 && pass E11 "the PL's Office leased the E1 plan's app-be share" || fail E11 "the PL's Office could not lease the E1 plan's app-be share"
+E1_H=$LH E1_L=$LL E1_S=$LS
+E1_Q="결제 수단은 카드만 할까요, 계좌 이체도 넣을까요?"
+office_report 1 talking "$E1_Q" | grep -q '"ok":true' || fail E10 "the Office's report of the kit's question was refused"
+office_lease "$E2_PLAN" 1 && pass E13 "the PL's Office leased the E2 plan's app-be share" || fail E13 "the PL's Office could not lease the E2 plan's app-be share"
+E2_H=$LH E2_L=$LL E2_S=$LS
+E2_Q="간편결제 중 무엇을 넣을까요?"
+office_report 1 talking "$E2_Q" | grep -q '"ok":true' || fail E13 "the Office's report of the kit's question was refused"
+
+# ---- E10: the kit's question waits on the PL: status shows it with the repo, exactly.
+r=$(mc "$E5_OFFICE" team plan status)
+same E10 "the E1 plan's waiting entry (repo, turn, stage, actions)" \
+  "$(jv "$(outof "$r")" 'j.plans.find(p => p.id === "'"$E1_PLAN"'").waiting.map(w => `${w.shareId} ${w.repo} ${w.turn} ${w.stage} ${w.actions.send}/${w.actions.approve}/${w.actions.review}`).join()')" \
+  "$E1_S app-be 1 talking true/false/false"
+same E10 "the kit's words in it" "$(jv "$(outof "$r")" 'j.plans.find(p => p.id === "'"$E1_PLAN"'").waiting[0].messages.join("|")')" "$E1_Q"
+same E10 "the E1 plan's word now" "$(jv "$(outof "$r")" 'j.plans.find(p => p.id === "'"$E1_PLAN"'").word')" "kit 대화"
+
+# ---- E11: the PL's answer from the conversation, exactly as said.
+E1_A="카드만 합니다. 간편결제는 다음에 합니다."
+r=$(mc "$E5_OFFICE" team plan answer --share "$E1_S" --turn 1 --text - <<<"$E1_A")
+same E11 "team plan answer (exit, ok, address)" "$(rcof "$r") $(jv "$(outof "$r")" j.ok) $(jv "$(outof "$r")" j.url)" "0 true $BASE_URL/plans/$E1_PLAN"
+e1=$(get "$PL" "/plans/$E1_PLAN" E11)
+PL_NAME=$(perl -0ne 'print $1 if m{<section class="head">.*?</h1><p class="muted wrap">PL (.*?) · kit }s' <<<"$e1")
+same E11 "the PL's words in the app-be share's box on the plan page" "$(plsaid "$(box "$e1" "$E1_S")")" "PL $PL_NAME · 답 · Mac $MAC_NAME에서 | $E1_A"
+same E11 "the kit session goes on: the Office's lease (work, turn)" \
+  "$(jv "$(link kit-share-heartbeat "$(lease_json "$E1_H" "$E1_L" "$E1_S")")" '`${j.work} ${j.turn}`')" "turn 2"
+same E11 "the kit session goes on: the PL's answer the Office runs the kit with" "$(LH=$E1_H; jv "$(office_next)" '`${j.lease.share.cause} | ${j.lease.share.input.kind} | ${j.lease.share.input.text}`')" "pl | answer | $E1_A"
+
+# ---- E13: the PL answered on the web first; the conversation's answer to the same turn is refused and not recorded.
+same E13 "the PL's 보내기 on the plan page for the E2 plan's question (status)" "$(web_send "$E2_PLAN" "$E2_S" 1 "웹에서 먼저 답합니다." E13)" "303"
+LATE="대화에서 늦게 보낸 답입니다."
+r=$(mc "$E5_OFFICE" team plan answer --share "$E2_S" --turn 1 --text - <<<"$LATE")
+same E13 "team plan answer to the turn answered on the web (exit, code)" "$(rcof "$r") $(jv "$(outof "$r")" j.code)" "1 STALE"
+same E13 "its sentence" "$(jv "$(outof "$r")" j.error)" "$CHANGED"
+r=$(mc "$E5_OFFICE" team plan answer --share "$E2_S" --turn 2 --text - <<<"$LATE")
+same E13 "team plan answer to the next turn while the Office has it (exit, code)" "$(rcof "$r") $(jv "$(outof "$r")" j.code)" "1 STATE"
+same E13 "its sentence" "$(jv "$(outof "$r")" j.error)" "$CHANGED"
+same E13 "the PL's words in the E2 plan's app-be box (the web's answer once, nothing from the conversation)" \
+  "$(plsaid "$(box "$(get "$PL" "/plans/$E2_PLAN" E13)" "$E2_S")")" "PL $PL_NAME · 답 | 웹에서 먼저 답합니다."
+
+# ---- E12: 계획 승인 from the conversation, for the plan text status showed.
+LH=$E1_H LL=$E1_L LS=$E1_S
+PLAN_TEXT=$(printf '%s\n' "# 결제 계획" "" "- E1. 카드로 결제하면 주문이 결제 완료가 됩니다." "- 결제 실패 문구: 다시 시도해 주세요")
+office_report 2 plan "계획을 썼습니다. 승인해 주세요." "$PLAN_TEXT" | grep -q '"ok":true' || fail E12 "the Office's report of the plan was refused"
+r=$(mc "$E5_OFFICE" team plan status)
+w='j.plans.find(p => p.id === "'"$E1_PLAN"'").waiting[0]'
+same E10 "the plan waiting for 계획 승인 (repo, turn, stage, actions)" "$(jv "$(outof "$r")" "\`\${$w.repo} \${$w.turn} \${$w.stage} \${$w.actions.send}/\${$w.actions.approve}/\${$w.actions.review}\`")" "app-be 2 plan true/true/false"
+same E10 "the plan text in it" "$(jv "$(outof "$r")" "$w.plan.text")" "$PLAN_TEXT"
+HASH=$(jv "$(outof "$r")" "$w.plan.hash")
+same E10 "the plan's hash (sha256 of its text)" "$HASH" "$(printf '%s' "$PLAN_TEXT" | shasum -a 256 | cut -d' ' -f1)"
+# E13: a plan text that moved on (another hash) is refused and nothing is recorded.
+r=$(mc "$E5_OFFICE" team plan approve --share "$E1_S" --turn 2 --hash "$(printf '0%.0s' $(seq 1 64))")
+same E13 "team plan approve with another plan text's hash (exit, code, sentence)" "$(rcof "$r") $(jv "$(outof "$r")" j.code) $(jv "$(outof "$r")" j.error)" "1 STALE $CHANGED"
+r=$(mc "$E5_OFFICE" team plan approve --share "$E1_S" --turn 2 --hash "$HASH")
+same E12 "team plan approve (exit, ok)" "$(rcof "$r") $(jv "$(outof "$r")" j.ok)" "0 true"
+e1=$(get "$PL" "/plans/$E1_PLAN" E12)
+b=$(text "$(box "$e1" "$E1_S")")
+has E12 "the app-be share's box" "$b" "계획 승인: PL $PL_NAME · Mac $MAC_NAME에서"
+has E12 "the app-be share's stage" "$b" "만들고 확인"
+same E12 "the PL's words in the box (answer, then 계획 승인 once)" "$(plsaid "$(box "$e1" "$E1_S")" | cut -d'|' -f1 | tr '\n' ';')" "PL $PL_NAME · 답 · Mac $MAC_NAME에서 ;PL $PL_NAME · 계획 승인 · Mac $MAC_NAME에서 ;"
+same E12 "the kit gets 승인 (the Office's next turn)" "$(jv "$(office_next)" '`${j.lease.share.input.kind} | ${j.lease.share.input.text} | ${j.lease.share.stage}`')" "approve | 승인 | building"
+
+# ---- E12: the final review calls from the conversation: 방향이 다름, 고쳐서 수락, then 수락; PR and merge follow.
+REVIEW_TEXT=$(printf '%s\n' "# 최종 리뷰" "" "- E1: 통과" "- 결제 실패 문구를 영어로 썼습니다.")
+office_report 3 review "만들고 확인했습니다. 최종 리뷰를 봐 주세요." "$REVIEW_TEXT" | grep -q '"ok":true' || fail E12 "the Office's report of the final review was refused"
+r=$(mc "$E5_OFFICE" team plan status)
+same E10 "the final review waiting (stage, actions, text)" "$(jv "$(outof "$r")" "\`\${$w.stage} \${$w.actions.send}/\${$w.actions.approve}/\${$w.actions.review} | \${$w.review.text}\`")" "review false/false/true | $REVIEW_TEXT"
+REDIRECT="간편결제부터 해 주세요."
+r=$(mc "$E5_OFFICE" team plan review --share "$E1_S" --turn 3 --verdict redirect --text - <<<"$REDIRECT")
+same E12 "team plan review --verdict redirect (exit, ok)" "$(rcof "$r") $(jv "$(outof "$r")" j.ok)" "0 true"
+has E12 "the app-be share's box" "$(text "$(box "$(get "$PL" "/plans/$E1_PLAN" E12)" "$E1_S")")" "최종 리뷰 판단: 방향이 다름 · PL $PL_NAME · Mac $MAC_NAME에서"
+same E12 "the kit gets the call in its words" "$(jv "$(office_next)" '`${j.lease.share.input.kind} | ${j.lease.share.input.text}`')" "redirect | 방향이 다름: $REDIRECT"
+office_report 4 review "다시 만들었습니다." "$REVIEW_TEXT" | grep -q '"ok":true' || fail E12 "the Office's second final review was refused"
+FIX="결제 실패 문구를 한국어로 바꿔 주세요."
+r=$(mc "$E5_OFFICE" team plan review --share "$E1_S" --turn 4 --verdict fix --text - <<<"$FIX")
+same E12 "team plan review --verdict fix (exit, ok)" "$(rcof "$r") $(jv "$(outof "$r")" j.ok)" "0 true"
+has E12 "the app-be share's box" "$(text "$(box "$(get "$PL" "/plans/$E1_PLAN" E12)" "$E1_S")")" "최종 리뷰 판단: 고쳐서 수락 · PL $PL_NAME · Mac $MAC_NAME에서"
+same E12 "the kit gets the call in its words" "$(jv "$(office_next)" '`${j.lease.share.input.kind} | ${j.lease.share.input.text}`')" "fix | 고쳐서 수락: $FIX"
+office_report 5 review "고쳤습니다." "$REVIEW_TEXT" | grep -q '"ok":true' || fail E12 "the Office's third final review was refused"
+r=$(mc "$E5_OFFICE" team plan review --share "$E1_S" --turn 5 --verdict accept)
+same E12 "team plan review --verdict accept (exit, ok)" "$(rcof "$r") $(jv "$(outof "$r")" j.ok)" "0 true"
+e1=$(get "$PL" "/plans/$E1_PLAN" E12)
+has E12 "the app-be share's box" "$(text "$(box "$e1" "$E1_S")")" "최종 리뷰 판단: 수락 · PL $PL_NAME · Mac $MAC_NAME에서"
+same E12 "the PL's words in the box (each with its Mac)" "$(plsaid "$(box "$e1" "$E1_S")" | cut -d'|' -f1 | grep -c "· Mac $MAC_NAME에서 $")" "5"
+same E12 "the kit gets 수락" "$(jv "$(office_next)" '`${j.lease.share.input.kind} | ${j.lease.share.input.text}`')" "accept | 수락"
+# 수락: as from the web, the Office reports the kit branch head, then merges the PR; the next share starts.
+COMMIT=$(printf 'a%.0s' $(seq 1 40))
+ACCEPTED='{"turn":6,"report":{"stage":"accepted","message":"수락을 반영했습니다.","commit":"'"$COMMIT"'"}}'
+link kit-share-report "$(lease_json "$LH" "$LL" "$LS" "$ACCEPTED")" | grep -q '"ok":true' \
+  && pass E12 "the Office's accepted (kit branch head) after 수락 is taken" || fail E12 "the Office's accepted after 수락 was refused"
+same E12 "the Office's lease after accepted (work)" "$(jv "$(link kit-share-heartbeat "$(lease_json "$LH" "$LL" "$LS")")" j.work)" "merge"
+PR="https://example.test/team/app-be/pull/7"
+MERGED='{"result":{"kind":"merged","prUrl":"'"$PR"'","mergeCommit":"'"$(printf 'b%.0s' $(seq 1 40))"'"}}'
+link kit-share-merged "$(lease_json "$LH" "$LL" "$LS" "$MERGED")" | grep -q '"ok":true' \
+  && pass E12 "the Office's merge is taken" || fail E12 "the Office's merge was refused"
+e1=$(get "$PL" "/plans/$E1_PLAN" E12)
+has E12 "the app-be share's box after the merge" "$(text "$(box "$e1" "$E1_S")")" "머지됨: $PR"
+has E12 "the plan page after the merge (the next share started)" "$(text "$e1")" "진행 중 2. app-fe 레포 몫을 진행하고 있습니다."
+
+# ---- E6: the immediate start after the split was the Hub's (no member), never 이대로 시작 for the PL; the command has
+# no such step.
+EV=$(sqlite3 -readonly "file:${HUB_DB:-$(dirname "$HUB_CA")/../hub.sqlite}?mode=ro" "SELECT kind || ':' || COALESCE(member_id, 'none') FROM hub_kit_plan_events WHERE plan_id='$E1_PLAN' AND kind IN ('split_started','split_confirmed') ORDER BY rowid" 2>&1 | tr '\n' ' ')
+same E6 "the E1 plan's split start record (kind:member)" "$EV" "split_started:none "
+r=$(mc "$E5_OFFICE" team plan confirm --share "$E1_S")
+same E6 "the Mac command has no 이대로 시작 (team plan confirm: exit)" "$(rcof "$r")" "2"
+
+# ---- E3: two projects whose repos are all the PL's: start with no --project names them and makes nothing; status lists
+# both; with --project it starts there.
+P2="QA 두 번째 프로젝트"
+link projects "$(node -e 'console.log(JSON.stringify({ name: process.argv[1], repos: [{ repoId: process.argv[2], baseBranch: "main" }] }))' "$P2" "$(repo_id app-be)")" \
+  | grep -q '"projectId"' || fail E3 "the second project could not be made"
+r=$(mc "$E5_OFFICE" team plan projects)
+same E3 "team plan projects (the projects whose repos are all the PL's)" "$(jv "$(outof "$r")" 'j.projects.map(p => p.name).sort().join(" | ")')" "$(node -e 'console.log(process.argv.slice(1).sort().join(" | "))' "$PROJECT" "$P2")"
+E3_TITLE="QA 프로젝트 고르기 (E3)"
+r=$(mc "$E5_OFFICE" team plan start --title "$E3_TITLE" --text - <<<"쿠폰을 한 번에 여러 장 발급하는 기능을 만듭니다.")
+same E3 "team plan start with two such projects and no --project (exit, code)" "$(rcof "$r") $(jv "$(outof "$r")" j.code)" "1 PLAN_PROJECT"
+has E3 "its sentence" "$(jv "$(outof "$r")" j.error)" "$PROJECT"
+has E3 "its sentence" "$(jv "$(outof "$r")" j.error)" "$P2"
+lacks E3 "/board (PL) after it" "$(get "$PL" /board E3)" "$E3_TITLE"
+r=$(mc "$E5_OFFICE" team plan start --title "$E3_TITLE" --project "$P2" --text - <<<"쿠폰을 한 번에 여러 장 발급하는 기능을 만듭니다.")
+same E3 "team plan start --project with the PL's answer (exit, project)" "$(rcof "$r") $(jv "$(outof "$r")" j.project.name)" "0 $P2"
+E3_PLAN=$(jv "$(outof "$r")" j.planId)
+has E3 "the plan page's head" "$(text "$(get "$PL" "/plans/$E3_PLAN" E3)")" "$P2 · 새 Story"
+
+# ---- E4: a project in which the PL does not own every repo. Nothing is made.
+E4_TITLE="QA 남의 레포 프로젝트에 올리기 (E4)"
+r=$(mc "$E5_OFFICE" team plan start --title "$E4_TITLE" --project "$OTHER_PROJECT" --text - <<<"운영 도구를 만듭니다.")
+same E4 "team plan start in a project the PL does not own every repo of (exit, code)" "$(rcof "$r") $(jv "$(outof "$r")" j.code)" "1 FORBIDDEN"
+has E4 "its sentence" "$(jv "$(outof "$r")" j.error)" "프로젝트의 모든 레포 담당자만 새 Story를 만들 수 있습니다. 허브 관리자에게 이 프로젝트의 레포를 모두 맡겨 달라고 하거나, 레포를 모두 맡은 팀원에게 올려 달라고 하세요."
+lacks E4 "/board (PL) after it" "$(get "$PL" /board E4)" "$E4_TITLE"
+
+# ---- E4, E6: the PL connects a newer Mac. "QA 맥북" is no longer the PL's current Mac: nothing it sends is recorded.
+# The E2 plan's app-be share first waits on the PL again (the Office's turn after the web's answer).
+LH=$E2_H LL=$E2_L LS=$E2_S
+office_report 2 talking "토스페이는 넣을까요?" | grep -q '"ok":true' || fail E6 "the Office's report of the kit's question was refused"
+QA_OFFICE2="${QA_OFFICE2:?set QA_OFFICE2}"
+bash "${QA_FIXTURE:?set QA_FIXTURE}" mac2 "$QA_OFFICE2" "${QA_CLONE:?set QA_CLONE}" | tail -1 | grep -q 'RESULT: OK' \
+  || { fail E6 "the PL's newer Mac could not be connected"; exit $failed; }
+NOT_MINE="이 Mac은 지금 연결된 내 Mac이 아닙니다. 지금 연결된 Mac에서 다시 실행하세요."
+E4M_TITLE="QA 물러난 Mac에서 올리기 (E4)"
+r=$(mc "$E5_OFFICE" team plan start --title "$E4M_TITLE" --text - <<<"결제 기능을 만들고 싶습니다.")
+same E4 "team plan start on the Mac that is no longer the PL's current one (exit, code)" "$(rcof "$r") $(jv "$(outof "$r")" j.code)" "1 NOT_YOUR_MAC"
+has E4 "its sentence" "$(jv "$(outof "$r")" j.error)" "$NOT_MINE"
+lacks E4 "/board (PL) after it" "$(get "$PL" /board E4)" "$E4M_TITLE"
+r=$(mc "$E5_OFFICE" team plan status)
+same E6 "team plan status on that Mac (exit, code)" "$(rcof "$r") $(jv "$(outof "$r")" j.code)" "1 NOT_YOUR_MAC"
+OLD_MAC_WORDS="물러난 Mac에서 보낸 답입니다."
+r=$(mc "$E5_OFFICE" team plan answer --share "$E2_S" --turn 2 --text - <<<"$OLD_MAC_WORDS")
+same E6 "team plan answer on that Mac (exit, code)" "$(rcof "$r") $(jv "$(outof "$r")" j.code)" "1 NOT_YOUR_MAC"
+lacks E6 "the E2 plan's page after it" "$(text "$(get "$PL" "/plans/$E2_PLAN" E6)")" "$OLD_MAC_WORDS"
+r=$(mc "$E5_OFFICE" team plan review --share "$E1_S" --turn 5 --verdict accept)
+same E6 "team plan review on that Mac (exit, code)" "$(rcof "$r") $(jv "$(outof "$r")" j.code)" "1 NOT_YOUR_MAC"
+# On the PL's current Mac the same answer goes, recorded with that Mac.
+NEW_MAC_WORDS="토스페이는 빼 주세요."
+r=$(mc "$QA_OFFICE2" team plan status)
+same E6 "team plan status on the PL's current Mac: the E2 plan's waiting entry (share, turn)" \
+  "$(jv "$(outof "$r")" 'j.plans.find(p => p.id === "'"$E2_PLAN"'").waiting.map(w => `${w.shareId} ${w.turn}`).join()')" "$E2_S 2"
+r=$(mc "$QA_OFFICE2" team plan answer --share "$E2_S" --turn 2 --text - <<<"$NEW_MAC_WORDS")
+same E6 "team plan answer on the PL's current Mac (exit, ok)" "$(rcof "$r") $(jv "$(outof "$r")" j.ok)" "0 true"
+same E6 "the PL's words in the E2 plan's app-be box" "$(plsaid "$(box "$(get "$PL" "/plans/$E2_PLAN" E6)" "$E2_S")" | tr '\n' ';')" \
+  "PL $PL_NAME · 답 | 웹에서 먼저 답합니다.;PL $PL_NAME · 답 · Mac QA 맥북 2에서 | $NEW_MAC_WORDS;"
 
 exit $failed
