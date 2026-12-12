@@ -40,7 +40,7 @@
     },
     "E10": {
       "status": "passed",
-      "rounds": 0
+      "rounds": 1
     },
     "E11": {
       "status": "passed",
@@ -104,11 +104,12 @@
         "E12",
         "E13"
       ],
-      "status": "passed",
+      "status": "built",
       "commits": [
-        "5d6be230163301a29a775aa3e45878f33800d550"
+        "5d6be230163301a29a775aa3e45878f33800d550",
+        "aa3116fb559599e3f1b3d396703b8fa0521d0d34"
       ],
-      "note": null
+      "note": "Review fix after the full run: --title/--project may start with \"--\" (E1); rerun of E1–E3 pending."
     },
     {
       "id": "T4",
@@ -128,7 +129,8 @@
       "status": "passed",
       "commits": [
         "9ea4dc27b7e3610748b50a167cb5804d8a5ebbdc",
-        "b024d2d65e7a00419115eaa643b3c570f6d106fe"
+        "b024d2d65e7a00419115eaa643b3c570f6d106fe",
+        "fb744e2"
       ],
       "note": null
     },
@@ -150,11 +152,11 @@
       "serves": [
         "Unchanged"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "cfeb59fe12a797c8dce6b02dcd7c218932979613"
       ],
-      "note": null
+      "note": "Serves only Unchanged; the full run passed every Unchanged check."
     }
   ]
 }
