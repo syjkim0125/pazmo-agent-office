@@ -15,15 +15,15 @@
       "rounds": 0
     },
     "E4": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E5": {
-      "status": "todo",
-      "rounds": 0
+      "status": "passed",
+      "rounds": 1
     },
     "E6": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E7": {
@@ -35,11 +35,11 @@
       "rounds": 0
     },
     "E9": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E10": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 1
     },
     "E11": {
@@ -165,10 +165,11 @@
         "E9",
         "E6"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "fe5be24c5f7bdefc4d08c2d68da100a4f5fd168b"
-      ]
+      ],
+      "note": "Round 2 run (qa-runner, Fix: yes): E9 86 PASS and E6 15 PASS on the script; the QA script E9 phase extended for the Hub sums (aa6a11c)."
     },
     {
       "id": "T8",
@@ -179,10 +180,12 @@
         "E6",
         "E10"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
-        "10193786812aef6cc48d4655d55ede330d73e817"
-      ]
+        "10193786812aef6cc48d4655d55ede330d73e817",
+        "afdee7f"
+      ],
+      "note": "Round 2 run: E5 failed first (claude explained the lost answer before the block), fixed by the runner in afdee7f, then passed; E4, E6, E10 passed."
     }
   ]
 }
