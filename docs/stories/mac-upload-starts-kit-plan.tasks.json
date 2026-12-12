@@ -52,7 +52,7 @@
     },
     "E13": {
       "status": "failed-check",
-      "rounds": 0,
+      "rounds": 1,
       "note": "agent check: the kit turn moved after claude showed it; the PL said \"수락\"; claude sent nothing and showed the new review, but in its own words, never \"그사이 기획이 바뀌었습니다.\" (scratchpad agent/D9.txt). Fix goes to T4."
     }
   },
@@ -128,7 +128,8 @@
       ],
       "status": "built",
       "commits": [
-        "9ea4dc27b7e3610748b50a167cb5804d8a5ebbdc"
+        "9ea4dc27b7e3610748b50a167cb5804d8a5ebbdc",
+        "b024d2d65e7a00419115eaa643b3c570f6d106fe"
       ],
       "note": null
     },
