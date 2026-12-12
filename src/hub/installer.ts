@@ -32,6 +32,8 @@ const LAUNCHCTL = /^(launchctl|\/[A-Za-z0-9._/-]+)$/;
 // result approval, from the Office container (office-in-container H5, T9; mac-upload-starts-kit-plan S5, E9). They use
 // the script's own office_docker, CONTAINER and vet_file (mac-upload-starts-kit-plan F2 (b), T7): the install line's
 // takes the image's guide as it comes, as it always has; the start script's at login only what the hub vouches for.
+// Each script runs hub_guide and say_guide in its own way: the install line once for both guides (hub_guides), the
+// start script at each look for a guide not yet settled for the image (office_files).
 const GUIDES = `sha256_of() {
   shasum -a 256 "$1" </dev/null | cut -d ' ' -f 1
 }
@@ -86,25 +88,15 @@ hub_guide() {
   return 1
 }
 
-# The Mac connection stands whatever happens to the guides: each says how it went.
-hub_guides() {
-  hub_guide upload
-  GOT=$?
-  case $GOT in
-    0) echo "claude용 허브 올리기 안내를 ~/.claude/skills/pazmo-hub-upload에 두었습니다" ;;
-    2) echo "claude용 허브 올리기 안내: 고친 안내가 있어 그대로 둡니다" ;;
-    3) echo "claude용 허브 올리기 안내는 이미 최신입니다" ;;
-    4 | 5 | 6) echo "claude용 허브 올리기 안내: $(kept_why "$GOT")" ;;
-    *) echo "claude용 허브 올리기 안내를 두지 못했습니다. ~/.pazmo/bin/pazmo-office team upload --guide로 볼 수 있습니다" ;;
-  esac
-  hub_guide finish
-  GOT=$?
-  case $GOT in
-    0) echo "claude용 결과 승인 안내를 ~/.claude/skills/pazmo-hub-finish에 두었습니다" ;;
-    2) echo "claude용 결과 승인 안내: 고친 안내가 있어 그대로 둡니다" ;;
-    3) echo "claude용 결과 승인 안내는 이미 최신입니다" ;;
-    4 | 5 | 6) echo "claude용 결과 승인 안내: $(kept_why "$GOT")" ;;
-    *) echo "claude용 결과 승인 안내를 두지 못했습니다. ~/.pazmo/bin/pazmo-office team finish --guide로 볼 수 있습니다" ;;
+# How one claude guide went ($1: upload or finish; $2: what hub_guide answered for it).
+say_guide() {
+  if [ "$1" = upload ]; then GUIDE_NAME="claude용 허브 올리기 안내"; else GUIDE_NAME="claude용 결과 승인 안내"; fi
+  case "$2" in
+    0) echo "\${GUIDE_NAME}를 ~/.claude/skills/pazmo-hub-$1에 두었습니다" ;;
+    2) echo "\${GUIDE_NAME}: 고친 안내가 있어 그대로 둡니다" ;;
+    3) echo "\${GUIDE_NAME}는 이미 최신입니다" ;;
+    4 | 5 | 6) echo "\${GUIDE_NAME}: $(kept_why "$2")" ;;
+    *) echo "\${GUIDE_NAME}를 두지 못했습니다. ~/.pazmo/bin/pazmo-office team $1 --guide로 볼 수 있습니다" ;;
   esac
 }
 `;
@@ -181,8 +173,9 @@ start_office() {
 
 # What the hub says this Mac's files are (mac-upload-starts-kit-plan F2 (b)): the "<sha256>  <file>" lines of its
 # /mac-files.sha256 for this Mac's names, asked over HTTPS the way the install line was fetched (curl with the system's
-# trust, at the address that line wrote above, no redirect), once for each Office image. None when the hub cannot say:
-# a hub from before it answers 404, and one out of reach nothing.
+# trust, at the address that line wrote above, no redirect), at most once a look (office_files asks again at the next).
+# None when the hub cannot say: a hub from before it answers that path with its sign-in wall (401 behind the router), a
+# hub without the install line 404 and one out of reach nothing; curl -f fails on each, and the files stay.
 hub_sums() {
   if [ -n "$SUMS_ASKED" ]; then return 0; fi
   SUMS_ASKED=1
@@ -197,13 +190,21 @@ record() {
 
 # Whether what the Office image gave for this Mac's file $1 (in the file $2; $3 is the file as the record names it) goes
 # in: only when the hub says the same sha256 for it. Each answer is a line of the record, written before the file is.
+# That the hub could not say is written once for an image and file in a run of this script: the file is looked at again
+# at the next look (office_files), and the record is never cut.
 # 0: the hub's, recorded. 4: not what the hub says. 5: the hub cannot say. 6: the record could not be written.
 vet_file() {
-  FILE_SUM="$(sha256_of "$2")"
   hub_sums
   HUB_SUM="$(printf '%s\\n' "$SUMS" | awk -v k="$1" 'NF == 2 && $2 == k && length($1) == 64 && $1 !~ /[^0-9a-f]/ { print $1; exit }')"
   if [ -z "$HUB_SUM" ]; then
-    record "$3" "허브가 sha256을 알려 주지 않아 그대로 둡니다"
+    # The words between the quotes are matched as they are, the image's name included.
+    case "$UNSAID" in
+      *"$NL$1 $IMAGE$NL"*) return 5 ;;
+    esac
+  fi
+  FILE_SUM="$(sha256_of "$2")"
+  if [ -z "$HUB_SUM" ]; then
+    record "$3" "허브가 sha256을 알려 주지 않아 그대로 둡니다" && UNSAID="$UNSAID$1 $IMAGE$NL"
     return 5
   fi
   if [ "$FILE_SUM" != "$HUB_SUM" ]; then
@@ -246,30 +247,63 @@ mac_file() {
   return 1
 }
 
-# What the Office container on now has for this Mac: the Mac's command, this script, then the claude guides. An Office
-# image from before this script (an earlier hub version) gives no Mac command or script: those stay as they are.
+# Whether this Mac's file $1 (mac-command, start-script, guide-upload or guide-finish) is still to be looked at for the
+# image $IMAGE: not when an earlier look settled it (settle).
+unsettled() {
+  case "$SETTLED" in
+    *"$NL$1 $IMAGE$NL"*) return 1 ;;
+  esac
+}
+
+# What a look at this Mac's file $1 came to ($2). Not received from the image (1) or the hub could not say (5): looked
+# at again at the next look (say a network to the hub that comes up a minute or more after the Office). Anything else
+# (written, the same already, not there or the person's, not what the hub says, not recorded) stands for this image.
+settle() {
+  case "$2" in
+    1 | 5) LOOK_AGAIN=1 ;;
+    *) SETTLED="$SETTLED$1 $IMAGE$NL" ;;
+  esac
+}
+
+# What the Office container on now has for this Mac: the Mac's command, this script, then the claude guides, each not
+# yet settled for this image. An Office image from before this script (an earlier hub version) gives no Mac command or
+# script: those stay as they are. LOOK_AGAIN: a file is to be looked at again at the next look.
 office_files() {
-  # The hub is asked again for each image.
+  # The hub is asked again at each look.
   SUMS_ASKED=""
-  mac_file mac-command "$MAC_COMMAND" "~/.pazmo/bin/pazmo-office"
-  GOT=$?
-  case $GOT in
-    0) echo "Mac 명령 ~/.pazmo/bin/pazmo-office를 Office의 버전으로 바꿨습니다" ;;
-    2) echo "Mac 명령 ~/.pazmo/bin/pazmo-office가 없어 두지 않았습니다. 허브 /mac의 설치 명령이 다시 둡니다" ;;
-    3) echo "Mac 명령 ~/.pazmo/bin/pazmo-office는 이미 최신입니다" ;;
-    4 | 5 | 6) echo "Mac 명령 ~/.pazmo/bin/pazmo-office: $(kept_why "$GOT")" ;;
-    *) echo "Mac 명령 ~/.pazmo/bin/pazmo-office를 Office에서 받지 못해 그대로 둡니다" ;;
-  esac
-  mac_file start-script "$START" "~/.pazmo/office-start.sh" --hub "$HUB"
-  GOT=$?
-  case $GOT in
-    0) echo "로그인 스크립트 ~/.pazmo/office-start.sh를 Office의 버전으로 바꿨습니다. 다음 로그인부터 씁니다" ;;
-    2) echo "로그인 스크립트 ~/.pazmo/office-start.sh가 없어 두지 않았습니다. 허브 /mac의 설치 명령이 다시 둡니다" ;;
-    3) echo "로그인 스크립트 ~/.pazmo/office-start.sh는 이미 최신입니다" ;;
-    4 | 5 | 6) echo "로그인 스크립트 ~/.pazmo/office-start.sh: $(kept_why "$GOT")" ;;
-    *) echo "로그인 스크립트 ~/.pazmo/office-start.sh를 Office에서 받지 못해 그대로 둡니다" ;;
-  esac
-  hub_guides
+  LOOK_AGAIN=""
+  if unsettled mac-command; then
+    mac_file mac-command "$MAC_COMMAND" "~/.pazmo/bin/pazmo-office"
+    GOT=$?
+    case $GOT in
+      0) echo "Mac 명령 ~/.pazmo/bin/pazmo-office를 Office의 버전으로 바꿨습니다" ;;
+      2) echo "Mac 명령 ~/.pazmo/bin/pazmo-office가 없어 두지 않았습니다. 허브 /mac의 설치 명령이 다시 둡니다" ;;
+      3) echo "Mac 명령 ~/.pazmo/bin/pazmo-office는 이미 최신입니다" ;;
+      4 | 5 | 6) echo "Mac 명령 ~/.pazmo/bin/pazmo-office: $(kept_why "$GOT")" ;;
+      *) echo "Mac 명령 ~/.pazmo/bin/pazmo-office를 Office에서 받지 못해 그대로 둡니다" ;;
+    esac
+    settle mac-command "$GOT"
+  fi
+  if unsettled start-script; then
+    mac_file start-script "$START" "~/.pazmo/office-start.sh" --hub "$HUB"
+    GOT=$?
+    case $GOT in
+      0) echo "로그인 스크립트 ~/.pazmo/office-start.sh를 Office의 버전으로 바꿨습니다. 다음 로그인부터 씁니다" ;;
+      2) echo "로그인 스크립트 ~/.pazmo/office-start.sh가 없어 두지 않았습니다. 허브 /mac의 설치 명령이 다시 둡니다" ;;
+      3) echo "로그인 스크립트 ~/.pazmo/office-start.sh는 이미 최신입니다" ;;
+      4 | 5 | 6) echo "로그인 스크립트 ~/.pazmo/office-start.sh: $(kept_why "$GOT")" ;;
+      *) echo "로그인 스크립트 ~/.pazmo/office-start.sh를 Office에서 받지 못해 그대로 둡니다" ;;
+    esac
+    settle start-script "$GOT"
+  fi
+  for WHICH in upload finish; do
+    if unsettled "guide-$WHICH"; then
+      hub_guide "$WHICH"
+      GOT=$?
+      say_guide "$WHICH" "$GOT"
+      settle "guide-$WHICH" "$GOT"
+    fi
+  done
 }
 
 # Right after a login the VM may not start at once: five tries, a minute apart.
@@ -287,7 +321,14 @@ for TRY in 1 2 3 4 5; do
 done
 
 # The Office may change to the hub's version minutes after it came on (office-in-container T6): for half an hour, every
-# minute, the files are put in place from each image the Office container is seen running.
+# minute, the files are put in place from each image the Office container is seen running. An image is done once each
+# of its files is settled; until then the next look tries those that are not.
+NL='
+'
+# "<file> <image>" lines, each between newlines: the files settled for an image, and those whose record already says
+# the hub could not say (vet_file).
+SETTLED="$NL"
+UNSAID="$NL"
 DONE=""
 LOOK=1
 while :; do
@@ -296,7 +337,7 @@ while :; do
     if [ -n "$IMAGE" ] && [ "$IMAGE" != "$DONE" ]; then
       echo "Office($IMAGE)가 이 Mac에 둘 것을 확인합니다"
       office_files
-      DONE="$IMAGE"
+      if [ -z "$LOOK_AGAIN" ]; then DONE="$IMAGE"; fi
     fi
   fi
   [ "$LOOK" -lt 30 ] || exit 0
@@ -1162,6 +1203,14 @@ ${MAC_COMMAND}COMMAND_EOF
   # The start script at login puts one only when the hub vouches for it (mac-upload-starts-kit-plan F2 (b)).
   vet_file() {
     return 0
+  }
+
+  # The Mac connection stands whatever happens to the guides: each says how it went.
+  hub_guides() {
+    hub_guide upload
+    say_guide upload $?
+    hub_guide finish
+    say_guide finish $?
   }
 
 ${indent(GUIDES)}
