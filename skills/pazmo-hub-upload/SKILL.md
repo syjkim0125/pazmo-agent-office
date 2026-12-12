@@ -124,7 +124,8 @@ project's (step 2). A plan started by mistake is stopped with [취소] on its pl
 
    When it printed `"already":true` (the Hub already has a plan from this same request, also when that plan is
    finished), the first line is `허브에 이미 같은 기획이 있습니다.` in place of `허브에 기획을 시작했습니다.`, and the
-   rest as above. With 직접 수행 (`"direct":true`) the 프로젝트 line ends with ` · 직접 수행`. Then, for a plan just
+   rest as above. That line is also the first line of your reply: say nothing of your own before it (what happened on
+   an earlier run, such as a start that gave no answer, comes after the block, if at all). With 직접 수행 (`"direct":true`) the 프로젝트 line ends with ` · 직접 수행`. Then, for a plan just
    started, say that the PL's Office now splits the work and the first repo's kit session starts by itself, and that
    the PL answers the kit on the plan page, or here ("허브 기획 어떻게 됐어?"). For a plan already there, say that the
    PL sees where it is on its plan page, or here.
@@ -132,8 +133,8 @@ project's (step 2). A plan started by mistake is stopped with [취소] on its pl
 The same request sent again (same project, title, text and 직접 수행) answers the first plan with `"already":true` and
 makes no second one; after a cancelled plan it starts a new one. So when a start gives no answer (`HUB_UNREACHABLE`, or
 the run broke off), run exactly the same command again, with the same title, project, `--direct` and text, and tell
-the PL the plan as in step 4 (with `허브에 이미 같은 기획이 있습니다.` when the first run had started it). A changed
-text is a new plan.
+the PL the plan as in step 4 (with `허브에 이미 같은 기획이 있습니다.` when the first run had started it), the block
+first in your reply and any word about the run that gave no answer after it. A changed text is a new plan.
 
 ## Show the PL's plans ("허브 기획 어떻게 됐어?")
 
