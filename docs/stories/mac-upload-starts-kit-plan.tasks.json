@@ -4,7 +4,7 @@
   "examples": {
     "E1": {
       "status": "passed",
-      "rounds": 0
+      "rounds": 1
     },
     "E2": {
       "status": "passed",
@@ -104,12 +104,12 @@
         "E12",
         "E13"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "5d6be230163301a29a775aa3e45878f33800d550",
         "aa3116fb559599e3f1b3d396703b8fa0521d0d34"
       ],
-      "note": "Review fix after the full run: --title/--project may start with \"--\" (E1); rerun of E1–E3 pending."
+      "note": "Review fix after the full run (aa3116f): --title/--project may start with \"--\"; E1–E3 rerun passed (agent), QA script 183 PASS."
     },
     {
       "id": "T4",
