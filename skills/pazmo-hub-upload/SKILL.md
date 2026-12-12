@@ -137,7 +137,8 @@ Tell the PL, for each plan: its title, its address and its state (`word`, with `
 `messages`, the `plan` text when there is one, the `review` text when there is one. Then say what the PL can answer
 there: their answer to the kit (`send`); "승인" for this plan (`approve`); "수락", "고쳐서 수락: <고칠 점>" or "방향이
 다름: <이유>" (`review`). When no plan has a `waiting` entry (also when there is no plan), say
-`지금 PL의 답을 기다리는 것이 없습니다.`
+`지금 PL의 답을 기다리는 것이 없습니다.` first and in these words, as its own line: not `PL님의`, not another ending,
+not a sentence of your own. Then the plans as above.
 
 A plan at 나누기 확인 (one started from the web's 새 Story waits there for the PL's [이대로 시작]), 멈춤 or 머지 실패
 needs the PL on its plan page ([이대로 시작], 다시 시도, 다시 하기): say so with its address. There is no command for

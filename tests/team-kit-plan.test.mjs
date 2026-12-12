@@ -432,6 +432,7 @@ test("T4, S4b, E1–E4, E6, E10–E13, H2: the guide makes \"허브에 올려줘
   // E10–E13: what is shown, the PL's words unchanged, 보냈습니다, and E13's sentence.
   said("in full and unchanged (no summary, no shortening, no translation)");
   said("`지금 PL의 답을 기다리는 것이 없습니다.`");
+  said("`지금 PL의 답을 기다리는 것이 없습니다.` first and in these words, as its own line");
   said("tell the PL `보냈습니다.`");
   said(`Tell the PL \`${KIT_PLAN_CHANGED}\`, run \`team plan status\``);
   said("Do not run `status` again between the PL's word and sending it");
