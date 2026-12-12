@@ -6,14 +6,15 @@ set -u
 #   E5_OFFICE=<the run's Office data folder> QA_HOME=<the test home> QA_BREW=<the test Homebrew prefix>
 #   [QA_PHASE=oldhub|nokit|main] [QA_OFFICE2=<a second Office data folder> QA_CLONE=<the PL's app-be clone>
 #   QA_FIXTURE=<the run's fixture command>] bash qa/mac-upload-starts-kit-plan.sh
-# or, for E9 (no Hub): QA_PHASE=login QA_LOGIN=<the run's login folder> bash qa/mac-upload-starts-kit-plan.sh
+# or, for E9: QA_PHASE=login QA_LOGIN=<the run's login folder> [E9_HUB=https://hub.example.test] bash qa/mac-upload-starts-kit-plan.sh
 # QA_PHASE (default main) says which Hub this is:
 #   oldhub  the base commit's Hub (no kit plan routes for a Mac): E4's 옛 허브
 #   nokit   this branch's Hub before it got a kit: E4's kit 없음
 #   main    this branch's Hub with its kit: E7, E8, E5, then E1, E2, E10–E13, E3, E4 and E6, the Unchanged items (새 Story
 #           and a web plan's 이대로 시작, team upload's kit 0.5 refusal, team finish's guide) and [quality: a11y-scan] of
 #           /board and the plan pages, through QA_PROXY=<a local proxy that signs in as the PL> (SKIP without it)
-#   login   no Hub: E9, a login on two test Macs that ran this version's install line (see the phase below), and the
+#   login   E9 (and E6's bullet on files from the Office image): logins on four test Macs that ran this version's
+#           install line, with the next version's Hub, the base commit's Hub or none (see the phase below), and the
 #           Unchanged item on what the Mac's claude gets
 # E5_OFFICE is this Mac's Office data folder as `mac connect` leaves it (the Mac link of "QA 맥북", app-be registered and
 # linked). The PL's claude runs the Mac's `~/.pazmo/bin/pazmo-office team plan …`: these checks run the same command, in
@@ -42,23 +43,34 @@ if [ "$QA_PHASE" = login ]; then
   # ---- E9: a Mac that ran this version's install line once; the Hub moved to the next version, whose claude guides,
   # Mac command and login script differ; then a login. QA_LOGIN (made by the run script) holds:
   #   next/          the next version's Office (this commit's tree with changed guides, Mac command and login script)
+  #   other/         an Office image that gives what the next version's Hub does not say: next/ with one more line in
+  #                  the Mac command and in the upload guide (its login script and finish guide are next/'s)
   #   brew/bin/      the test Office VM's docker and colima (stand-ins; `docker exec <Office> pazmo-office …` runs the
   #                  Office of the image the Office container runs: localhost:5000/pazmo-office:<commit>, this
-  #                  repository for this commit, next/ for the next version's)
-  #   home.a, home.b two test Macs as this version's install line left them (~/.pazmo/bin/pazmo-office,
-  #                  ~/.pazmo/office-start.sh and the two claude guides, written by the install line's own text), with
-  #                  the Office VM off and the Office container stopped:
+  #                  repository for this commit, next/ or other/)
+  #   curlrc.next, curlrc.old, curlrc.none
+  #                  the ~/.curlrc a test Mac has to reach E9_HUB (https://hub.example.test) as the next version's Hub,
+  #                  as the base commit's Hub, or nowhere (a port nothing listens on); both Hubs run in router mode
+  #                  behind the run's TLS front, whose CA the file names (the test Mac's DNS and trust)
+  #   home.a … home.d four test Macs as this version's install line left them (~/.pazmo/bin/pazmo-office,
+  #                  ~/.pazmo/office-start.sh with HUB=E9_HUB, and the two claude guides, written by the install line's
+  #                  own text), with the Office VM off and the Office container stopped:
   #     home.a  the Office container already runs the next version (it followed the Hub while the Mac was on); the PL
   #             changed no guide
   #     home.b  the Mac was off while the Hub moved: the Office container is still on this version and follows the Hub
   #             after the login; the PL changed the hub upload guide (pazmo-hub-upload) before
+  #     home.c  the Office container runs other/ (E6: an image that gives other files than the Hub says)
+  #     home.d  the Office container runs the next version; three logins: the Hub out of reach, the base commit's Hub,
+  #             then the next version's; then `mac disconnect`
   # The login is what launchd does at login: /bin/sh ~/.pazmo/office-start.sh with launchd's environment (the test
   # Homebrew prefix in PAZMO_BREW_PREFIX, so the script reaches the stand-ins).
   QA_LOGIN="${QA_LOGIN:?set QA_LOGIN}"
+  E9_HUB="${E9_HUB:-https://hub.example.test}"
   NEXT="$QA_LOGIN/next"
   BREW="$QA_LOGIN/brew"
   QA_LAUNCHCTL="$ROOT/scripts/qa-fake-launchctl"
   NEXT_IMAGE=$(cat "$QA_LOGIN/image.next")
+  OTHER_IMAGE=$(cat "$QA_LOGIN/image.other")
   LOGIN_PIDS=""
   # Each login runs in its own process group (the script, its sleep, the docker stand-in and the Office it runs): ending
   # it ends the whole group, and waits until nothing of it is left.
@@ -83,20 +95,43 @@ if [ "$QA_PHASE" = login ]; then
   sha() { shasum -a 256 "$1" | cut -d ' ' -f 1; }
   # same_file <id> <what> <file> <expected file>: byte for byte.
   same_file() { if cmp -s "$3" "$4"; then pass "$1" "$2 is byte for byte $5"; else fail "$1" "$2 is not $5 ($(diff "$4" "$3" | head -3 | tr '\n' ' '))"; fi; }
-  # The files each version gives this Mac (the QA names the install line used: pazmo-qa, the QA launchctl).
-  X="$QA_LOGIN/expected"; mkdir -p "$X/this" "$X/next" || exit 1
-  for v in this next; do
-    tree="$ROOT"; [ "$v" = next ] && tree="$NEXT"
+  # The files each version gives this Mac (the QA names the install line used: pazmo-qa, the QA launchctl, the hub).
+  X="$QA_LOGIN/expected"; mkdir -p "$X/this" "$X/next" "$X/other" || exit 1
+  for v in this next other; do
+    tree="$ROOT"; [ "$v" = next ] && tree="$NEXT"; [ "$v" = other ] && tree="$QA_LOGIN/other"
     office_says "$tree" container mac-command --name pazmo-qa --launchctl "$QA_LAUNCHCTL" >"$X/$v/mac-command" || exit 1
-    office_says "$tree" container start-script --name pazmo-qa --launchctl "$QA_LAUNCHCTL" >"$X/$v/start-script" || exit 1
+    office_says "$tree" container start-script --name pazmo-qa --launchctl "$QA_LAUNCHCTL" --hub "$E9_HUB" >"$X/$v/start-script" || exit 1
     office_says "$tree" team upload --guide >"$X/$v/upload" || exit 1
     office_says "$tree" team finish --guide >"$X/$v/finish" || exit 1
   done
   for f in mac-command start-script upload finish; do
     cmp -s "$X/this/$f" "$X/next/$f" && { fail E9 "setup: the next version's $f is the same as this version's"; exit $failed; }
   done
+  for f in mac-command upload; do
+    cmp -s "$X/other/$f" "$X/next/$f" && { fail E9 "setup: the other image's $f is the same as the next version's"; exit $failed; }
+  done
+  for f in start-script finish; do
+    cmp -s "$X/other/$f" "$X/next/$f" || { fail E9 "setup: the other image's $f is not the next version's"; exit $failed; }
+  done
+  # The record's file names, in the order the start script looks at them.
+  SHOWN_mac_command="~/.pazmo/bin/pazmo-office"; SHOWN_start_script="~/.pazmo/office-start.sh"
+  SHOWN_upload="~/.claude/skills/pazmo-hub-upload/SKILL.md"; SHOWN_finish="~/.claude/skills/pazmo-hub-finish/SKILL.md"
+  shown() { local v="SHOWN_${1//-/_}"; printf '%s' "${!v}"; }
+  WROTE="허브가 알려 준 sha256과 같아 씁니다"; DIFFERS="허브가 알려 준 sha256과 달라 그대로 둡니다"; NO_SUMS="허브가 sha256을 알려 주지 않아 그대로 둡니다"
+  # rec <file key> <what was done> <sha256 of what the image gave> <the hub's, or -> <image>: one line of the record as
+  # the plan says it, without its time.
+  rec() { printf '%s %s sha256=%s hub=%s office=%s\n' "$(shown "$1")" "$2" "$3" "$4" "$5"; }
+  # records <home>: the lines of ~/.pazmo/mac-files.log without their UTC time; untimed <home>: lines without one.
+  records() { sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z //' "$1/.pazmo/mac-files.log" 2>/dev/null; }
+  untimed() { grep -cvE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z ' "$1/.pazmo/mac-files.log" 2>/dev/null; }
+  # The next version's Hub vouches for the next version's four files, and the base commit's Hub says none.
+  HUB_SUMS=$(curl -fsS -K "$QA_LOGIN/curlrc.next" "$E9_HUB/mac-files.sha256?name=pazmo-qa&launchctl=$QA_LAUNCHCTL" 2>&1)
+  same E9 "the next version's Hub's /mac-files.sha256 for this Mac's names (over HTTPS, as https://hub.example.test)" "$HUB_SUMS" \
+    "$(printf '%s  mac-command\n%s  start-script\n%s  guide-upload\n%s  guide-finish' "$(sha "$X/next/mac-command")" "$(sha "$X/next/start-script")" "$(sha "$X/next/upload")" "$(sha "$X/next/finish")")"
+  OLD_SUMS=$(curl -sS -K "$QA_LOGIN/curlrc.old" -o "$QA_LOGIN/old-sums.body" -w '%{http_code}' "$E9_HUB/mac-files.sha256?name=pazmo-qa&launchctl=$QA_LAUNCHCTL" 2>&1)
+  same E9 "the base commit's Hub's /mac-files.sha256 (it answers $OLD_SUMS): lines with a sha256" "$(grep -cE '^[0-9a-f]{64}  ' "$QA_LOGIN/old-sums.body")" 0
   # What this version's install line left on each test Mac is this version's files.
-  for H in "$QA_LOGIN/home.a" "$QA_LOGIN/home.b"; do
+  for H in "$QA_LOGIN/home.a" "$QA_LOGIN/home.b" "$QA_LOGIN/home.c" "$QA_LOGIN/home.d"; do
     same_file E9 "before the login, $(basename "$H")'s ~/.pazmo/bin/pazmo-office" "$H/.pazmo/bin/pazmo-office" "$X/this/mac-command" "this version's"
     same_file E9 "before the login, $(basename "$H")'s ~/.pazmo/office-start.sh" "$H/.pazmo/office-start.sh" "$X/this/start-script" "this version's"
     same_file E9 "before the login, $(basename "$H")'s pazmo-hub-finish guide" "$H/.claude/skills/pazmo-hub-finish/SKILL.md" "$X/this/finish" "this version's"
@@ -109,6 +144,7 @@ if [ "$QA_PHASE" = login ]; then
 
   # -- home.a: the Hub moved to the next version and the Office followed it while the Mac was on; then a login.
   H="$QA_LOGIN/home.a"
+  cp "$QA_LOGIN/curlrc.next" "$H/.curlrc" || exit 1
   login "$H"
   if waitlog "$H" 120 'Office\(\Q'"$NEXT_IMAGE"'\E\)가 이 Mac에 둘 것을 확인합니다.*결과 승인 안내[^\n]*\n'; then
     pass E9 "home.a's login log: $(grep -c . "$H/.pazmo/office-start.log") lines, the last: $(tail -1 "$H/.pazmo/office-start.log")"
@@ -135,6 +171,10 @@ if [ "$QA_PHASE" = login ]; then
   sleep 2
   if kill -0 "${LOGIN_PIDS##* }" 2>/dev/null; then pass E9 "home.a's login script still runs after it replaced itself"; else fail E9 "home.a's login script stopped after it replaced itself"; fi
   lacks E9 "home.a's login log" "$(cat "$H/.pazmo/office-start.log")" "rror"
+  # Each file written is a line of the record, with what the image gave and what the Hub said (the same).
+  same E9 "home.a's ~/.pazmo/mac-files.log after the login (each line without its UTC time)" "$(records "$H")" \
+    "$(for f in mac-command start-script upload finish; do rec "$f" "$WROTE" "$(sha "$X/next/$f")" "$(sha "$X/next/$f")" "$NEXT_IMAGE"; done)"
+  same E9 "home.a's ~/.pazmo/mac-files.log lines that do not start with a UTC time" "$(untimed "$H")" 0
   stop_logins
   # Unchanged: the Mac's claude gets nothing installed; what this work adds is the pazmo-hub-upload guide's text and one
   # command of ~/.pazmo/bin/pazmo-office (team plan).
@@ -148,6 +188,7 @@ if [ "$QA_PHASE" = login ]; then
   # this version, then follows the Hub to the next one (the Office's own update, which the stand-in plays by switching
   # the Office container's image).
   H="$QA_LOGIN/home.b"
+  cp "$QA_LOGIN/curlrc.next" "$H/.curlrc" || exit 1
   login "$H"
   waitlog "$H" 120 'Office\([^)]*\)가 이 Mac에 둘 것을 확인합니다.*결과 승인 안내[^\n]*\n' \
     || fail E9 "home.b's login never looked at the Office in 120 s (log: $(tr '\n' '|' <"$H/.pazmo/office-start.log" 2>/dev/null))"
@@ -155,6 +196,7 @@ if [ "$QA_PHASE" = login ]; then
   has E9 "home.b's login log" "$LOG" "Office를 켰습니다."
   has E9 "home.b's login log, the Office still on this version" "$LOG" "Mac 명령 ~/.pazmo/bin/pazmo-office는 이미 최신입니다"
   has E9 "home.b's login log, the Office still on this version" "$LOG" "claude용 허브 올리기 안내: 고친 안내가 있어 그대로 둡니다"
+  same E9 "home.b's ~/.pazmo/mac-files.log while nothing differs (lines)" "$(records "$H" | grep -c .)" 0
   # The Office follows the Hub: its container now runs the next version's image.
   printf '%s\n' "$NEXT_IMAGE" >"$H/.qa-office/image"
   if waitlog "$H" 150 'Office\(\Q'"$NEXT_IMAGE"'\E\)가 이 Mac에 둘 것을 확인합니다.*결과 승인 안내[^\n]*\n'; then
@@ -174,7 +216,101 @@ if [ "$QA_PHASE" = login ]; then
   same_file E9 "after the login, home.b's ~/.claude/skills/pazmo-hub-upload/SKILL.md (the PL changed it)" "$H/.claude/skills/pazmo-hub-upload/SKILL.md" "$PL_GUIDE" "the PL's own"
   same E9 "after the login, home.b's pazmo-hub-upload/.pazmo-managed" "$(cat "$H/.claude/skills/pazmo-hub-upload/.pazmo-managed")" "$B_MANAGED"
   lacks E9 "home.b's login log" "$(cat "$H/.pazmo/office-start.log")" "rror"
+  # A line for each file written; none for the guide the PL changed.
+  same E9 "home.b's ~/.pazmo/mac-files.log after the Office followed the Hub (each line without its UTC time)" "$(records "$H")" \
+    "$(for f in mac-command start-script finish; do rec "$f" "$WROTE" "$(sha "$X/next/$f")" "$(sha "$X/next/$f")" "$NEXT_IMAGE"; done)"
   stop_logins
+
+  # -- home.c (E9, E6): the Office container runs an image whose Mac command and upload guide are not what the Hub
+  # says. Those two stay as they are and are recorded as refused; the login script and the finish guide, which the Hub
+  # vouches for, go in.
+  H="$QA_LOGIN/home.c"
+  cp "$QA_LOGIN/curlrc.next" "$H/.curlrc" || exit 1
+  login "$H"
+  waitlog "$H" 120 'Office\(\Q'"$OTHER_IMAGE"'\E\)가 이 Mac에 둘 것을 확인합니다.*결과 승인 안내[^\n]*\n' \
+    || fail E9 "home.c's login never looked at the Office in 120 s (log: $(tr '\n' '|' <"$H/.pazmo/office-start.log" 2>/dev/null))"
+  LOG=$(cat "$H/.pazmo/office-start.log")
+  has E6 "home.c's login log" "$LOG" "Mac 명령 ~/.pazmo/bin/pazmo-office: Office가 준 것이 허브가 알려 준 sha256과 달라 그대로 둡니다"
+  has E6 "home.c's login log" "$LOG" "claude용 허브 올리기 안내: Office가 준 것이 허브가 알려 준 sha256과 달라 그대로 둡니다"
+  has E9 "home.c's login log" "$LOG" "로그인 스크립트 ~/.pazmo/office-start.sh를 Office의 버전으로 바꿨습니다. 다음 로그인부터 씁니다"
+  has E9 "home.c's login log" "$LOG" "claude용 결과 승인 안내를 ~/.claude/skills/pazmo-hub-finish에 두었습니다"
+  same_file E6 "after the login, home.c's ~/.pazmo/bin/pazmo-office (the image's differs from the Hub's)" "$H/.pazmo/bin/pazmo-office" "$X/this/mac-command" "this version's, as it was"
+  same_file E6 "after the login, home.c's ~/.claude/skills/pazmo-hub-upload/SKILL.md (the image's differs from the Hub's)" "$H/.claude/skills/pazmo-hub-upload/SKILL.md" "$X/this/upload" "this version's, as it was"
+  same_file E9 "after the login, home.c's ~/.pazmo/office-start.sh" "$H/.pazmo/office-start.sh" "$X/next/start-script" "the next version's"
+  same_file E9 "after the login, home.c's ~/.claude/skills/pazmo-hub-finish/SKILL.md" "$H/.claude/skills/pazmo-hub-finish/SKILL.md" "$X/next/finish" "the next version's"
+  lacks E6 "home.c's ~/.pazmo/bin/pazmo-office" "$(cat "$H/.pazmo/bin/pazmo-office")" "QA: not what the hub says"
+  lacks E6 "home.c's ~/.claude/skills/pazmo-hub-upload/SKILL.md" "$(cat "$H/.claude/skills/pazmo-hub-upload/SKILL.md")" "QA: 허브가 알려 주지 않은 줄입니다."
+  same E9 "home.c's ~/.pazmo/mac-files.log after the login (each line without its UTC time)" "$(records "$H")" \
+    "$(rec mac-command "$DIFFERS" "$(sha "$X/other/mac-command")" "$(sha "$X/next/mac-command")" "$OTHER_IMAGE"
+       rec start-script "$WROTE" "$(sha "$X/next/start-script")" "$(sha "$X/next/start-script")" "$OTHER_IMAGE"
+       rec upload "$DIFFERS" "$(sha "$X/other/upload")" "$(sha "$X/next/upload")" "$OTHER_IMAGE"
+       rec finish "$WROTE" "$(sha "$X/next/finish")" "$(sha "$X/next/finish")" "$OTHER_IMAGE")"
+  lacks E9 "home.c's login log" "$LOG" "rror"
+  stop_logins
+
+  # -- home.d (E9): the Office runs the next version. Login 1: the Hub is out of reach. Login 2: the Hub is the base
+  # commit's, which has no /mac-files.sha256. Each time the four files stay and each is a line of the record. Login 3:
+  # the next version's Hub; the files go in, and the record keeps every earlier line as it was.
+  H="$QA_LOGIN/home.d"
+  KEPT="허브에서 sha256을 받지 못해 그대로 둡니다"
+  for n in 1 2 3; do
+    case $n in 1) rc=none ;; 2) rc=old ;; 3) rc=next ;; esac
+    cp "$QA_LOGIN/curlrc.$rc" "$H/.curlrc" || exit 1
+    [ -f "$H/.pazmo/mac-files.log" ] && cp "$H/.pazmo/mac-files.log" "$QA_LOGIN/d-record.before.$n"
+    login "$H"
+    waitlog "$H" 120 'Office\(\Q'"$NEXT_IMAGE"'\E\)가 이 Mac에 둘 것을 확인합니다.*결과 승인 안내[^\n]*\n' \
+      || fail E9 "home.d's login $n never looked at the Office in 120 s (log: $(tr '\n' '|' <"$H/.pazmo/office-start.log" 2>/dev/null))"
+    stop_logins
+    LOG=$(cat "$H/.pazmo/office-start.log")
+    if [ "$n" != 3 ]; then
+      what="the Hub out of reach"; [ "$n" = 2 ] && what="the base commit's Hub"
+      has E9 "home.d's login $n log ($what)" "$LOG" "Mac 명령 ~/.pazmo/bin/pazmo-office: $KEPT"
+      has E9 "home.d's login $n log ($what)" "$LOG" "로그인 스크립트 ~/.pazmo/office-start.sh: $KEPT"
+      has E9 "home.d's login $n log ($what)" "$LOG" "claude용 허브 올리기 안내: $KEPT"
+      has E9 "home.d's login $n log ($what)" "$LOG" "claude용 결과 승인 안내: $KEPT"
+      for f in mac-command start-script upload finish; do
+        case $f in mac-command) p="$H/.pazmo/bin/pazmo-office" ;; start-script) p="$H/.pazmo/office-start.sh" ;; *) p="$H/.claude/skills/pazmo-hub-$f/SKILL.md" ;; esac
+        same_file E9 "after login $n ($what), home.d's $(shown "$f")" "$p" "$X/this/$f" "this version's, as it was"
+      done
+    else
+      has E9 "home.d's login 3 log (the next version's Hub)" "$LOG" "Mac 명령 ~/.pazmo/bin/pazmo-office를 Office의 버전으로 바꿨습니다"
+      has E9 "home.d's login 3 log (the next version's Hub)" "$LOG" "claude용 허브 올리기 안내를 ~/.claude/skills/pazmo-hub-upload에 두었습니다"
+      same_file E9 "after login 3, home.d's ~/.pazmo/bin/pazmo-office" "$H/.pazmo/bin/pazmo-office" "$X/next/mac-command" "the next version's"
+      same_file E9 "after login 3, home.d's ~/.pazmo/office-start.sh" "$H/.pazmo/office-start.sh" "$X/next/start-script" "the next version's"
+      same_file E9 "after login 3, home.d's ~/.claude/skills/pazmo-hub-upload/SKILL.md" "$H/.claude/skills/pazmo-hub-upload/SKILL.md" "$X/next/upload" "the next version's"
+      same_file E9 "after login 3, home.d's ~/.claude/skills/pazmo-hub-finish/SKILL.md" "$H/.claude/skills/pazmo-hub-finish/SKILL.md" "$X/next/finish" "the next version's"
+    fi
+    if [ -f "$QA_LOGIN/d-record.before.$n" ]; then
+      if head -c "$(wc -c <"$QA_LOGIN/d-record.before.$n" | tr -d ' ')" "$H/.pazmo/mac-files.log" | cmp -s - "$QA_LOGIN/d-record.before.$n"; then
+        pass E9 "home.d's ~/.pazmo/mac-files.log after login $n begins with every byte it had before ($(wc -c <"$QA_LOGIN/d-record.before.$n" | tr -d ' ') bytes, $(grep -c . "$QA_LOGIN/d-record.before.$n") lines)"
+      else
+        fail E9 "home.d's ~/.pazmo/mac-files.log after login $n does not begin with what it had before"
+      fi
+    fi
+  done
+  same E9 "home.d's ~/.pazmo/mac-files.log after the three logins (each line without its UTC time)" "$(records "$H")" \
+    "$(for f in mac-command start-script upload finish; do rec "$f" "$NO_SUMS" "$(sha "$X/next/$f")" - "$NEXT_IMAGE"; done
+       for f in mac-command start-script upload finish; do rec "$f" "$NO_SUMS" "$(sha "$X/next/$f")" - "$NEXT_IMAGE"; done
+       for f in mac-command start-script upload finish; do rec "$f" "$WROTE" "$(sha "$X/next/$f")" "$(sha "$X/next/$f")" "$NEXT_IMAGE"; done)"
+  same E9 "home.d's ~/.pazmo/mac-files.log lines that do not start with a UTC time" "$(untimed "$H")" 0
+  # mac disconnect (here the path with no Office VM left, which removes the login script, its log and the agent): the
+  # record stays as it was.
+  cp "$H/.pazmo/mac-files.log" "$QA_LOGIN/d-record.before-disconnect"
+  echo off >"$H/.qa-office/vm"; mv "$H/.colima/pazmo-qa" "$H/colima-profile-moved" || exit 1
+  OUT=$(env -i HOME="$H" USER="${USER:-qa}" PATH=/usr/bin:/bin:/usr/sbin:/sbin PAZMO_BREW_PREFIX="$BREW" "$H/.pazmo/bin/pazmo-office" mac disconnect 2>&1); rc=$?
+  same E9 "home.d's mac disconnect (exit)" "$rc" 0
+  has E9 "home.d's mac disconnect" "$OUT" "로그인할 때 Office 자동 실행은 지웠습니다"
+  same E9 "after mac disconnect, home.d's ~/.pazmo/office-start.sh and office-start.log are gone" "$([ -e "$H/.pazmo/office-start.sh" ] || [ -e "$H/.pazmo/office-start.log" ] && echo there || echo gone)" gone
+  same_file E9 "after mac disconnect, home.d's ~/.pazmo/mac-files.log" "$H/.pazmo/mac-files.log" "$QA_LOGIN/d-record.before-disconnect" "what it was before"
+  # The install line the next version's Hub serves only appends to the record: the one line that writes it is ">>".
+  INSTALL=$(curl -fsS -K "$QA_LOGIN/curlrc.next" "$E9_HUB/install.sh" 2>&1)
+  same E9 "the next version's Hub's /install.sh: what its lines that name ~/.pazmo/mac-files.log do (not comments or the kept message)" \
+    "$(awk '/mac-files\.log|MAC_FILES_LOG/ && !/^[[:space:]]*#/ {
+        if ($0 ~ /^[[:space:]]*MAC_FILES_LOG="\$HOME\/\.pazmo\/mac-files\.log"$/) print "names it";
+        else if ($0 ~ />>"\$MAC_FILES_LOG"$/) print "appends a line";
+        else if ($0 ~ /echo "기록 파일 ~\/\.pazmo\/mac-files\.log에 쓰지 못해 그대로 둡니다"/) next;
+        else print "other: " $0 }' <<<"$INSTALL")" \
+    "$(printf 'names it\nappends a line')"
   exit $failed
 fi
 
@@ -432,6 +568,11 @@ same E10 "the E1 plan in it (title, address, word, repo)" \
   "$E1_TITLE | $BASE_URL/plans/$E1_PLAN | 시작 대기 | app-be"
 same E10 "the web plan in it (word, Mac)" "$(jv "$(outof "$r")" 'j.plans.filter(p => p.id === "'"$WEB_PLAN"'").map(p => `${p.word} | ${p.macName}`).join()')" "나누기 확인 | null"
 same E10 "the entries waiting on the PL's word, over every plan" "$(jv "$(outof "$r")" 'j.plans.reduce((n, p) => n + p.waiting.length, 0)')" "0"
+# What claude reads to tell the plan at 나누기 확인 (D18): its state, its title and full address, and no waiting entry.
+same E10 "the web plan in it (state, title, address, waiting entries)" \
+  "$(jv "$(outof "$r")" 'j.plans.filter(p => p.id === "'"$WEB_PLAN"'").map(p => `${p.state} | ${p.title} | ${p.url} | ${p.waiting.length}`).join()')" \
+  "proposed | QA 결제 기능 (웹에서 시작) | $BASE_URL/plans/$WEB_PLAN | 0"
+same E10 "the plans at 나누기 확인 (state proposed) in it" "$(jv "$(outof "$r")" 'j.plans.filter(p => p.state === "proposed").map(p => p.id).join()')" "$WEB_PLAN"
 
 # The PL's app-be Office runs the first turn of each plan's app-be share: the kit asks.
 office_lease "$E1_PLAN" 1 && pass E11 "the PL's Office leased the E1 plan's app-be share" || fail E11 "the PL's Office could not lease the E1 plan's app-be share"

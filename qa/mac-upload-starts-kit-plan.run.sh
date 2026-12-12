@@ -3,13 +3,19 @@ set -u
 # Whole QA run for docs/stories/mac-upload-starts-kit-plan.md (E1–E13 as far as the Hub, the Mac command and the login
 # script show them), no model needed.
 # Run: [QA_KIT_SOURCE=<a local git copy of the public kit>] [QA_EXAMPLES=E9] bash qa/mac-upload-starts-kit-plan.run.sh [--serve]
-#   0. (checks only; QA_EXAMPLES=E9 runs only this) E9, no Hub: two test Macs ($T/login/home.a, home.b) as this
-#      version's install line leaves them (its own text writes ~/.pazmo/bin/pazmo-office and ~/.pazmo/office-start.sh with
-#      QA's names, and its own hub_guides the two claude guides), the Office VM then off and the Office container
-#      stopped. The next Hub version is this commit's tree (`git archive HEAD`) with a line added to each claude guide, to
-#      the Mac command and to the login script. The test Office VM's docker and colima are stand-ins: `docker exec
-#      pazmo-qa pazmo-office …` runs the Office of the image the container runs (this repository, or the next version's
-#      tree). The checks then log in (launchd's /bin/sh ~/.pazmo/office-start.sh) and read what the Mac has after it.
+#   0. (checks only; QA_EXAMPLES=E9 runs only this) E9 and E6's Office-image bullet: four test Macs
+#      ($T/login/home.a … home.d) as this version's install line leaves them (its own text writes
+#      ~/.pazmo/bin/pazmo-office and ~/.pazmo/office-start.sh with QA's names and the hub https://hub.example.test, and
+#      its own hub_guides the two claude guides), the Office VM then off and the Office container stopped. The next Hub
+#      version is this commit's tree (`git archive HEAD`) with a line added to each claude guide, to the Mac command and
+#      to the login script; "other" is that tree with one more line in the Mac command and the upload guide (an Office
+#      image that gives what the Hub does not say). The test Office VM's docker and colima are stand-ins: `docker exec
+#      pazmo-qa pazmo-office …` runs the Office of the image the container runs (this repository, the next version's
+#      tree, or other). Two Hubs in router mode, as https://hub.example.test behind a local TLS front (the router; its
+#      own CA): the next version's (from the next tree, announcing the next commit) and the base commit e8c50f7's (no
+#      /mac-files.sha256). A test Mac reaches one of them, or none, by its ~/.curlrc (connect-to and the front's CA:
+#      the test Mac's DNS and trust; the start script's own curl is unchanged). The checks then log in (launchd's
+#      /bin/sh ~/.pazmo/office-start.sh) and read what the Mac has after it, and its ~/.pazmo/mac-files.log.
 #   The PL's claude runs `~/.pazmo/bin/pazmo-office team plan …`, the Mac command the install line writes. Here that is
 #   the real Mac command (generated from src/hub/installer.ts) in a test home ($T/home), whose Office VM docker is a
 #   stand-in: `docker exec … pazmo-office container plan <action> …` runs this repository's Office CLI as `team plan
@@ -36,9 +42,10 @@ set -u
 #   browser), the sessions' files, the test home and the Office data folders, and keeps Hub 3 running until stopped.
 #   QA_SERVE_AT=oldhub or nokit with --serve keeps Hub 1 (the base commit's) or Hub 2 (no kit yet) running instead, with
 #   its test data, for the PL's claude to meet E4's 옛 허브 or kit 없음.
-# Needs an agent: E1, E2, E3, E4, E6, E10, E11, E12, E13 (what the PL's claude says and sends in the conversation, run
-#   with --serve and the guide in the test home), quality: keyboard, quality: narrow (a browser on the proxy --serve
-#   prints)
+# Needs an agent: E1, E2, E3, E4, E5, E6, E10, E11, E12, E13 (what the PL's claude says and sends in the conversation,
+#   run with --serve and the guide in the test home; for E5's lost answer, `touch <test home>/.qa-lose-answer` before
+#   "허브에 올려줘": the next start makes the plan and answers HUB_UNREACHABLE), quality: keyboard, quality: narrow (a
+#   browser on the proxy --serve prints)
 # Test passwords are random, kept in the temp folder and never printed; the link tokens stay in mode 600 files.
 cd "$(git rev-parse --show-toplevel)" || exit 1
 ROOT=$(pwd)
@@ -46,30 +53,44 @@ T=$(mktemp -d) || exit 1
 T=$(cd "$T" && pwd -P) || exit 1
 APP_PID=""
 PROXY_PID=""
-cleanup() { if [ -n "$PROXY_PID" ]; then kill "$PROXY_PID" 2>/dev/null; fi
+E9_PIDS=""
+e9_stop() { local p; for p in $E9_PIDS; do pkill -P "$p" 2>/dev/null; kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done; E9_PIDS=""; }
+cleanup() { if [ -n "$PROXY_PID" ]; then kill "$PROXY_PID" 2>/dev/null; fi; e9_stop
   if [ -n "$APP_PID" ]; then pkill -P "$APP_PID" 2>/dev/null; kill "$APP_PID" 2>/dev/null; fi; rm -rf "${T:?}"; }
 trap cleanup EXIT
 export PATH="$HOME/.nvm/versions/node/v24.19.0/bin:/opt/homebrew/opt/node@24/bin:$PATH"
 MODE="${1:-}"
 status=0
 
-# ---- 0. E9 (no Hub): a login after the Hub moved to its next version.
+# ---- 0. E9 (and E6's Office-image bullet): a login after the Hub moved to its next version.
 L="$T/login"
 QA_NAME=pazmo-qa
 QA_LAUNCHCTL="$ROOT/scripts/qa-fake-launchctl"
+E9_HUB=https://hub.example.test
+OLD_COMMIT=e8c50f799e2bab63be6f57f83411306271fa3ebe
 THIS_COMMIT=$(git rev-parse HEAD) || exit 2
 NEXT_COMMIT=$(printf 'qa next version after %s' "$THIS_COMMIT" | shasum | cut -c1-40)
+OTHER_COMMIT=$(printf 'qa other image after %s' "$THIS_COMMIT" | shasum | cut -c1-40)
 login_fixture() {
   local H NODE
   NODE=$(command -v node) || return 1
-  mkdir -p "$L/next" "$L/brew/bin" || return 1
-  # The next version's Office: each file it gives the Mac has one more line.
-  git archive HEAD | tar -x -C "$L/next" && ln -s "$ROOT/node_modules" "$L/next/node_modules" || return 1
-  perl -0pi -e 's/^(const MAC_COMMAND = `#!\/bin\/sh\n)/$1# QA: the next version of the Mac command\n/m; s/^(const START_SCRIPT = `#!\/bin\/sh\n)/$1# QA: the next version of the login script\n/m' \
-    "$L/next/src/hub/installer.ts" || return 1
-  [ "$(grep -c '^# QA: the next version of the' "$L/next/src/hub/installer.ts")" = 2 ] || { echo "the next version's installer.ts was not changed"; return 1; }
-  for g in upload finish; do printf '\nQA 다음 버전: 이 안내가 바뀌었습니다.\n' >>"$L/next/skills/pazmo-hub-$g/SKILL.md" || return 1; done
+  mkdir -p "$L/next" "$L/other" "$L/old" "$L/brew/bin" || return 1
+  # The next version's Office: each file it gives the Mac has one more line. "other": an Office image whose Mac command
+  # and upload guide have one line more again (not what the next version's Hub says).
+  for v in next other; do
+    git archive HEAD | tar -x -C "$L/$v" && ln -s "$ROOT/node_modules" "$L/$v/node_modules" || return 1
+    perl -0pi -e 's/^(const MAC_COMMAND = `#!\/bin\/sh\n)/$1# QA: the next version of the Mac command\n/m; s/^(const START_SCRIPT = `#!\/bin\/sh\n)/$1# QA: the next version of the login script\n/m' \
+      "$L/$v/src/hub/installer.ts" || return 1
+    [ "$(grep -c '^# QA: the next version of the' "$L/$v/src/hub/installer.ts")" = 2 ] || { echo "the $v version's installer.ts was not changed"; return 1; }
+    for g in upload finish; do printf '\nQA 다음 버전: 이 안내가 바뀌었습니다.\n' >>"$L/$v/skills/pazmo-hub-$g/SKILL.md" || return 1; done
+  done
+  perl -0pi -e 's/^(# QA: the next version of the Mac command\n)/$1# QA: not what the hub says\n/m' "$L/other/src/hub/installer.ts" || return 1
+  grep -q '^# QA: not what the hub says$' "$L/other/src/hub/installer.ts" || { echo "the other image's installer.ts was not changed"; return 1; }
+  printf 'QA: 허브가 알려 주지 않은 줄입니다.\n' >>"$L/other/skills/pazmo-hub-upload/SKILL.md" || return 1
+  # The base commit's Hub (no /mac-files.sha256).
+  git archive "$OLD_COMMIT" | tar -x -C "$L/old" && ln -s "$ROOT/node_modules" "$L/old/node_modules" || return 1
   printf '%s\n' "localhost:5000/pazmo-office:$NEXT_COMMIT" >"$L/image.next"
+  printf '%s\n' "localhost:5000/pazmo-office:$OTHER_COMMIT" >"$L/image.other"
   # The test Office VM's docker and colima.
   cat >"$L/brew/bin/docker" <<'SH'
 #!/bin/sh
@@ -124,17 +145,19 @@ SH
     const { installScript } = await import(process.argv[1] + "/src/hub/installer.ts");
     process.stdout.write(installScript({ hub: "https://hub.example.test", officeCommit: null }));' "$ROOT" >"$L/install.sh" || return 1
   heredoc() { sed -n "/<<'$1'\$/,/^$1\$/p" "$L/install.sh" | sed '1d;$d'; }
-  awk '/^  sha256_of\(\) \{$/ { p = 1 } p { print } p && /^  hub_guides\(\) \{$/ { g = 1 } g && /^  }$/ { exit }' "$L/install.sh" >"$L/guides.sh"
-  grep -q '^  hub_guides() {$' "$L/guides.sh" || { echo "no hub_guides in the install line"; return 1; }
-  for H in "$L/home.a" "$L/home.b"; do
+  # The install line's own vet_file (it takes the image's guide as it comes) and its guide functions.
+  awk '/^  vet_file\(\) \{$/ { p = 1 } p { print } p && /^  hub_guides\(\) \{$/ { g = 1 } g && /^  }$/ { exit }' "$L/install.sh" >"$L/guides.sh"
+  grep -q '^  hub_guides() {$' "$L/guides.sh" && grep -q '^  vet_file() {$' "$L/guides.sh" || { echo "no vet_file and hub_guides in the install line"; return 1; }
+  for H in "$L/home.a" "$L/home.b" "$L/home.c" "$L/home.d"; do
     mkdir -p "$H/.pazmo/bin" "$H/.colima/$QA_NAME" "$H/.qa-office/trees" "$H/Library/LaunchAgents" && chmod 700 "$H" || return 1
     echo "$QA_NAME" >"$H/.qa-office/name"; echo on >"$H/.qa-office/vm"; echo true >"$H/.qa-office/running"
     echo "localhost:5000/pazmo-office:$THIS_COMMIT" >"$H/.qa-office/image"
     echo "$ROOT" >"$H/.qa-office/trees/$THIS_COMMIT"; echo "$L/next" >"$H/.qa-office/trees/$NEXT_COMMIT"
+    echo "$L/other" >"$H/.qa-office/trees/$OTHER_COMMIT"
     # What the install line does (autostart, mac_command, then hub_guides once the Office runs this version), with
-    # QA's names (PAZMO_QA_NAME=pazmo-qa, PAZMO_QA_LAUNCHCTL).
+    # QA's names (PAZMO_QA_NAME=pazmo-qa, PAZMO_QA_LAUNCHCTL) and the hub the install line came from.
     heredoc START_EOF | sed -e "s|__NAME__|$QA_NAME|g" -e "s|__AGENT_LABEL__|com.$QA_NAME.container|g" -e "s|__LAUNCHCTL__|$QA_LAUNCHCTL|g" \
-      >"$H/.pazmo/office-start.sh" && chmod 0755 "$H/.pazmo/office-start.sh" || return 1
+      -e "s|__HUB__|$E9_HUB|g" >"$H/.pazmo/office-start.sh" && chmod 0755 "$H/.pazmo/office-start.sh" || return 1
     heredoc COMMAND_EOF | sed -e "s|__NAME__|$QA_NAME|g" -e "s|__AGENT_LABEL__|com.$QA_NAME.container|g" -e "s|__LAUNCHCTL__|$QA_LAUNCHCTL|g" \
       >"$H/.pazmo/bin/pazmo-office" && chmod 0755 "$H/.pazmo/bin/pazmo-office" || return 1
     env -i HOME="$H" PATH=/usr/bin:/bin:/usr/sbin:/sbin BREW="$L/brew" CONTAINER="$QA_NAME" SOCKET="unix://$H/.colima/$QA_NAME/docker.sock" \
@@ -147,20 +170,73 @@ SH
   echo "localhost:5000/pazmo-office:$NEXT_COMMIT" >"$L/home.a/.qa-office/image"
   # home.b: the PL changed the hub upload guide.
   printf '\nPL이 고친 줄: 이 팀은 올리기 전에 프로젝트 이름을 꼭 묻습니다.\n' >>"$L/home.b/.claude/skills/pazmo-hub-upload/SKILL.md"
+  # home.c: the Office container runs an image that gives other files than the Hub says (E6).
+  echo "localhost:5000/pazmo-office:$OTHER_COMMIT" >"$L/home.c/.qa-office/image"
+  # home.d: the Office followed the Hub, but at the first logins the Hub cannot say (out of reach, then the base commit's).
+  echo "localhost:5000/pazmo-office:$NEXT_COMMIT" >"$L/home.d/.qa-office/image"
+}
+# login_hubs: the next version's Hub and the base commit's, each in router mode (plain HTTP on 127.0.0.1) behind one
+# TLS front that plays the router for https://hub.example.test with its own CA; then the ~/.curlrc lines a test Mac uses
+# to reach either Hub, or none (a port nothing listens on).
+login_hubs() { local v p ports _
+  for v in next old; do
+    p=$(node -e 'const s=require("net").createServer();s.listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})') || return 1
+    mkdir -p "$L/hub.$v" && chmod 700 "$L/hub.$v" || return 1
+    env PAZMO_HUB_PUBLIC_URL="$E9_HUB" PAZMO_HUB_LISTEN="127.0.0.1:$p" PAZMO_HUB_DATA_DIR="$L/hub.$v" PAZMO_HUB_KIT_SOURCE=off \
+      PAZMO_OFFICE_COMMIT="$([ "$v" = next ] && echo "$NEXT_COMMIT" || echo "$OLD_COMMIT")" \
+      node "$L/$v/bin/pazmo-hub.mjs" >"$L/hub.$v.log" 2>&1 &
+    E9_PIDS="$E9_PIDS $!"
+    for _ in $(seq 1 120); do curl -s -o /dev/null -H "Host: ${E9_HUB#https://}" "http://127.0.0.1:$p/" && break; sleep 0.5; done
+    curl -s -o /dev/null -H "Host: ${E9_HUB#https://}" "http://127.0.0.1:$p/" || { echo "the $v Hub did not start: $(tail -3 "$L/hub.$v.log")"; return 1; }
+    echo "$p" >"$L/hub.$v.port"
+  done
+  cat >"$L/front.mjs" <<'JS'
+// The router in front of the E9 Hubs: TLS for hub.example.test (a certificate of its own CA, made by the Hub's own TLS
+// code), each request passed on as it came to the Hub on the port this listener stands for.
+import { createServer } from "node:https";
+import { request } from "node:http";
+import { writeFileSync } from "node:fs";
+const [root, dir, portFile, ...ups] = process.argv.slice(2);
+const { ensureHubTls } = await import(root + "/src/hub/tls.ts");
+const tls = ensureHubTls(dir, { ip: "127.0.0.1", dns: "hub.example.test" });
+const ports = [];
+for (const up of ups) {
+  const s = createServer({ key: tls.keyPem, cert: tls.certPem }, (q, r) => {
+    const o = request({ host: "127.0.0.1", port: Number(up), path: q.url, method: q.method, headers: q.headers }, (u) => {
+      r.writeHead(u.statusCode, u.headers); u.pipe(r); });
+    o.on("error", () => { r.writeHead(502); r.end(); });
+    q.pipe(o);
+  });
+  await new Promise((done) => s.listen(0, "127.0.0.1", done));
+  ports.push(s.address().port);
+}
+writeFileSync(portFile, ports.join(" ") + "\n");
+process.on("SIGTERM", () => process.exit(0));
+JS
+  node "$L/front.mjs" "$ROOT" "$L/tls" "$L/front.ports" "$(cat "$L/hub.next.port")" "$(cat "$L/hub.old.port")" >"$L/front.log" 2>&1 &
+  E9_PIDS="$E9_PIDS $!"
+  for _ in $(seq 1 60); do [ -s "$L/front.ports" ] && break; sleep 0.25; done
+  read -r -a ports <"$L/front.ports" 2>/dev/null; [ "${#ports[@]}" = 2 ] || { echo "the TLS front did not start: $(tail -3 "$L/front.log")"; return 1; }
+  printf 'cacert = "%s"\nconnect-to = "%s:443:127.0.0.1:%s"\n' "$L/tls/ca.pem" "${E9_HUB#https://}" "${ports[0]}" >"$L/curlrc.next"
+  printf 'cacert = "%s"\nconnect-to = "%s:443:127.0.0.1:%s"\n' "$L/tls/ca.pem" "${E9_HUB#https://}" "${ports[1]}" >"$L/curlrc.old"
+  p=$(node -e 'const s=require("net").createServer();s.listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})') || return 1
+  printf 'cacert = "%s"\nconnect-to = "%s:443:127.0.0.1:%s"\n' "$L/tls/ca.pem" "${E9_HUB#https://}" "$p" >"$L/curlrc.none"
+  curl -fsS -K "$L/curlrc.next" -o /dev/null "$E9_HUB/install.sh" || { echo "the next version's Hub does not answer through the TLS front"; return 1; }
 }
 if [ "$MODE" != --serve ]; then
   login_fixture || { echo "FAIL setup: E9's test Macs"; exit 2; }
-  QA_PHASE=login QA_LOGIN="$L" bash qa/mac-upload-starts-kit-plan.sh || status=1
+  login_hubs || { echo "FAIL setup: E9's Hubs"; exit 2; }
+  QA_PHASE=login QA_LOGIN="$L" E9_HUB="$E9_HUB" bash qa/mac-upload-starts-kit-plan.sh || status=1
+  e9_stop
 fi
 if [ "${QA_EXAMPLES:-}" = E9 ]; then
-  left=$(pgrep -f "$L/home" | head -1)
+  left=$(pgrep -f "$L/" | head -1)
   cleanup; trap - EXIT
   echo "Left running: ${left:-none}"
   exit $status
 fi
 
 KIT_SOURCE="${QA_KIT_SOURCE:-$HOME/.claude/plugins/marketplaces/pazmo-story-to-dev}"
-OLD_COMMIT=e8c50f799e2bab63be6f57f83411306271fa3ebe
 git -C "$KIT_SOURCE" rev-parse --verify -q HEAD >/dev/null \
   || { echo "Not run: set QA_KIT_SOURCE to a local git copy of the public kit (never the network)"; exit 2; }
 free_port() { node -e 'const s=require("net").createServer();s.listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})'; }
@@ -199,6 +275,14 @@ case "${1:-}" in
     esac
     [ "${1:-} ${2:-}" = "container plan" ] || exit 125
     shift 2
+    # E5: while the test home has .qa-lose-answer, the next start reaches the Hub (the plan is made) but its answer is
+    # lost on the way back, as when the Hub's reply never came: the Office says HUB_UNREACHABLE. The flag goes with it.
+    if [ "${1:-}" = start ] && [ -n "$input" ] && [ -f "$HOME/.qa-lose-answer" ]; then
+      rm -f "$HOME/.qa-lose-answer"
+      node "$QA_ROOT/bin/pazmo-office.mjs" team plan "$@" --data-dir "$QA_OFFICE" --text - >"$HOME/.qa-lost-answer.out" 2>&1
+      echo '{"code":"HUB_UNREACHABLE","error":"허브에 연결할 수 없습니다. 허브가 켜져 있고 같은 네트워크인지 확인해주세요."}' >&2
+      exit 1
+    fi
     if [ -n "$input" ]; then exec node "$QA_ROOT/bin/pazmo-office.mjs" team plan "$@" --data-dir "$QA_OFFICE" --text -; fi
     exec node "$QA_ROOT/bin/pazmo-office.mjs" team plan "$@" --data-dir "$QA_OFFICE" ;;
 esac
