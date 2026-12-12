@@ -150,6 +150,30 @@ D17. The record of the login refresh is `~/.pazmo/mac-files.log`: one line per f
 - To reverse: cheap (the script's lines; records already written stay on the Macs)
 - Kept true by: tests "mac-upload-starts-kit-plan T7, E9, E6: …" and "… T7, E9: when the hub cannot say …" in tests/hub-installer.test.mjs
 
+D18. claude tells a plan at 나누기 확인 by the `state: "proposed"` that D5's `KitPlanSummary` already carries (no Hub change), and with each such plan says `<title>: 레포 나누기 제안이 나왔습니다. 기획 화면에서 확인하고 [이대로 시작]을 누르세요. <url>`; when no plan has a `waiting` entry, those lines come first in place of "지금 PL의 답을 기다리는 것이 없습니다."          Status: proposed
+- Chosen: the board's own 확인할 것 sentence for a split that waits (`kitCardAsks`), between the plan's title and address, as a fixed line of the guide; the line goes with such a plan also when another plan waits on a word; a plan at 멈춤 or 머지 실패 with nothing else waiting still gets "지금 PL의 답을 기다리는 것이 없습니다." first, then its address and what to do there, as before
+- Instead of: a new field in `KitPlanSummary` saying what the plan waits for (`state` and `word` already say 나누기 확인, and Offices in the field read that shape); claude's own sentence each time (nothing to hold it to); the same replacement for 멈춤 and 머지 실패 (E10's last sentence names only 나누기 확인)
+- Because: E10's last sentence (final review, syjkim0125, "추천대로 고쳐서 수락", 2026-12-12)
+- You would notice it is wrong if: with only a plan at 나누기 확인 (a web plan, or a Mac plan by D3), "허브 기획 어떻게 됐어?" answers "지금 PL의 답을 기다리는 것이 없습니다.", or says the split must be confirmed without the plan's address
+- To reverse: cheap (the guide)
+- Kept true by: test "T8, E4, E5, E6, E10: the guide's changes from the final review: …" in tests/team-kit-plan.test.mjs (what status gives for a plan at 나누기 확인, and the guide's words); what claude says is the QA's to see
+
+D19. 정한 것 holds what the PL decided, in the PL's own words or by plainly saying yes to a suggestion; 뺀 것 only what the PL said to leave out; a suggestion of claude's the PL did not plainly say yes to is in neither (refines D12)          Status: proposed
+- Chosen: a suggestion the PL did not answer, or answered with something else, stays out of the request; the guide's example is the QA rerun's ("환불은 이번 범위에서 빼죠", then the PL's "환불 승인자는 아직 몰라요": no 뺀 것); "Never" adds it
+- Instead of: never any suggestion of claude's in those parts, even after the PL's plain yes (a request would drop what the PL decided by agreeing); 뺀 것 as "what the conversation decided to leave out" (D12 as worded: the QA rerun put claude's own proposal there)
+- Because: E6's bullet on 정한 것 and 뺀 것 (final review, syjkim0125, "추천대로 고쳐서 수락", 2026-12-12); H2 (가)
+- You would notice it is wrong if: a Mac plan's "처음에 적은 하고 싶은 일" has under 정한 것 or 뺀 것 something only claude proposed, which the PL never said yes to in the conversation
+- To reverse: cheap (the guide; plans already started keep their text)
+- Kept true by: test "T8, E4, E5, E6, E10: …" in tests/team-kit-plan.test.mjs (the guide's words); what claude writes is the QA's to see
+
+D20. claude talks to the PL in the PL's language in every step, not only around E4's refusals; what the command prints for the PL (the Hub's `error` sentence, the kit's words and texts) and the guide's own lines in code (허브에 기획을 시작했습니다., 지금 PL의 답을 기다리는 것이 없습니다., 보냈습니다., 그사이 기획이 바뀌었습니다., …) stay word for word          Status: proposed
+- Chosen: a "Talking to the PL" section that holds for the whole guide, which Errors points to; with a PL who talks Korean, Korean before and after a Hub sentence
+- Instead of: the rule only for E4's refusals, where the plan writes it (claude's other words could still go English around a Korean line); the guide's fixed lines said in the PL's language too (E1, E5, E10, E11 and E13 name those sentences in Korean)
+- Because: E4's last line (final review, syjkim0125, "추천대로 고쳐서 수락", 2026-12-12); the QA saw a Korean refusal wrapped in English
+- You would notice it is wrong if: with a PL who talks Korean, claude passes on an E4 sentence with English around it, or puts "허브에 기획을 시작했습니다." in words of its own
+- To reverse: cheap (the guide)
+- Kept true by: test "T8, E4, E5, E6, E10: …" in tests/team-kit-plan.test.mjs (the guide's words); what claude says is the QA's to see
+
 ## Flags
 
 F1. E1 and E7 disagree on a Mac-started plan's split (raised by the T1 builder). E1's third bullet says the plan page shows

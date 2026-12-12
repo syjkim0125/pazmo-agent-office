@@ -49,6 +49,15 @@ PAZMO_TEXT_END
 The end line (`PAZMO_TEXT_END`) must not be a line of the words. `--text <file>` reads a file instead.
 `~/.pazmo/bin/pazmo-office team plan --guide` (and `team upload --guide`) prints this file.
 
+## Talking to the PL
+
+Talk to the PL in the language the PL uses in this conversation. Two kinds of words stay word for word, whatever that
+language is: what the command prints for the PL (the Hub's `error` sentence of a refusal; the kit's words, plan text
+and final review text) and the lines this guide gives in code for you to say (`허브에 기획을 시작했습니다.`,
+`지금 PL의 답을 기다리는 것이 없습니다.`, `보냈습니다.`, `그사이 기획이 바뀌었습니다.` and the others). Your own words
+around them (what happened, how to go on, a question) are in the PL's language: a PL who talks Korean gets Korean
+before and after the Hub's sentence, never English around it.
+
 ## Start a kit plan ("허브에 올려줘")
 
 Do it at once: do not show the request first and do not ask whether to send it. The one question you may ask is the
@@ -58,8 +67,8 @@ project's (step 2). A plan started by mistake is stopped with [취소] on its pl
    Markdown. It holds only what the conversation said, in these parts, each only when the conversation has something
    for it:
    - 무엇을 왜 만드는지: what is to be built and why.
-   - 정한 것: what the conversation decided.
-   - 뺀 것: what the conversation decided to leave out of the work (not what you leave out of this text).
+   - 정한 것: what the PL decided in the conversation, in the PL's own words or by plainly saying yes to a suggestion.
+   - 뺀 것: only what the PL said to leave out of the work (not what you leave out of this text).
    - 남은 질문: the questions raised in the conversation and left open.
    - A kit plan file written in this conversation (for example `docs/stories/<slug>.md` from the kit's `/story`): its
      text, under a heading that names its path.
@@ -69,6 +78,10 @@ project's (step 2). A plan started by mistake is stopped with [취소] on its pl
    decision, question, risk or suggestion that nobody in the conversation raised. What is still open is the kit's to
    ask the PL, and the repos' kit sessions read this text as the PL's. A conversation that only said what to build,
    why, and two things decided gives a request with 무엇을 왜 만드는지 and 정한 것, and nothing else.
+
+   A suggestion of yours (to decide something, or to leave something out) goes into neither 정한 것 nor 뺀 것 unless
+   the PL plainly said yes to it. One the PL did not answer, or answered with something else, stays out of both: your
+   "환불은 이번 범위에서 빼죠" followed by the PL's "환불 승인자는 아직 몰라요" is no 뺀 것.
 
    Leave out every token, password, API key, secret, connection detail (an address with a login in it, a connection
    string, a host with its account) and personal data (phone numbers, email addresses, home addresses, ID or account
@@ -109,22 +122,27 @@ project's (step 2). A plan started by mistake is stopped with [취소] on its pl
    <the request, exactly as sent>
    ```
 
-   With 직접 수행 (`"direct":true`) the 프로젝트 line ends with ` · 직접 수행`. Then say that the PL's Office now
-   splits the work and the first repo's kit session starts by itself, and that the PL answers the kit on the plan page,
-   or here ("허브 기획 어떻게 됐어?").
+   When it printed `"already":true` (the Hub already has a plan from this same request, also when that plan is
+   finished), the first line is `허브에 이미 같은 기획이 있습니다.` in place of `허브에 기획을 시작했습니다.`, and the
+   rest as above. With 직접 수행 (`"direct":true`) the 프로젝트 line ends with ` · 직접 수행`. Then, for a plan just
+   started, say that the PL's Office now splits the work and the first repo's kit session starts by itself, and that
+   the PL answers the kit on the plan page, or here ("허브 기획 어떻게 됐어?"). For a plan already there, say that the
+   PL sees where it is on its plan page, or here.
 
 The same request sent again (same project, title, text and 직접 수행) answers the first plan with `"already":true` and
 makes no second one; after a cancelled plan it starts a new one. So when a start gives no answer (`HUB_UNREACHABLE`, or
 the run broke off), run exactly the same command again, with the same title, project, `--direct` and text, and tell
-the PL the plan as in step 4. A changed text is a new plan.
+the PL the plan as in step 4 (with `허브에 이미 같은 기획이 있습니다.` when the first run had started it). A changed
+text is a new plan.
 
 ## Show the PL's plans ("허브 기획 어떻게 됐어?")
 
 Run `~/.pazmo/bin/pazmo-office team plan status`. It prints `{"plans":[…]}`: the PL's plans in progress (and done ones
 whose merge failed), the one changed last first, at most 20. Each plan has `title`, `url`, `project.name`, `direct`,
-`macName` (the Mac it was started from, null for the web), `word` (what its board card says: 나누기 대기, 나누기 확인,
-시작 대기, kit 대화, 계획 승인 대기, 만들고 확인, 최종 리뷰, 멈춤, 머지 실패 …), `repo` (the repo it is at, or null)
-and `waiting`: one entry per repo share that waits on the PL's word, with
+`macName` (the Mac it was started from, null for the web), `state` (`proposed` while it waits at 나누기 확인 for the
+PL's [이대로 시작]; else `splitting`, `running`, `failed` or `done`), `word` (what its board card says: 나누기 대기,
+나누기 확인, 시작 대기, kit 대화, 계획 승인 대기, 만들고 확인, 최종 리뷰, 멈춤, 머지 실패 …), `repo` (the repo it is
+at, or null) and `waiting`: one entry per repo share that waits on the PL's word, with
 
 - `shareId`, `turn`, `repo`, `stage`;
 - `actions`: `send` (the PL may answer the kit), `approve` (계획 승인), `review` (the final review call);
@@ -136,13 +154,28 @@ Tell the PL, for each plan: its title, its address and its state (`word`, with `
 `waiting` entry, name its repo and show, in full and unchanged (no summary, no shortening, no translation): the kit's
 `messages`, the `plan` text when there is one, the `review` text when there is one. Then say what the PL can answer
 there: their answer to the kit (`send`); "승인" for this plan (`approve`); "수락", "고쳐서 수락: <고칠 점>" or "방향이
-다름: <이유>" (`review`). When no plan has a `waiting` entry (also when there is no plan), say
-`지금 PL의 답을 기다리는 것이 없습니다.` first and in these words, as its own line: not `PL님의`, not another ending,
-not a sentence of your own. Then the plans as above.
+다름: <이유>" (`review`).
 
-A plan at 나누기 확인 (one started from the web's 새 Story waits there for the PL's [이대로 시작]), 멈춤 or 머지 실패
-needs the PL on its plan page ([이대로 시작], 다시 시도, 다시 하기): say so with its address. There is no command for
-those, and you never do them for the PL.
+A plan at 나누기 확인 (`state` is `proposed`) has no `waiting` entry: it waits for the PL to confirm the repo split
+with [이대로 시작] on its plan page, not for a word you can send. A plan started from the web's 새 Story waits there,
+and so does one started here whose split names a repo the PL no longer owns. With each such plan, say this line, its
+title and address filled in:
+
+```text
+<title>: 레포 나누기 제안이 나왔습니다. 기획 화면에서 확인하고 [이대로 시작]을 누르세요. <url>
+```
+
+When no plan has a `waiting` entry (also when there is no plan):
+
+- and a plan is at 나누기 확인: those lines come first, in place of `지금 PL의 답을 기다리는 것이 없습니다.`, which you
+  do not say then;
+- else say `지금 PL의 답을 기다리는 것이 없습니다.` first and in these words, as its own line: not `PL님의`, not
+  another ending, not a sentence of your own.
+
+Then the plans as above.
+
+A plan at 멈춤 or 머지 실패 needs the PL on its plan page (다시 시도, 다시 하기): say so with its address. There is no
+command for [이대로 시작], 다시 시도 or 다시 하기, and you never do them for the PL.
 
 Keep each shown entry's `shareId`, `turn` and `plan.hash`: the PL's word goes to exactly what you showed.
 
@@ -207,14 +240,15 @@ when nothing in that plan waits for the kind of word the PL said (a "수락" whi
 - Send an answer, 계획 승인 or final review call the PL did not say, or change the PL's words.
 - Press [이대로 시작], 다시 하기, 다시 시도 or [취소] for the PL; those are the PL's, on the plan page.
 - Put a token, password, key, connection detail or personal data in the request.
+- Put a suggestion of yours that the PL did not plainly say yes to under 정한 것 or 뺀 것.
 - Install the kit or run its `/story` on this Mac for a Hub plan.
 - Reach the Hub any other way than this command for these steps.
 - Run `team upload` for "허브에 올려줘", also when the Hub cannot start a kit plan.
 
 ## Errors
 
-Pass on the `error` sentence as it is: it says what is wrong and how to go on. When a start is refused, nothing was
-made on the Hub.
+Pass on the `error` sentence as it is: it says what is wrong and how to go on. Your own words around it are in the
+PL's language (see Talking to the PL). When a start is refused, nothing was made on the Hub.
 
 | Code | What is wrong | What you do |
 |---|---|---|

@@ -14,6 +14,7 @@ import { locate } from "../src/cli/project.ts";
 import { planFromMac } from "../src/cli/container-team.ts";
 import { KitPlanBoard } from "../src/hub/kit-plan-store.ts";
 import { KIT_PLAN_CHANGED } from "../src/hub/kit-plan-protocol.ts";
+import { kitCardAsks } from "../src/hub/kit-plan-pages.ts";
 import { writeLinkConfig } from "../src/runtime/hub-link.ts";
 import { writeMacLink } from "../src/team/mac.ts";
 import { addTeamRepo } from "../src/team/registry.ts";
@@ -474,4 +475,50 @@ test("T4, S4b, E1–E4, E6, E10–E13, H2: the guide makes \"허브에 올려줘
     "- Install the kit or run its `/story` on this Mac for a Hub plan.",
   ])
     said(never);
+});
+
+test("T8, E4, E5, E6, E10: the guide's changes from the final review: E10's line for a plan at 나누기 확인, told by what status says of it; E5's first line for the same plan; claude's own words in the PL's language; 정한 것 and 뺀 것 only from the PL", async (t) => {
+  const w = await world(t);
+  const text = readFileSync(guide, "utf8");
+  const flat = (s) => s.replace(/\s+/g, " ");
+  const said = (part) => assert.ok(flat(text).includes(flat(part)), `the guide says ${part}`);
+
+  // E10: a plan at 나누기 확인 (here one from the web's 새 Story) waits on no word: status has no `waiting` entry for it,
+  // and says it by its state and board word, with its address.
+  const web = w.kitPlans.createPlan(w.pl, { projectId: w.projectId, title: "웹 기획", intent: "쿠폰 화면을 바꿉니다.", direct: false }).planId;
+  const plLink = w.store.link(w.token);
+  const split = w.kitPlans.splitNext(plLink, H);
+  w.kitPlans.splitResult(plLink, H, web, split.leaseId, split.revision, { kind: "proposal", shares: [{ repoId: w.repos["app-fe"], text: "쿠폰 화면" }] });
+  const { plans } = await w.plan("status");
+  assert.deepEqual(plans.map((p) => [p.id, p.title, p.state, p.word, p.url, p.waiting]), [[web, "웹 기획", "proposed", "나누기 확인", `${w.h.hub.url}/plans/${web}`, []]]);
+  said("`state` (`proposed` while it waits at 나누기 확인 for the PL's [이대로 시작]");
+  // The guide's line for it is the board's own 확인할 것 sentence for that plan, between its title and address.
+  const [ask] = kitCardAsks(w.plans().find((p) => p.id === web));
+  assert.equal(ask.word, "나누기 확인");
+  said(`<title>: ${ask.why} <url>`);
+  // That line in place of E10's sentence when nothing else waits; the sentence when nothing waits at all.
+  said("- and a plan is at 나누기 확인: those lines come first, in place of `지금 PL의 답을 기다리는 것이 없습니다.`, which you do not say then;");
+  said("- else say `지금 PL의 답을 기다리는 것이 없습니다.` first and in these words, as its own line");
+  said("A plan at 멈춤 or 머지 실패 needs the PL on its plan page (다시 시도, 다시 하기): say so with its address.");
+
+  // E5: the same request again is the first plan (`already`), and claude's first line says so, also after a lost answer.
+  const first = await w.plan("start", { title: "쿠폰 발급" }, INTENT);
+  assert.deepEqual(await w.plan("start", { title: "쿠폰 발급" }, INTENT), { ...first, already: true });
+  said("When it printed `\"already\":true` (the Hub already has a plan from this same request, also when that plan is finished), the first line is `허브에 이미 같은 기획이 있습니다.` in place of `허브에 기획을 시작했습니다.`, and the rest as above.");
+  said("tell the PL the plan as in step 4 (with `허브에 이미 같은 기획이 있습니다.` when the first run had started it)");
+
+  // E4: the Hub's sentences and the guide's own lines word for word; claude's own words around them in the PL's language.
+  said("## Talking to the PL\n\nTalk to the PL in the language the PL uses in this conversation.");
+  said("what the command prints for the PL (the Hub's `error` sentence of a refusal;");
+  for (const line of ["허브에 기획을 시작했습니다.", "지금 PL의 답을 기다리는 것이 없습니다.", "보냈습니다.", KIT_PLAN_CHANGED]) said(`\`${line}\``);
+  said("Your own words around them (what happened, how to go on, a question) are in the PL's language");
+  said("Pass on the `error` sentence as it is: it says what is wrong and how to go on. Your own words around it are in the PL's language (see Talking to the PL).");
+
+  // E6: 정한 것 is what the PL decided, 뺀 것 only what the PL said to leave out; a suggestion of claude's the PL did not
+  // plainly say yes to is in neither.
+  said("- 정한 것: what the PL decided in the conversation, in the PL's own words or by plainly saying yes to a suggestion.");
+  said("- 뺀 것: only what the PL said to leave out of the work (not what you leave out of this text).");
+  said("A suggestion of yours (to decide something, or to leave something out) goes into neither 정한 것 nor 뺀 것 unless the PL plainly said yes to it.");
+  said("- Put a suggestion of yours that the PL did not plainly say yes to under 정한 것 or 뺀 것.");
+  assert.doesNotMatch(flat(text), /정한 것: what the conversation decided|뺀 것: what the conversation decided/);
 });
