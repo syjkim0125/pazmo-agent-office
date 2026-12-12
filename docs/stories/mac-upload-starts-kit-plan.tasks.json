@@ -15,15 +15,15 @@
       "rounds": 0
     },
     "E4": {
-      "status": "passed",
+      "status": "todo",
       "rounds": 0
     },
     "E5": {
-      "status": "passed",
+      "status": "todo",
       "rounds": 0
     },
     "E6": {
-      "status": "passed",
+      "status": "todo",
       "rounds": 0
     },
     "E7": {
@@ -35,11 +35,11 @@
       "rounds": 0
     },
     "E9": {
-      "status": "passed",
+      "status": "todo",
       "rounds": 0
     },
     "E10": {
-      "status": "passed",
+      "status": "todo",
       "rounds": 1
     },
     "E11": {
@@ -157,6 +157,28 @@
         "cfeb59fe12a797c8dce6b02dcd7c218932979613"
       ],
       "note": "Serves only Unchanged; the full run passed every Unchanged check."
+    },
+    {
+      "id": "T7",
+      "title": "F2 (b): the login refresh writes a file only when its sha256 matches what the Hub says over HTTPS; an append-only record of each replacement",
+      "serves": [
+        "E9",
+        "E6"
+      ],
+      "status": "todo",
+      "commits": []
+    },
+    {
+      "id": "T8",
+      "title": "Guide changes from the final review: E10's sentence when only 나누기 확인 waits; E5's first line for the same plan; claude's own words in the PL's language (E4); 뺀 것 only what the PL said to leave out (E6)",
+      "serves": [
+        "E4",
+        "E5",
+        "E6",
+        "E10"
+      ],
+      "status": "todo",
+      "commits": []
     }
   ]
 }
