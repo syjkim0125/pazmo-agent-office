@@ -36,7 +36,7 @@
     },
     "E9": {
       "status": "passed",
-      "rounds": 0
+      "rounds": 1
     },
     "E10": {
       "status": "passed",
@@ -165,12 +165,12 @@
         "E9",
         "E6"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "fe5be24c5f7bdefc4d08c2d68da100a4f5fd168b",
         "2c985eb"
       ],
-      "note": "Round 2 run (qa-runner, Fix: yes): E9 86 PASS and E6 15 PASS on the script (aa6a11c). Review fix 2c985eb: a file not received or not vouched for by the Hub is looked at again at the next look (a network to the Hub that comes up after the Office); E9 to rerun."
+      "note": "Round 2 run (qa-runner, Fix: yes): E9 86 PASS and E6 15 PASS on the script (aa6a11c). Review fix 2c985eb (a file not received or not vouched for is looked at again at the next look); rerun of the E9 phase (qa-runner, Fix: no): 126 PASS, 0 FAIL, including home.e (the Hub reachable only from the third look)."
     },
     {
       "id": "T8",
