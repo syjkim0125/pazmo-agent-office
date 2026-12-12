@@ -32,17 +32,22 @@ set -u
 #        web  started on the web's 새 Story (POST /projects/<id>/plans)
 #      The checks then run `team plan` through the Mac command, and play the PL's app-be Office (kit-share-next,
 #      kit-share-report, kit-share-merged on its link) between them.
-#   --serve: Hubs 2 and 3 with their test data, without the checks; prints the address, the sessions' files, the test
-#   home and the Office data folders, and keeps Hub 3 running until stopped.
+#   --serve: Hubs 2 and 3 with their test data, without the checks; prints the address, the PL's sign-in proxy (for a
+#   browser), the sessions' files, the test home and the Office data folders, and keeps Hub 3 running until stopped.
+#   QA_SERVE_AT=oldhub or nokit with --serve keeps Hub 1 (the base commit's) or Hub 2 (no kit yet) running instead, with
+#   its test data, for the PL's claude to meet E4's 옛 허브 or kit 없음.
 # Needs an agent: E1, E2, E3, E4, E6, E10, E11, E12, E13 (what the PL's claude says and sends in the conversation, run
-#   with --serve and the guide in the test home)
+#   with --serve and the guide in the test home), quality: keyboard, quality: narrow (a browser on the proxy --serve
+#   prints)
 # Test passwords are random, kept in the temp folder and never printed; the link tokens stay in mode 600 files.
 cd "$(git rev-parse --show-toplevel)" || exit 1
 ROOT=$(pwd)
 T=$(mktemp -d) || exit 1
 T=$(cd "$T" && pwd -P) || exit 1
 APP_PID=""
-cleanup() { if [ -n "$APP_PID" ]; then pkill -P "$APP_PID" 2>/dev/null; kill "$APP_PID" 2>/dev/null; fi; rm -rf "${T:?}"; }
+PROXY_PID=""
+cleanup() { if [ -n "$PROXY_PID" ]; then kill "$PROXY_PID" 2>/dev/null; fi
+  if [ -n "$APP_PID" ]; then pkill -P "$APP_PID" 2>/dev/null; kill "$APP_PID" 2>/dev/null; fi; rm -rf "${T:?}"; }
 trap cleanup EXIT
 export PATH="$HOME/.nvm/versions/node/v24.19.0/bin:/opt/homebrew/opt/node@24/bin:$PATH"
 MODE="${1:-}"
@@ -331,10 +336,39 @@ stop_hub() { local port="$1" _
   for _ in $(seq 1 30); do lsof -ti "tcp:$port" >/dev/null 2>&1 || return 0; sleep 1; done
   echo "FAIL setup: the Hub on port $port did not stop"; exit 2; }
 checks() { BASE_URL="$1" HUB_CA="$2" QA_STATE="$3" QA_PHASE="$4" E5_OFFICE="$5" QA_HOME="$T/home" QA_BREW="$T/brew" \
-  QA_OFFICE2="$T/office2" QA_CLONE="$T/pl/app-be" QA_FIXTURE="$T/fixture.sh" bash qa/mac-upload-starts-kit-plan.sh || status=1; }
+  QA_OFFICE2="$T/office2" QA_CLONE="$T/pl/app-be" QA_FIXTURE="$T/fixture.sh" QA_PROXY="${QA_PROXY:-}" bash qa/mac-upload-starts-kit-plan.sh || status=1; }
+# proxy_start <Hub base URL> <its CA> <session file>: a local HTTP proxy that signs a browser (or the pinned axe CLI) in
+# as that session on the Hub, which has its own CA; QA_PROXY is its address. GET and POST pass through, a POST's Origin
+# set to the Hub's own; the Hub's cookies are not passed back.
+proxy_start() { : >"$T/proxy.port"
+  node -e '
+const https = require("https"), http = require("http"), fs = require("fs");
+const [base, caFile, sess, portFile] = process.argv.slice(1);
+const up = new URL(base), ca = fs.readFileSync(caFile, "utf8"), cookie = "pazmo_hub=" + fs.readFileSync(sess, "utf8").trim();
+const s = http.createServer((q, r) => {
+  const h = { ...q.headers, host: up.host, cookie };
+  if (q.headers.origin) h.origin = up.origin;
+  const o = https.request({ host: up.hostname, port: up.port, path: q.url, method: q.method, headers: h, ca }, (u) => {
+    const hs = { ...u.headers }; delete hs["set-cookie"]; r.writeHead(u.statusCode, hs); u.pipe(r); });
+  o.on("error", () => { r.writeHead(502); r.end(); });
+  q.pipe(o);
+});
+s.listen(0, "127.0.0.1", () => fs.writeFileSync(portFile, String(s.address().port)));
+process.on("SIGTERM", () => process.exit(0));' "$1" "$2" "$3" "$T/proxy.port" 2>"$T/proxy.log" &
+  PROXY_PID=$!
+  local _; for _ in $(seq 1 40); do [ -s "$T/proxy.port" ] && break; sleep 0.25; done
+  [ -s "$T/proxy.port" ] || { echo "FAIL setup: the sign-in proxy did not start: $(head -c 300 "$T/proxy.log")"; exit 2; }
+  QA_PROXY="http://127.0.0.1:$(cat "$T/proxy.port")"; }
+proxy_stop() { if [ -n "$PROXY_PID" ]; then kill "$PROXY_PID" 2>/dev/null; wait "$PROXY_PID" 2>/dev/null; PROXY_PID=""; fi; QA_PROXY=""; }
+# serve_here <what>: --serve with QA_SERVE_AT: prints where things are and keeps this Hub running until stopped.
+serve_here() { proxy_start "$FX_URL" "$FX_CA" "$FX_STATE/session.pl"
+  echo "Serving $FX_URL (CA $FX_CA): $1"
+  echo "  PL qa-pl@example.test in a browser (signed in): $QA_PROXY/board; session file $FX_STATE/session.pl"
+  echo "  the test home (HOME for the PL's claude): $T/home, with PAZMO_BREW_PREFIX=$T/brew QA_ROOT=$ROOT QA_OFFICE=$2"
+  wait "$APP_PID"; exit 0; }
 
-# ---- 1. The base commit's Hub (E4: 옛 허브), checks only.
-if [ "$MODE" != --serve ]; then
+# ---- 1. The base commit's Hub (E4: 옛 허브), checks only (or served with QA_SERVE_AT=oldhub).
+if [ "$MODE" != --serve ] || [ "${QA_SERVE_AT:-}" = oldhub ]; then
   mkdir -p "$T/old/src" "$T/old/hub" "$T/old/state" "$T/old/office" && chmod 700 "$T/old/state" "$T/old/office" || exit 2
   git archive "$OLD_COMMIT" | tar -x -C "$T/old/src" && ln -s "$ROOT/node_modules" "$T/old/src/node_modules" \
     || { echo "FAIL setup: the base commit's Hub"; exit 2; }
@@ -345,6 +379,7 @@ if [ "$MODE" != --serve ]; then
   node bin/pazmo-office.mjs team add --project "$T/pl/app-be" --data-dir "$T/old/office" >"$T/old/state/team-add.log" 2>&1 \
     || { echo "FAIL setup: team add: $(tail -1 "$T/old/state/team-add.log")"; exit 2; }
   fixture office office "$T/old/office" "$T/pl/app-be"
+  [ "$MODE" = --serve ] && serve_here "the base commit's Hub (E4: 옛 허브)" "$T/old/office"
   checks "$FX_URL" "$FX_CA" "$T/old/state" oldhub "$T/old/office"
   stop_hub "$OLD_PORT"
 fi
@@ -361,6 +396,7 @@ for o in office office2; do
 done
 fixture office office "$T/office" "$T/pl/app-be"
 printf '#!/usr/bin/env bash\nset -u\nHUB_CA=%q node %q %q %q %q "$@"\n' "$CA" "$T/fixture.mjs" "$ROOT" "$BASE_URL" "$T/state" >"$T/fixture.sh"
+[ "$MODE" = --serve ] && [ "${QA_SERVE_AT:-}" = nokit ] && serve_here "this branch's Hub before it has a kit (E4: kit 없음)" "$T/office"
 [ "$MODE" = --serve ] || checks "$BASE_URL" "$CA" "$T/state" nokit "$T/office"
 stop_hub "$PORT"
 
@@ -377,9 +413,11 @@ kit_ok=""; for _ in $(seq 1 40); do HUB_CA="$CA" node "$T/fixture.mjs" "$ROOT" "
 [ -n "$kit_ok" ] || { echo "FAIL setup: the Hub never showed its kit version"; tail -5 "$T/hub2.log"; exit 2; }
 fixture mac mac
 fixture web web
+proxy_start "$BASE_URL" "$CA" "$T/state/session.pl"
 
 if [ "$MODE" = --serve ]; then
   echo "Serving $BASE_URL (CA $CA); plans /plans/$(cat "$T/state/plan.mac") (Mac) and /plans/$(cat "$T/state/plan.web") (web)"
+  echo "  PL qa-pl@example.test in a browser (signed in): $QA_PROXY/board"
   echo "  PL qa-pl@example.test: session in $T/state/session.pl; QA 팀원 qa-member@example.test: $T/state/session.member (cookie pazmo_hub)"
   echo "  the PL's Mac Office data folder (team plan --data-dir): $T/office; a newer Mac's: $T/office2 (fixture: bash $T/fixture.sh mac2 $T/office2 $T/pl/app-be)"
   echo "  the test home (HOME for the PL's claude): $T/home, with PAZMO_BREW_PREFIX=$T/brew QA_ROOT=$ROOT QA_OFFICE=$T/office"
@@ -387,7 +425,7 @@ if [ "$MODE" = --serve ]; then
   wait "$APP_PID"; exit 0
 fi
 checks "$BASE_URL" "$CA" "$T/state" main "$T/office"
-cleanup; APP_PID=""; trap - EXIT
+cleanup; APP_PID=""; PROXY_PID=""; trap - EXIT
 pid=$(lsof -ti "tcp:$PORT" 2>/dev/null | head -1)
 echo "Left running: ${pid:+$pid $PORT}${pid:-none}"
 exit $status

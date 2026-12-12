@@ -10,8 +10,11 @@ set -u
 # QA_PHASE (default main) says which Hub this is:
 #   oldhub  the base commit's Hub (no kit plan routes for a Mac): E4's 옛 허브
 #   nokit   this branch's Hub before it got a kit: E4's kit 없음
-#   main    this branch's Hub with its kit: E7, E8, E5, then E1, E2, E10–E13, E3, E4 and E6
-#   login   no Hub: E9, a login on two test Macs that ran this version's install line (see the phase below)
+#   main    this branch's Hub with its kit: E7, E8, E5, then E1, E2, E10–E13, E3, E4 and E6, the Unchanged items (새 Story
+#           and a web plan's 이대로 시작, team upload's kit 0.5 refusal, team finish's guide) and [quality: a11y-scan] of
+#           /board and the plan pages, through QA_PROXY=<a local proxy that signs in as the PL> (SKIP without it)
+#   login   no Hub: E9, a login on two test Macs that ran this version's install line (see the phase below), and the
+#           Unchanged item on what the Mac's claude gets
 # E5_OFFICE is this Mac's Office data folder as `mac connect` leaves it (the Mac link of "QA 맥북", app-be registered and
 # linked). The PL's claude runs the Mac's `~/.pazmo/bin/pazmo-office team plan …`: these checks run the same command, in
 # the test home QA_HOME whose Office VM docker (QA_BREW/bin/docker) hands `container plan` to this repository's Office
@@ -133,6 +136,13 @@ if [ "$QA_PHASE" = login ]; then
   if kill -0 "${LOGIN_PIDS##* }" 2>/dev/null; then pass E9 "home.a's login script still runs after it replaced itself"; else fail E9 "home.a's login script stopped after it replaced itself"; fi
   lacks E9 "home.a's login log" "$(cat "$H/.pazmo/office-start.log")" "rror"
   stop_logins
+  # Unchanged: the Mac's claude gets nothing installed; what this work adds is the pazmo-hub-upload guide's text and one
+  # command of ~/.pazmo/bin/pazmo-office (team plan).
+  same Unchanged "home.a's files under ~/.claude after the install line and the login" \
+    "$(cd "$H/.claude" && find . \( -type f -o -type l \) | LC_ALL=C sort | tr '\n' ' ')" \
+    "./skills/pazmo-hub-finish/.pazmo-managed ./skills/pazmo-hub-finish/SKILL.md ./skills/pazmo-hub-upload/.pazmo-managed ./skills/pazmo-hub-upload/SKILL.md "
+  same Unchanged "the team commands of this version's ~/.pazmo/bin/pazmo-office" \
+    "$(awk '/^  team\)$/ { t = 1; next } t && /^    esac$/ { exit } t' "$X/this/mac-command" | grep -oE '^      [a-z]+\)' | tr -d ' )' | tr '\n' ' ')" "upload finish plan "
 
   # -- home.b: the Mac was off while the Hub moved; the PL changed the upload guide. At the login the Office comes on
   # this version, then follows the Hub to the next one (the Office's own update, which the stand-in plays by switching
@@ -585,5 +595,74 @@ r=$(mc "$QA_OFFICE2" team plan answer --share "$E2_S" --turn 2 --text - <<<"$NEW
 same E6 "team plan answer on the PL's current Mac (exit, ok)" "$(rcof "$r") $(jv "$(outof "$r")" j.ok)" "0 true"
 same E6 "the PL's words in the E2 plan's app-be box" "$(plsaid "$(box "$(get "$PL" "/plans/$E2_PLAN" E6)" "$E2_S")" | tr '\n' ';')" \
   "PL $PL_NAME · 답 | 웹에서 먼저 답합니다.;PL $PL_NAME · 답 · Mac QA 맥북 2에서 | $NEW_MAC_WORDS;"
+
+# ---- Unchanged: the Hub web's 새 Story page and its button "기획 시작".
+PROJECT_ID=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).project)' "$QA_STATE/state.json")
+ns=$(get "$PL" "/projects/$PROJECT_ID/new-story" Unchanged)
+has Unchanged "the Hub web's 새 Story page (PL)" "$ns" "<button>기획 시작</button>"
+has Unchanged "the Hub web's 새 Story form" "$ns" "<form method=\"post\" action=\"/projects/$PROJECT_ID/plans\">"
+# Unchanged: a plan started on the web goes on as before: the PL's 이대로 시작 (the form as the page has it) starts share 1.
+# form_body <html> <action>: what a browser sends for the form with that action (checked boxes only).
+form_body() { node -e '
+  const html = require("fs").readFileSync(0, "utf8"), action = process.argv[1];
+  const dec = (s) => s.replace(/&#(\d+);/g, (_, n) => String.fromCharCode(n)).replace(/&quot;/g, "\"").replace(/&#39;/g, "\x27").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  const at = html.indexOf(`<form method="post" action="${action}">`);
+  if (at < 0) process.exit(1);
+  const form = html.slice(at, html.indexOf("</form>", at));
+  const p = new URLSearchParams();
+  for (const m of form.matchAll(/<input\b([^>]*)>|<textarea\b([^>]*)>([\s\S]*?)<\/textarea>/g)) {
+    const attrs = m[1] ?? m[2];
+    const a = (n) => { const r = new RegExp(`\\s${n}="([^"]*)"`).exec(attrs); return r ? dec(r[1]) : null; };
+    const name = a("name");
+    if (!name) continue;
+    if (m[1] === undefined) { p.append(name, dec(m[3]).replace(/^\n/, "")); continue; }
+    const type = a("type") ?? "text";
+    if ((type === "checkbox" || type === "radio") && !/\schecked\b/.test(attrs)) continue;
+    p.append(name, a("value") ?? (type === "checkbox" ? "on" : ""));
+  }
+  console.log(p.toString());' "$2" <<<"$1"; }
+web=$(get "$PL" "/plans/$WEB_PLAN" Unchanged)
+if body=$(form_body "$web" "/plans/$WEB_PLAN/confirm"); then
+  code=$(curl -sS --max-time 15 --cacert "$HUB_CA" -o /dev/null -w '%{http_code}' -H "Cookie: pazmo_hub=$PL" -H "Origin: $BASE_URL" \
+    --data "$body" "$BASE_URL/plans/$WEB_PLAN/confirm")
+  same Unchanged "the PL's 이대로 시작 on the web plan (status)" "$code" "303"
+else fail Unchanged "the web plan page has no 이대로 시작 form"; fi
+web=$(get "$PL" "/plans/$WEB_PLAN" Unchanged)
+same Unchanged "the web plan's current step after 이대로 시작" "$(stepnow "$web")" "레포별 kit 진행"
+has Unchanged "the web plan's head after 이대로 시작" "$(text "$web")" "진행 중 1. app-be 레포 몫을 진행하고 있습니다."
+same Unchanged "the web plan's split start record (the PL's 이대로 시작)" \
+  "$(sqlite3 -readonly "file:$(dirname "$HUB_CA")/../hub.sqlite?mode=ro" "SELECT kind FROM hub_kit_plan_events WHERE plan_id='$WEB_PLAN' AND kind IN ('split_started','split_confirmed') ORDER BY rowid" 2>&1 | tr '\n' ' ')" "split_confirmed "
+
+# ---- Unchanged: team upload's behaviour and its refusal of a kit 0.5 Story, run by hand on the PL's current Mac.
+KIT_STORY_FILE="$QA_STATE/kit-story.md"
+printf '%s\n' "# Epic: QA kit 0.5 Story (Unchanged)" "" "## What the person will see" "- E1. 카드로 결제합니다." "" "---" "Status: Approved" >"$KIT_STORY_FILE"
+printf '{"project":"%s","risk":"normal","repos":[],"tasks":[]}\n' "$PROJECT" >"$QA_STATE/kit-story.tasks.json"
+out=$(node "$ROOT/bin/pazmo-office.mjs" team upload --data-dir "$QA_OFFICE2" --story "$KIT_STORY_FILE" --tasks "$QA_STATE/kit-story.tasks.json" 2>&1); rc=$?
+same Unchanged "team upload of a kit 0.5 Story (exit, code)" "$rc $(jv "$out" j.code)" "1 UPLOAD_STORY"
+has Unchanged "its sentence" "$(jv "$out" j.error)" "kit 0.5 Story는 허브 웹의 새 Story에서 시작하세요."
+lacks Unchanged "/board (PL) after it" "$(get "$PL" /board Unchanged)" "QA kit 0.5 Story"
+r=$(mc "$QA_OFFICE2" team upload --guide)
+has Unchanged "~/.pazmo/bin/pazmo-office team upload --guide (its Task file format)" "$(outof "$r")" "### Task file"
+# Unchanged: team finish and its guide pazmo-hub-finish, as the base commit has them.
+r=$(mc "$QA_OFFICE2" team finish --guide)
+if [ "$(rcof "$r")" = 0 ] && [ "$(outof "$r")" = "$(git -C "$ROOT" show e8c50f799e2bab63be6f57f83411306271fa3ebe:skills/pazmo-hub-finish/SKILL.md)" ]; then
+  pass Unchanged "~/.pazmo/bin/pazmo-office team finish --guide is the base commit's pazmo-hub-finish guide, byte for byte"
+else fail Unchanged "~/.pazmo/bin/pazmo-office team finish --guide differs from the base commit's guide (exit $(rcof "$r"))"; fi
+
+# ---- [quality: a11y-scan] /board and the plan pages E8 and E12 reach, as the PL sees them, through the run's sign-in
+# proxy (QA_PROXY: the pinned axe CLI opens a URL with no session and does not know the Hub's own CA).
+chrome="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"; command -v google-chrome >/dev/null && chrome=google-chrome
+major=$("$chrome" --version 2>/dev/null | grep -oE '[0-9]+' | head -1)
+AXE_OUT=$(mktemp) || exit 1
+for path in /board "/plans/$E1_PLAN" "/plans/$E2_PLAN"; do
+  if [ -z "${QA_PROXY:-}" ]; then echo "SKIP quality:a11y-scan $path: no sign-in proxy (QA_PROXY)"; continue; fi
+  if [ -z "$major" ]; then echo "SKIP quality:a11y-scan $path: no Chrome"; continue; fi
+  npx -y -p "chromedriver@$major" -p @axe-core/cli@4.14.0 -c "axe \"$QA_PROXY$path\" --chromedriver-path \"\$(command -v chromedriver)\" --tags wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa --exit" >"$AXE_OUT" 2>&1; code=$?
+  if [ "$code" = 0 ] && grep -q '0 violations found' "$AXE_OUT"; then pass quality:a11y-scan "$path: 0 violations found"
+  elif grep -qE 'Violation of|violations? found' "$AXE_OUT"; then
+    fail quality:a11y-scan "$path: $(grep -oE 'Violation of "[^"]+" with [0-9]+ occurrences' "$AXE_OUT" | sed -E 's/Violation of "([^"]+)" with ([0-9]+) occurrences/\1 x\2/' | paste -sd, -)"
+  else echo "SKIP quality:a11y-scan $path: the scan did not start: $(grep -m1 -iE 'error|cannot|unable' "$AXE_OUT" | head -c 200)"; fi
+done
+rm -f "$AXE_OUT"
 
 exit $failed
