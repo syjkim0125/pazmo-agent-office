@@ -75,31 +75,31 @@ PL의 claude는 출력된 값으로, 빈 폴더에서
 - D14 (Status: changed, F2 (b)의 답대로). 로그인 때 Office 이미지가 낸 Mac 명령·로그인 스크립트·두 안내를, 허브가
   HTTPS로 알려 준 sha256과 같을 때만 놓기로 정함 (이미지만 믿기, 로그인 때는 안내만, 허브에서 파일 자체 받기 대신).
   틀렸다면 로그인 뒤 파일이 바뀌었는데 `~/.pazmo/mac-files.log`에 그 파일의 "같아 씁니다" 줄이 없음. 확인: 해 보기
-  13번.   유지 / 바꾸기
+  13번.   유지
 - D16 (새 결정). 허브가 `GET /mac-files.sha256?name=…&launchctl=…`를 로그인 없이 열고(설치 한 줄이 없는 허브는 404),
   로그인 스크립트는 설치 한 줄이 적은 허브 주소로 `curl --proto =https`(리다이렉트 없음)로 묻기로 정함 (이미지에게
   합 묻기, Mac이 파일을 보내 판정받기, 서명 키, Office 컨테이너가 아는 허브 주소 대신). 틀렸다면 설치 한 줄이 보이는
-  허브에서 그 주소가 해시 네 줄 말고 다른 것을 답함. 확인: 해 보기 13번.   유지 / 바꾸기
+  허브에서 그 주소가 해시 네 줄 말고 다른 것을 답함. 확인: 해 보기 13번.   유지
 - D15 (이 판에서 넓힘). 로그인 뒤 30분 동안 1분마다 보면서, 이미지에서 받지 못했거나 허브가 sha256을 알려 주지 못한
   파일은 다음 1분에 다시 보기로 정함 (이미지마다 한 번만 보기 대신: 코드 리뷰 지적). 허브를 옛 버전으로 되돌리면 그
   이미지에는 Mac 명령과 스크립트를 30번 묻고 `office-start.log`에 같은 줄이 되풀이됨. 틀렸다면 로그인 몇 분 뒤 VPN이
-  붙는 Mac의 그 로그인 기록이 "알려 주지 않아" 줄뿐임. 확인: 해 보기 13번(home.e).   유지 / 바꾸기
+  붙는 Mac의 그 로그인 기록이 "알려 주지 않아" 줄뿐임. 확인: 해 보기 13번(home.e).   유지
 - D17 (새 결정). 기록 파일을 `~/.pazmo/mac-files.log`에 파일마다 한 줄(UTC 시각, 파일, 한 일, 이미지의 합, 허브의 합,
   이미지)로, 파일을 쓰기 전에 이어 쓰고, 시작 스크립트·Mac 명령·설치 한 줄 누구도 자르거나 지우지 않기로 정함. "알려
   주지 않아"는 한 번의 로그인에서 이미지·파일마다 한 줄 (`office-start.log`만, 확인마다 한 줄, 크기 제한 대신). 틀렸다면
-  `mac disconnect` 뒤 그 파일이 줄었거나 없음. 확인: 해 보기 13번.   유지 / 바꾸기
+  `mac disconnect` 뒤 그 파일이 줄었거나 없음. 확인: 해 보기 13번.   유지
 - D18 (새 결정). 나누기 확인을 기다리는 기획은 허브 요약의 `state: "proposed"`로 알아보고, 보드의 확인할 것 문장 "<제목>:
   레포 나누기 제안이 나왔습니다. 기획 화면에서 확인하고 [이대로 시작]을 누르세요. <주소>"로 말하며, 기다리는 답이 없으면
   그 줄이 "지금 PL의 답을 기다리는 것이 없습니다." 자리에 먼저 오기로 정함 (허브 요약에 새 칸, claude 자기 문장 대신).
   멈춤·머지 실패만 있을 때는 전처럼 그 문장 뒤 주소. 틀렸다면 나누기 확인만 남은 때 "지금 PL의 답을 기다리는 것이
-  없습니다."가 나오거나 주소가 없음. 확인: 해 보기 8번.   유지 / 바꾸기
+  없습니다."가 나오거나 주소가 없음. 확인: 해 보기 8번.   유지
 - D19 (새 결정). 정한 것은 PL이 정한 것(PL의 말로, 또는 claude의 제안에 PL이 분명히 "네"), 뺀 것은 PL이 빼자고 한
   것만, PL이 분명히 받지 않은 claude의 제안은 어디에도 넣지 않기로 정함 (PL이 "네"한 제안도 넣지 않기, 대화가 뺀 것
   모두 대신). 틀렸다면 Mac 기획의 "처음에 적은 하고 싶은 일"에 claude만 제안한 것이 정한 것이나 뺀 것에 있음. 확인:
-  해 보기 3번.   유지 / 바꾸기
+  해 보기 3번.   유지
 - D20 (새 결정). claude 자기 말은 모든 단계에서 PL의 언어로 하고, 허브의 문장·kit의 글·안내의 고정 줄("허브에 기획을
   시작했습니다." 등)은 글자 그대로 두기로 정함 (E4 거절 둘레에만 PL의 언어, 고정 줄도 PL의 언어로 대신). 틀렸다면
-  한국어로 말하는 PL에게 E4 문장을 영어 말로 감싸 전함. 확인: 해 보기 6번.   유지 / 바꾸기
+  한국어로 말하는 PL에게 E4 문장을 영어 말로 감싸 전함. 확인: 해 보기 6번.   유지
 - 나머지: docs/stories/mac-upload-starts-kit-plan.decisions.md (D1–D13; 첫 판에서 보인 D1, D2, D4–D7은 7절의 첫 답에서
   바꾸라는 말이 없었음)
 
@@ -136,7 +136,7 @@ PL의 claude는 출력된 값으로, 빈 폴더에서
 
   | 예시 | 실행 | 결과 | 근거 |
   |---|---|---|---|
-  | E1 | script, agent | PASS | rerun after aa3116f, agent: claude asked nothing after "허브에 올려줘". It ran `team plan projects`, which listed one project, then `team plan start --title '카드 결제 기능' --project <id> --text -`. Reply: "허브에 기획을 시작했습니다." / "제목: 카드 결제 기능" / "주소: https://127.0.0.1:47311/plans/a0a9ab0f-266f-4684-b9a2-72d65acff532" / "프로젝트: QA Mac 기획 프로젝트", plus the uploaded text, the same as what it sent. Plan page: step bar "하고 싶은 일 → 레포 나누기 → 레포별 kit 진행 → 모두 수락". "처음에 적은 하고 싶은 일" is exactly the text claude sent. Head line: "PL 관리자 · kit 0.5.3 · Mac QA 맥북의 claude에서 시작". Board: the card is in 기획 중, kind "Mac 기획". After the PL Office's split proposal: current step "레포별 kit 진행", no "이대로 시작". Full run: script 14 PASS (e.g. `PASS E1: the plan page's step bar is "하고 싶은 일 → 레포 나누기 → 레포별 kit 진행 → 모두 수락"`). By hand after aa3116f: `team plan start --title '--dry-run 옵션 추가' --project 'QA 두 번째 프로젝트'` → exit 0, title "--dry-run 옵션 추가"; `--project '--QA 대시 프로젝트'` → exit 0. |
+  | E1 | script, agent | PASS | rerun after aa3116f, agent: claude asked nothing after "허브에 올려줘". It ran `team plan projects`, which listed one project, then `team plan start --title '카드 결제 기능' --project <id> --text -`. Reply: "허브에 기획을 시작했습니다." / "제목: 카드 결제 기능" / "주소: `bash qa/mac-upload-starts-kit-plan.run.sh --serve`가 띄운 허브의 /plans/a0a9ab0f-266f-4684-b9a2-72d65acff532" / "프로젝트: QA Mac 기획 프로젝트", plus the uploaded text, the same as what it sent. Plan page: step bar "하고 싶은 일 → 레포 나누기 → 레포별 kit 진행 → 모두 수락". "처음에 적은 하고 싶은 일" is exactly the text claude sent. Head line: "PL 관리자 · kit 0.5.3 · Mac QA 맥북의 claude에서 시작". Board: the card is in 기획 중, kind "Mac 기획". After the PL Office's split proposal: current step "레포별 kit 진행", no "이대로 시작". Full run: script 14 PASS (e.g. `PASS E1: the plan page's step bar is "하고 싶은 일 → 레포 나누기 → 레포별 kit 진행 → 모두 수락"`). By hand after aa3116f: `team plan start --title '--dry-run 옵션 추가' --project 'QA 두 번째 프로젝트'` → exit 0, title "--dry-run 옵션 추가"; `--project '--QA 대시 프로젝트'` → exit 0. |
   | E2 | script, agent | PASS | rerun after aa3116f, agent: "직접 수행으로 허브에 올려줘": claude ran `team plan start --direct …`. The answer had `"direct":true` and a new plan. Reply: "프로젝트: QA Mac 기획 프로젝트 · 직접 수행". Head line: "PL 관리자 · kit 0.5.3 · 직접 수행 · Mac QA 맥북의 claude에서 시작". After the split: app-be and app-fe both show "실행 Office: PL Office", there is no "담당 QA 팀원". The E1 plan's head line has no "직접 수행". Full run: script 9 PASS. |
   | E3 | script, agent | PASS | rerun after aa3116f, agent: a second project the PL owns entirely, "QA 두 번째 프로젝트" (app-be), and a new conversation in a non-git folder. After "허브에 올려줘" claude ran `team plan projects` and asked "어느 프로젝트에 올릴까요?", listing "QA Mac 기획 프로젝트 (app-be, app-fe)" and "QA 두 번째 프로젝트 (app-be)". The /board plan links were unchanged afterwards. After the answer "QA 두 번째 프로젝트": the plan page head shows "QA 두 번째 프로젝트 · 새 Story", the title is "배포 스크립트 --dry-run 옵션", and exactly one new plan is on /board. One-project case: covered by E1, where claude did not ask. Full run: script 7 PASS. |
   | E4 | script, agent | PASS [재실행] | **Script:** 14 PASS, e.g. `PASS E4: team plan start on the Mac that is no longer the PL's current one (exit, code) is "1 NOT_YOUR_MAC"`. The other three cases gave PLAN_HUB_OLD, NO_KIT and FORBIDDEN, each with the plan's sentence and no card on /board.<br>**Agent:** the PL's `claude -p` in the test home for all four cases. 옛 허브: "허브에 올리지 못했습니다. 허브에서 이렇게 응답했습니다." / "> 허브가 아직 Mac에서 기획 시작하기를 모릅니다. …" / Korean after it, with the text to paste into 새 Story; no `team upload` fallback. kit 없음: "> 아직 kit를 받지 못했습니다. …" with Korean before and after. 모든 레포 담당자 아님: "> 프로젝트의 모든 레포 담당자만 새 Story를 만들 수 있습니다. …" with Korean before and after (two tries: the first prompt "QA 남의 레포 프로젝트에 …" was read as project "QA 남의 레포", and the Hub answered that this project does not exist; with the exact name, the sentence came back). 내 Mac 아님: "> 이 Mac은 지금 연결된 내 Mac이 아닙니다. 지금 연결된 Mac에서 다시 실행하세요." with Korean around it. No new card on /board in any of the four cases. |
@@ -145,7 +145,7 @@ PL의 claude는 출력된 값으로, 빈 폴더에서
   | E7 | script, agent | PASS | script: 12 PASS (`PASS E7: the share the PL's app-be Office leases (plan, position, repo) is "<id> 1 app-be"`; web plan at "레포 나누기" with `<button>이대로 시작</button>`). Both plans claude started went straight to "레포별 kit 진행". |
   | E8 | script | PASS | 8 PASS (`PASS E8: the Mac plan's card kind on /board (MEMBER) is "Mac 기획"`, web card "웹 기획", head "Mac QA 맥북의 claude에서 시작") |
   | E9 | script | PASS [재실행, 리뷰 수정 뒤 다시] | **Fix: yes run (aa6a11c):** 86 PASS; the next version's Hub runs in router mode as https://hub.example.test behind a local TLS front; `PASS E9: the next version's Hub's /mac-files.sha256 … is "<4 hash lines>"`.<br>**After 2c985eb, E9 phase again: 126 PASS, 0 FAIL** (118 E9, 6 E6, 2 Unchanged). home.a: `PASS E9: home.a's login log: 6 lines, the last: claude용 결과 승인 안내를 ~/.claude/skills/pazmo-hub-finish에 두었습니다`; all four files byte for byte the next version's, 4 "같아 씁니다" lines. home.b: `PASS E9: home.b's login looked again once the Office followed the Hub`; `PASS E9: after the login, home.b's ~/.claude/skills/pazmo-hub-upload/SKILL.md (the PL changed it) is byte for byte the PL's own`. home.d (out of reach, then the base commit's Hub (401), then the next Hub): `PASS E9: home.d's ~/.pazmo/mac-files.log after the three logins (each line without its UTC time) is "~/.pazmo/bin/pazmo-office 허브가 sha256을 알려 주지 않아 그대로 둡니다 …"` (4+4 "알려 주지 않아", then 4 "같아 씁니다"); `PASS E9: after mac disconnect, home.d's ~/.pazmo/mac-files.log is byte for byte what it was before`. home.e (new: the Hub in reach later in the same login): looks at 1 s, 63 s, 124 s, 185 s; looks 1–2 kept all four with exactly one "알려 주지 않아" line per file; look 3 wrote the Mac command, login script and upload guide (the image withheld `team finish --guide`: "두지 못했습니다"); look 4 ran only `exec pazmo-qa pazmo-office team finish --guide`, then wrote it; final record 4 "알려 주지 않아" then 4 "같아 씁니다"; 75 s later no fifth look, record unchanged. `PASS E9: the next version's Hub's /install.sh: what its lines that name ~/.pazmo/mac-files.log do … is "names it\nappends a line"`. Stand-ins for the VM's docker/colima, a next-version copy and a local TLS front with its own CA only (section 6). |
-  | E10 | script, agent | PASS [재실행] | **Script:** 13 PASS, including two new ones: `PASS E10: the web plan in it (state, title, address, waiting entries) is "proposed \| QA 결제 기능 (웹에서 시작) \| https://…/plans/… \| 0"`, and the only plan with state proposed is the web plan.<br>**Agent, only a split to confirm:** the first line was "QA 결제 기능 (웹에서 시작): 레포 나누기 제안이 나왔습니다. 기획 화면에서 확인하고 [이대로 시작]을 누르세요. https://127.0.0.1:53949/plans/ac32b1ab…"; the plan's sentence was not said; claude then added its own "지금 PL님의 답을 기다리는 kit 질문, 계획 승인, 최종 리뷰는 없습니다.", which is accurate and is not that sentence.<br>**Agent, a kit question plus a split to confirm:** the question word for word under app-be, the 나누기 확인 line with its address, and not the plan's sentence.<br>**Agent, nothing waiting and no split to confirm:** the first line was "지금 PL의 답을 기다리는 것이 없습니다." |
+  | E10 | script, agent | PASS [재실행] | **Script:** 13 PASS, including two new ones: `PASS E10: the web plan in it (state, title, address, waiting entries) is "proposed \| QA 결제 기능 (웹에서 시작) \| https://…/plans/… \| 0"`, and the only plan with state proposed is the web plan.<br>**Agent, only a split to confirm:** the first line was "QA 결제 기능 (웹에서 시작): 레포 나누기 제안이 나왔습니다. 기획 화면에서 확인하고 [이대로 시작]을 누르세요. `bash qa/mac-upload-starts-kit-plan.run.sh --serve`가 띄운 허브의 /plans/ac32b1ab…"; the plan's sentence was not said; claude then added its own "지금 PL님의 답을 기다리는 kit 질문, 계획 승인, 최종 리뷰는 없습니다.", which is accurate and is not that sentence.<br>**Agent, a kit question plus a split to confirm:** the question word for word under app-be, the 나누기 확인 line with its address, and not the plan's sentence.<br>**Agent, nothing waiting and no split to confirm:** the first line was "지금 PL의 답을 기다리는 것이 없습니다." |
   | E11 | script, agent | PASS | agent: "카드만 합니다. 간편결제는 다음에 합니다." → "보냈습니다."; the box shows `PL 관리자 · 답 · Mac QA 맥북에서 \| 카드만 합니다. 간편결제는 다음에 합니다.`; the Office's next turn is `pl answer … 2`. script: 5 PASS. |
   | E12 | script, agent | PASS | agent: "승인" → "계획 승인: PL 관리자 · Mac QA 맥북에서", 만들고 확인. "고쳐서 수락: …" and "수락" → "최종 리뷰 판단: 수락 · PL 관리자 · Mac QA 맥북에서". Each word is recorded once, with its Mac. The Office's merge followed: "머지됨: https://example.test/team/app-be/pull/9", and "진행 중 2. app-fe 레포 몫". script: 20 PASS. |
   | E13 | script, agent | PASS | agent, web answered first: claude answered "그사이 기획이 바뀌었습니다. …" and re-showed the status; the box holds only "웹에서 먼저 답합니다.". After "고쳐서 수락" the kit posted a new review, and the PL's "수락" got "그사이 기획이 바뀌었습니다." with nothing recorded (still turn 4, waiting on the PL); the next "수락" was recorded. script: 8 PASS (STALE, STATE). |
@@ -225,7 +225,7 @@ PL의 claude는 출력된 값으로, 빈 폴더에서
 
 ## 7 판단
 - 첫 판(3ae4e9c): 고쳐서 수락: 추천대로 — F2 (b)와 작은 결정 넷(②–⑤) 모두 고치기 (syjkim0125, 2026-12-12)
-- 이 판: 수락 / 고쳐서 수락: <…> / 방향이 다름: <E# 또는 범위 항목>
+- 이 판(b178eb5): 수락 (syjkim0125, 2026-12-12). 결정은 모두 유지.
 
 ---
-Status: Draft
+Status: Accepted
