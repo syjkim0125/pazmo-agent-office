@@ -150,8 +150,10 @@
       "serves": [
         "Unchanged"
       ],
-      "status": "todo",
-      "commits": [],
+      "status": "built",
+      "commits": [
+        "cfeb59fe12a797c8dce6b02dcd7c218932979613"
+      ],
       "note": null
     }
   ]
