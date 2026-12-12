@@ -165,11 +165,12 @@
         "E9",
         "E6"
       ],
-      "status": "passed",
+      "status": "built",
       "commits": [
-        "fe5be24c5f7bdefc4d08c2d68da100a4f5fd168b"
+        "fe5be24c5f7bdefc4d08c2d68da100a4f5fd168b",
+        "2c985eb"
       ],
-      "note": "Round 2 run (qa-runner, Fix: yes): E9 86 PASS and E6 15 PASS on the script; the QA script E9 phase extended for the Hub sums (aa6a11c)."
+      "note": "Round 2 run (qa-runner, Fix: yes): E9 86 PASS and E6 15 PASS on the script (aa6a11c). Review fix 2c985eb: a file not received or not vouched for by the Hub is looked at again at the next look (a network to the Hub that comes up after the Office); E9 to rerun."
     },
     {
       "id": "T8",
