@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync, existsSync, readdirSync, statSync, symlinkSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { get } from "node:http";
@@ -36,6 +37,21 @@ test("the bundle alone starts the hub behind a router and answers its health che
   const [host, port] = first.listening.split(":");
   const status = await new Promise((resolve) => get({ host, port: Number(port), path: "/healthz", headers: { host: "10.0.0.1:8080" } }, (r) => resolve(r.statusCode)));
   assert.equal(status, 200);
+  // mac-upload-starts-kit-plan T7: the bundle carries the claude guides, so its /mac-files.sha256 vouches for the very
+  // files the Office image of the same commit prints.
+  const sums = await new Promise((resolve, reject) =>
+    get({ host, port: Number(port), path: "/mac-files.sha256?name=pazmo-office&launchctl=launchctl", headers: { host: "pazmo-hub.apps.example.com" } }, (r) => {
+      let text = "";
+      r.setEncoding("utf8");
+      r.on("data", (c) => (text += c));
+      r.on("end", () => resolve({ status: r.statusCode, text }));
+    }).on("error", reject),
+  );
+  assert.equal(sums.status, 200);
+  for (const which of ["upload", "finish"]) {
+    const sum = createHash("sha256").update(readFileSync(join(ROOT, "skills", `pazmo-hub-${which}`, "SKILL.md"))).digest("hex");
+    assert.ok(sums.text.split("\n").includes(`${sum}  guide-${which}`), sums.text);
+  }
 });
 
 test("the bundle holds only the entrypoint's import graph plus package.json and version.json, with nothing secret or heavy", (t) => {
@@ -50,8 +66,11 @@ test("the bundle holds only the entrypoint's import graph plus package.json and 
   assert.ok(files.includes("src/cli/project.ts"));
   assert.ok(files.includes("src/hub/story-store.ts"));
   assert.ok(files.includes("src/hub/story-protocol.ts"));
+  // The claude guides whose sha256 the hub gives the Mac's start script (mac-upload-starts-kit-plan T7), read at run time.
+  assert.ok(files.includes("skills/pazmo-hub-upload/SKILL.md"));
+  assert.ok(files.includes("skills/pazmo-hub-finish/SKILL.md"));
   for (const f of files) {
-    assert.match(f, /^(package\.json|version\.json|bin\/[^/]+\.mjs|src\/.+\.ts)$/, `unexpected bundled file ${f}`);
+    assert.match(f, /^(package\.json|version\.json|bin\/[^/]+\.mjs|src\/.+\.ts|skills\/pazmo-hub-(upload|finish)\/SKILL\.md)$/, `unexpected bundled file ${f}`);
   }
   assert.ok(!files.some((f) => /^(vendor|tests|docs|deploy|scripts)\//.test(f) || /\.(db|sqlite|pem|key)$|(^|\/)\.env/.test(f)));
   assert.ok(!files.includes("src/cli/index.ts"), "the Office CLI is not part of the hub image");

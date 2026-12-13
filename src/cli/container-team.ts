@@ -8,6 +8,8 @@ import { assertOfficeContainer } from "./container.ts";
 import { readInputBytes } from "./container-setup.ts";
 import { RECORD_MAX, finishRecordPath, runFinish } from "../team/finish.ts";
 import { runUpload } from "../team/upload.ts";
+import { planRequest, readPlanInput, runPlan } from "../team/kit-plan.ts";
+import type { PlanAction, PlanOptions } from "../team/kit-plan.ts";
 
 /**
  * The PL's hub upload and result approval from a Mac whose Office runs in its container (docs/stories/office-in-container.md,
@@ -119,13 +121,35 @@ export async function finishFromMac(o: {
   return out;
 }
 
-/** `container upload|finish`, which the Mac's `~/.pazmo/bin/pazmo-office team upload|finish` runs in the Office container. */
+/**
+ * `container plan <action>` (mac-upload-starts-kit-plan T3): `team plan` on the Office's data and Mac connection, for the
+ * Mac's `~/.pazmo/bin/pazmo-office team plan`. The PL's words (the request, an answer, a note) come on standard input
+ * byte for byte, as the Mac's command read them from its `--text`; the start, answer and review read it, the others do
+ * not.
+ */
+export async function planFromMac(
+  action: PlanAction,
+  options: PlanOptions,
+  input: Readable,
+  o: { root?: string; plan?: typeof runPlan } = {},
+): Promise<unknown> {
+  // The options are checked before the PL's words are read.
+  const request = planRequest(action, options, null);
+  if ("text" in request) request.text = await readPlanInput(input, request.action);
+  return (o.plan ?? runPlan)({ root: o.root ?? dataRoot(), request });
+}
+
+/** `container upload|finish|plan`, which the Mac's `~/.pazmo/bin/pazmo-office team upload|finish|plan` runs in the Office container. */
 export async function containerTeamCommand(
-  action: "upload" | "finish",
-  o: { project?: string; story?: string; record?: string; input?: Readable },
+  action: "upload" | "finish" | "plan",
+  o: { project?: string; story?: string; record?: string; input?: Readable; plan?: { action: PlanAction; options: PlanOptions } },
 ): Promise<unknown> {
   assertOfficeContainer();
   const input = o.input ?? process.stdin;
+  if (action === "plan") {
+    if (!o.plan) return fail("ARGUMENT", "container plan needs an action: start, projects, status, answer, approve or review.");
+    return planFromMac(o.plan.action, o.plan.options, input);
+  }
   if (action === "upload")
     return uploadFromMac(await readInputBytes(input, UPLOAD_INPUT_MAX, "Story와 Task 파일이 너무 큽니다.", "UPLOAD_TASKS"), {
       ...(o.project !== undefined ? { project: o.project } : {}),

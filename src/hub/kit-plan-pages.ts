@@ -7,8 +7,8 @@
  * an older tab changes nothing.
  */
 import { ago, csrfField, esc, info, layout, lns, say, teamShortDay, teamTime, tonePill, type Chrome, type Tone } from "./pages.ts";
-import { KIT_NO_OWNER, KIT_PLAN_LIMITS as L, kitHandoverText, type KitMessage, type KitMessageKind, type KitPlanState, type KitShareStage } from "./kit-plan-protocol.ts";
-import type { KitExecutor, KitPlanCard, KitPlanView, KitShareView } from "./kit-plan-store.ts";
+import { KIT_NO_OWNER, KIT_PLAN_LIMITS as L, kitHandoverText, type KitMessageKind, type KitPlanState, type KitShareStage } from "./kit-plan-protocol.ts";
+import type { KitExecutor, KitPlanCard, KitPlanView, KitShareView, KitShownMessage } from "./kit-plan-store.ts";
 import type { MacBadge, Member } from "./store.ts";
 import type { ProjectView } from "./story-store.ts";
 import { PLAN_LIMITS } from "./plan-protocol.ts";
@@ -153,6 +153,8 @@ const splitMacLine = (e: KitExecutor, mac: MacBadge): string => {
   return "";
 };
 const plMacOff = (mac: MacBadge) => `PL의 Mac이 꺼져 있습니다(마지막 확인 ${ago(mac.lastSeen)}). 켜지면 이어서 합니다.`;
+/** mac-upload-starts-kit-plan E12: after the PL's word sent from the PL's claude, the Mac it came from (to escape). */
+const fromMac = (mac: string | null) => (mac ? ` · Mac ${mac}에서` : "");
 /** Text exactly as written: kept line breaks and spaces, long words wrapped, no markup. */
 const verbatim = (text: string) => `<div class="kittext">${esc(text)}</div>`;
 const alertLine = (error?: string) => (error ? `<p class="alert" role="alert">${say(error)}</p>` : "");
@@ -238,7 +240,7 @@ export function kitPlanPage(
       stateText = "취소됐습니다.";
       break;
   }
-  const head = `<section class="head"><p class="muted"><a href="/board">${esc(v.project.name)}</a> · 새 Story</p><h1>${esc(v.title)}</h1><p class="muted wrap">PL ${esc(v.pl.name)} · kit ${esc(v.kit.version)}${v.direct ? " · 직접 수행" : ""}</p>${stepsList(KIT_STEPS, step)}<p>${tonePill(planTone(v), kitPlanStateLabel(v.state, v.leased))} ${say(stateText)}</p>${macLine ? `<p>${say(macLine)}</p>` : ""}${alertLine(o.error)}<p class="muted"><a class="refresh" href="${esc(base)}">새로 고침</a><span class="live-note">저절로 업데이트</span></p></section>`;
+  const head = `<section class="head"><p class="muted"><a href="/board">${esc(v.project.name)}</a> · 새 Story</p><h1>${esc(v.title)}</h1><p class="muted wrap">PL ${esc(v.pl.name)} · kit ${esc(v.kit.version)}${v.direct ? " · 직접 수행" : ""}${v.macName === null ? "" : ` · Mac ${esc(v.macName)}의 claude에서 시작`}</p>${stepsList(KIT_STEPS, step)}<p>${tonePill(planTone(v), kitPlanStateLabel(v.state, v.leased))} ${say(stateText)}</p>${macLine ? `<p>${say(macLine)}</p>` : ""}${alertLine(o.error)}<p class="muted"><a class="refresh" href="${esc(base)}">새로 고침</a><span class="live-note">저절로 업데이트</span></p></section>`;
 
   // ---- The repo split: Office work, its failure, the proposal to confirm.
   const choiceOf = new Map(v.choices.map((c) => [c.repo.id, c]));
@@ -283,12 +285,12 @@ export function kitPlanPage(
   // ---- The shares: one box per repo, in order.
   const shareForm = (s: KitShareView, action: string, inner: string) =>
     `<form method="post" action="${esc(`${base}/shares/${s.id}/${action}`)}">${csrfField(csrf)}<input type="hidden" name="turn" value="${s.turn}">${inner}</form>`;
-  const message = (m: KitMessage) => {
+  const message = (m: KitShownMessage) => {
     const when = `<span class="muted"> · ${esc(ago(m.at))}</span>`;
     if (m.kind === "request")
       return `<li class="office"><details><summary>${esc(KIND_LABEL.request)}${when}</summary>${verbatim(m.text)}</details></li>`;
     // The Hub's own line where the share started over (S6c) is stored as the Office's word but is the Hub's.
-    const who = m.author === "kit" ? "kit" : m.author === "pl" ? `PL ${v.pl.name} · ${KIND_LABEL[m.kind]}` : `${m.kind === "handover" ? "허브" : "Office"} · ${KIND_LABEL[m.kind]}`;
+    const who = m.author === "kit" ? "kit" : m.author === "pl" ? `PL ${v.pl.name} · ${KIND_LABEL[m.kind]}${fromMac(m.mac)}` : `${m.kind === "handover" ? "허브" : "Office"} · ${KIND_LABEL[m.kind]}`;
     return `<li class="${m.author}"><p class="kitwho">${esc(who)}${when}</p>${verbatim(m.text)}</li>`;
   };
   const doc = (title: string, d: { path: string; text: string }) =>
@@ -390,8 +392,8 @@ export function kitPlanPage(
       end = `<p>수락됨${commit}</p>${merge}`;
     }
     const record = [
-      s.approval ? `<li>계획 승인: PL ${esc(v.pl.name)} · ${esc(teamTime(s.approval.at))}</li>` : "",
-      s.verdict ? `<li>최종 리뷰 판단: ${esc(KIND_LABEL[s.verdict.verdict])} · PL ${esc(v.pl.name)} · ${esc(teamTime(s.verdict.at))}</li>` : "",
+      s.approval ? `<li>계획 승인: PL ${esc(v.pl.name)}${esc(fromMac(s.approval.mac))} · ${esc(teamTime(s.approval.at))}</li>` : "",
+      s.verdict ? `<li>최종 리뷰 판단: ${esc(KIND_LABEL[s.verdict.verdict])} · PL ${esc(v.pl.name)}${esc(fromMac(s.verdict.mac))} · ${esc(teamTime(s.verdict.at))}</li>` : "",
     ].join("");
     // A finished share folds its conversation; the box keeps its head and result.
     const body = `${msgs}${planDoc}${reviewDoc}`;

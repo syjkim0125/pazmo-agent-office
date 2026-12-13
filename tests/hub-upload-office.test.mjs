@@ -371,10 +371,17 @@ test("guide prints the file format", () => {
   const text = readFileSync(guide, "utf8");
   assert.equal(r.stdout, text);
   assert.match(text, /^---\nname: pazmo-hub-upload\ndescription: \S/);
+  // mac-upload-starts-kit-plan S4b: "허브에 올려줘" starts a kit plan (tests/team-kit-plan.test.mjs, T4); team upload
+  // stays a command the PL runs by hand, and its Task file format and error codes, which its refusals point to, are
+  // the guide's last section.
+  const byHand = text.indexOf("\n## `team upload`, run by hand\n");
+  assert.ok(byHand > 0, "the guide has team upload's by-hand section");
+  assert.ok(text.replace(/\s+/g, " ").includes('It still works when the PL runs it by hand; "허브에 올려줘" never runs it.'));
   for (const part of ['"storyChecks"', '"covers"', '"after"', "pazmo-office team upload --story", "older story-qa shape", "kit 0.5 Story", "새 Story", "Status: Approved", "UPLOAD_G1", "UPLOAD_STORY", "UPLOAD_TASKS", "UPLOAD_COVERAGE", "UPLOAD_REPO", "UPLOAD_LINK", "NOT_YOUR_MAC", "NOT_OWNER", "UPLOAD_CANCELLED"])
-    assert.ok(text.includes(part), `the guide names ${part}`);
-  // S2, E2: the guide says a kit 0.5 Story starts from the Hub web's 새 Story, names no /story-qa (kit 0.5 has none)
-  // and nothing of the earlier workflow kit (story-format-story-qa M4.4).
+    assert.ok(text.indexOf(part, byHand) > byHand, `the by-hand section names ${part}`);
+  assert.equal(text.indexOf("pazmo-office team upload --story"), text.indexOf("pazmo-office team upload --story", byHand), "the upload's command line only there");
+  // The guide says a kit 0.5 Story is a kit plan (the Hub web's 새 Story, or team plan), names no /story-qa (kit 0.5
+  // has none) and nothing of the earlier workflow kit (story-format-story-qa M4.4).
   assert.doesNotMatch(text, /\/story-qa|\/workflow|workflow kit|\.ai-workflow|UPLOAD_G3/i);
   // Without --guide the command needs both files.
   const bare = spawnSync(process.execPath, [cli, "team", "upload", "--story", "story.md"], { encoding: "utf8" });

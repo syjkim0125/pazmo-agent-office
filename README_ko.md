@@ -16,9 +16,9 @@
 
 **조직:** Checkout Engineering · **만든 사람:** 김종건
 
-Pazmo Agent Office는 [pazmo-story-to-dev](https://github.com/syjkim0125/pazmo-story-to-dev)(kit) 위에서 팀이 AI Agent와 협업하는 개발 환경입니다. PL이 공용 Hub에서 Story를 시작하면, 그 Story의 repo별 몫이 그 repo 담당자의 Office에서 kit의 `/story` 세션 하나로 돌고, PL은 모든 세션에 Hub 웹에서 답합니다.
+Pazmo Agent Office는 [pazmo-story-to-dev](https://github.com/syjkim0125/pazmo-story-to-dev)(kit) 위에서 팀이 AI Agent와 협업하는 개발 환경입니다. PL이 공용 Hub에서 Story를 시작하면(Hub 웹에서, 또는 자기 Mac의 claude에게 "허브에 올려줘"라고 해서), 그 Story의 repo별 몫이 그 repo 담당자의 Office에서 kit의 `/story` 세션 하나로 돌고, PL은 모든 세션에 Hub 웹이나 그 claude 대화에서 답합니다.
 
-> **현재는 개발 중인 로컬 알파입니다.** Hub Story를 repo마다 kit 세션 하나로 돌리는 흐름은 새로 만든 것이고, 아직 실제 Mac에서 처음부터 끝까지 돌려 보지 않았습니다. 변경마다 무엇을 확인했고 무엇이 남았는지는 [docs/STATUS.md](docs/STATUS.md)에 있습니다. 아래 [현재 상태](#현재-상태) 표는 2026-10-30 시점의 기록입니다.
+> **현재는 개발 중인 로컬 알파입니다.** Hub Story를 repo마다 kit 세션 하나로 돌리는 흐름은 새로 만든 것이고, 아직 실제 Mac에서 처음부터 끝까지 돌려 보지 않았습니다. PL Mac의 claude에서 시작하고 답하는 것도 마찬가지입니다. 변경마다 무엇을 확인했고 무엇이 남았는지는 [docs/STATUS.md](docs/STATUS.md)에 있습니다. 아래 [현재 상태](#현재-상태) 표는 2026-10-30 시점의 기록입니다.
 
 ## 문제 — 무엇이 불편했나
 
@@ -39,7 +39,7 @@ repo 하나에서 하는 일 하나의 크기 판단·계획·구현·확인·�
 
 | 구성 | 역할 |
 |---|---|
-| **사람 / PL** | Story를 시작하고, repo 나누기를 확인하고, kit의 질문에 답하고, 계획을 승인하고, 최종 리뷰에 답합니다. |
+| **사람 / PL** | Story를 시작하고(Hub 웹에서, 또는 자기 Mac의 claude에서), repo 나누기를 확인하고(Mac에서 시작한 Story는 이 확인이 없습니다), kit의 질문에 답하고, 계획을 승인하고, 최종 리뷰에 답합니다(Hub 웹이나 그 claude 대화에서). |
 | **kit (pazmo-story-to-dev)** | repo 몫 하나의 `/story` 세션입니다. 묻고, 계획을 쓰고, 만들고, QA와 보안 리뷰를 돌리고, 최종 리뷰를 씁니다. kit의 새 버전은 호환 시험을 통과하면 Hub가 스스로 받아 씁니다. |
 | **Hub** | 프로젝트·Story·kit 세션의 말과 진행 상황을 공유하는 게시판입니다. 코드를 실행하지 않습니다. |
 | **Agent Office** | 각 팀원의 Mac(자기 컨테이너 안)에서 그 사람이 담당하는 repo의 kit 세션을 돌리고, 수락된 몫을 kit 세션 밖에서 push·머지합니다. |
@@ -47,7 +47,7 @@ repo 하나에서 하는 일 하나의 크기 판단·계획·구현·확인·�
 
 ```mermaid
 flowchart TB
-    PL["PL: Hub 웹에서 Story 시작·답·승인"]
+    PL["PL: Hub 웹이나 Mac의 claude에서 Story 시작·답·승인"]
     Hub["Hub: Story·repo 나누기·kit의 말"]
     A["PL의 Office: repo 나누기 제안"]
     B["backend 담당자의 Office: app-be kit 세션"]
@@ -62,17 +62,19 @@ flowchart TB
 
 | 단계 | 하는 일 | 담당 |
 |---|---|---|
-| 1. 시작 | 프로젝트의 **새 Story**에 하고 싶은 일을 적습니다. **직접 수행**을 켜면 모든 몫을 PL 자신의 Office가 돌립니다. | PL |
-| 2. repo 나누기 | PL의 Office가 repo와 repo마다 할 몫 한 줄, 순서를 제안하고, PL이 빼거나 더하거나 순서를 바꾼 뒤 시작합니다. | PL의 Office + PL |
+| 1. 시작 | 프로젝트의 **새 Story**에 하고 싶은 일을 적습니다. 또는 자기 Mac의 claude와 일을 얘기한 뒤 "허브에 올려줘"라고 하면, claude가 대화에서 정한 것을 하고 싶은 일로 정리해 바로 시작합니다. **직접 수행**을 켜면 모든 몫을 PL 자신의 Office가 돌립니다. | PL |
+| 2. repo 나누기 | PL의 Office가 repo와 repo마다 할 몫 한 줄, 순서를 제안하고, PL이 빼거나 더하거나 순서를 바꾼 뒤 시작합니다. Mac에서 시작한 Story는 이 확인 없이 제안대로 시작합니다. | PL의 Office + PL |
 | 3. repo마다 kit 세션 하나 | 그 repo 담당자의 Office가 그 몫의 `/story` 세션을 돌립니다. 첫 요청에는 Story 전체와 앞 repo의 수락된 결과가 들어갑니다. | 담당자 Office |
-| 4. 질문과 계획 | PL이 Hub 웹에서 kit에 답합니다. 중간·큰 작업은 PL의 **계획 승인** 전에는 커밋하지 않고, 작은 작업은 바로 진행합니다. | PL |
+| 4. 질문과 계획 | PL이 Hub 웹이나 자기 Mac의 claude 대화에서 kit에 답합니다. 중간·큰 작업은 PL의 **계획 승인** 전에는 커밋하지 않고, 작은 작업은 바로 진행합니다. | PL |
 | 5. 만들고 확인 | kit가 컨테이너 안에서 만들고 QA와 보안 리뷰를 돌린 뒤 커밋합니다. | kit 세션 |
-| 6. 최종 리뷰 | PL이 kit의 최종 리뷰에 수락, 고쳐서 수락, 방향이 다름 중 하나로 답합니다. | PL |
+| 6. 최종 리뷰 | PL이 Hub 웹이나 그 대화에서 kit의 최종 리뷰에 수락, 고쳐서 수락, 방향이 다름 중 하나로 답합니다. | PL |
 | 7. 머지, 다음 repo | 수락하면 그 몫을 돌린 Office가 브랜치를 push하고 그 repo의 기준 브랜치로 PR을 열어 사람의 Git 로그인으로 머지하며, 다음 repo 몫이 시작됩니다. | 담당자 Office |
 
 PL이 보는 곳은 몫마다의 계획(작은 작업이면 없음)과 최종 리뷰입니다. 몫은 repo 하나씩 차례로 돌기 때문에 뒤 몫은 앞 몫의 수락된 코드를 봅니다.
 
-예전 `story-qa` 형식으로 쓴 Story는 지금도 `team upload`로 Hub에 올릴 수 있습니다(`skills/pazmo-hub-upload/SKILL.md`). 이 Story는 예전 방식대로 돕니다. 의존관계가 있는 Task, repo마다 각 Office의 끝난 Task가 합쳐지는 Story base 브랜치, Story 검증과 PL의 결과 승인입니다. 아래 브랜치와 막혔을 때의 처리는 이 길의 이야기입니다.
+Mac에서는 claude가 PL이 말한 것만 보내고, Hub는 PL의 지금 연결된 Mac에서 온 것만 받습니다. Hub의 기획 화면에는 어느 Mac에서 왔는지가 보입니다. Mac에는 kit를 설치하지 않습니다. claude가 하는 일은 그 안내(`skills/pazmo-hub-upload/SKILL.md`)에 있습니다.
+
+예전 `story-qa` 형식으로 쓴 Story는 지금도 `team upload`를 손으로 실행해 Hub에 올릴 수 있습니다(그 설명은 `skills/pazmo-hub-upload/SKILL.md`의 마지막 절입니다. "허브에 올려줘"는 언제나 kit Story를 시작합니다). 이 Story는 예전 방식대로 돕니다. 의존관계가 있는 Task, repo마다 각 Office의 끝난 Task가 합쳐지는 Story base 브랜치, Story 검증과 PL의 결과 승인입니다. 아래 브랜치와 막혔을 때의 처리는 이 길의 이야기입니다.
 
 ### 브랜치와 막혔을 때의 처리
 
@@ -148,7 +150,7 @@ Agent Office는 아직 npm에 게시되지 않았습니다. 아래의 pazmo-stor
 
 ## 향후 확장 목표
 
-다음 단계도 kit 위에서 만듭니다. 팀원 Mac에서 앱을 띄우는 QA(지금 kit 세션의 QA는 그 Office의 컨테이너에서 돌고, 띄우지 못한 것은 최종 리뷰의 확인하지 못한 것에 남습니다), `team upload` 대신 Mac의 claude에서 kit로 Story 올리기, 혼자 쓰는 Office를 kit로 돌리기입니다.
+다음 단계도 kit 위에서 만듭니다. 팀원 Mac에서 앱을 띄우는 QA(지금 kit 세션의 QA는 그 Office의 컨테이너에서 돌고, 띄우지 못한 것은 최종 리뷰의 확인하지 못한 것에 남습니다)와 혼자 쓰는 Office를 kit로 돌리기입니다.
 
 Checkout 도메인에는 야간·주말 장애 대응과 타 도메인으로의 이슈 전달도 있습니다. 이후에는 **NOC, 기존 Teams 장애 알림과 MCP**를 연동해 장애 정보를 수집·분석하고 Agent Office에 대응 Task를 생성하는 흐름으로 확장하려 합니다. 이 연동은 아직 구현되지 않았습니다.
 

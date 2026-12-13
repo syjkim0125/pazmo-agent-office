@@ -16,9 +16,9 @@
 
 **Organization:** Checkout Engineering · **Created by:** 김종건
 
-Pazmo Agent Office is a team collaboration environment built on [pazmo-story-to-dev](https://github.com/syjkim0125/pazmo-story-to-dev) (the kit). A PL starts a Story on a shared Hub; each repository's part of it runs as one session of the kit's `/story` skill on the Office of that repository's owner, and the PL answers every session on the Hub web.
+Pazmo Agent Office is a team collaboration environment built on [pazmo-story-to-dev](https://github.com/syjkim0125/pazmo-story-to-dev) (the kit). A PL starts a Story on a shared Hub, on the Hub web or by saying "허브에 올려줘" (put it on the Hub) to claude on their own Mac; each repository's part of it runs as one session of the kit's `/story` skill on the Office of that repository's owner, and the PL answers every session on the Hub web or in that claude conversation.
 
-> **Local alpha, under active development.** Running Hub Stories as one kit session per repository is new and has not yet been run end to end on real Macs. [docs/STATUS.md](docs/STATUS.md) says what each change verified and what it left open; the [current status](#current-status) table below is a snapshot from 2026-10-30.
+> **Local alpha, under active development.** Running Hub Stories as one kit session per repository is new and has not yet been run end to end on real Macs, and neither has starting and answering them from claude on the PL's Mac. [docs/STATUS.md](docs/STATUS.md) says what each change verified and what it left open; the [current status](#current-status) table below is a snapshot from 2026-10-30.
 
 ## Why we are building this
 
@@ -39,7 +39,7 @@ The kit's `/story` skill decides how one piece of work in one repository is size
 
 | Part | Responsibility |
 |---|---|
-| **People / PL** | Start the Story, confirm the repository split, answer the kit's questions, approve its plans and answer its final reviews. |
+| **People / PL** | Start the Story (on the Hub web, or from claude on their Mac), confirm the repository split (a Story started from the Mac skips this), answer the kit's questions, approve its plans and answer its final reviews (on the Hub web or in that claude conversation). |
 | **Kit (pazmo-story-to-dev)** | The `/story` session of one repository's part: it asks, writes the plan, builds, runs its QA and security review, and writes the final review. The Hub picks up a new kit version by itself once it passes a compatibility check. |
 | **Hub** | Store shared projects, Stories, the kit sessions' messages and progress. The Hub does not execute code. |
 | **Agent Office** | Run on each teammate's Mac (in its own container) and run the kit sessions of the repositories its person owns; push and merge an accepted part outside the kit session. |
@@ -47,7 +47,7 @@ The kit's `/story` skill decides how one piece of work in one repository is size
 
 ```mermaid
 flowchart TB
-    PL["PL: Story on the Hub web, answers and approvals"]
+    PL["PL: Story, answers and approvals on the Hub web or from claude on the Mac"]
     Hub["Hub: Stories, repository split, kit messages"]
     A["PL's Office: proposes the repository split"]
     B["Backend owner's Office: kit session for app-be"]
@@ -62,17 +62,19 @@ flowchart TB
 
 | Step | What happens | Owner |
 |---|---|---|
-| 1. Start | Write what you want on the project's **새 Story** (New Story) page. With **직접 수행** (run it myself) every part runs on the PL's own Office. | PL |
-| 2. Repository split | The PL's Office proposes the repositories, one line of work for each and their order; the PL removes, adds or reorders them and starts. | PL's Office + PL |
+| 1. Start | Write what you want on the project's **새 Story** (New Story) page, or talk the work through with claude on your Mac and say "허브에 올려줘" (put it on the Hub): claude writes what the conversation settled as the request and starts the Story at once. With **직접 수행** (run it myself) every part runs on the PL's own Office. | PL |
+| 2. Repository split | The PL's Office proposes the repositories, one line of work for each and their order; the PL removes, adds or reorders them and starts. A Story started from the Mac starts as proposed, without this step. | PL's Office + PL |
 | 3. One kit session per repository | The repository owner's Office runs that part's `/story` session; the first request carries the whole Story and the earlier repositories' accepted results. | Owner's Office |
-| 4. Questions and plan | The PL answers the kit on the Hub web. Medium and large work waits for the PL's **계획 승인** (plan approval) before any commit; small work goes straight on. | PL |
+| 4. Questions and plan | The PL answers the kit on the Hub web or in the claude conversation on their Mac. Medium and large work waits for the PL's **계획 승인** (plan approval) before any commit; small work goes straight on. | PL |
 | 5. Build and check | The kit builds, runs its QA and security review in the container and commits. | Kit session |
-| 6. Final review | The PL answers the kit's final review: accept, accept with fixes, or wrong direction. | PL |
+| 6. Final review | The PL answers the kit's final review, on the Hub web or in the conversation: accept, accept with fixes, or wrong direction. | PL |
 | 7. Merge, next repository | On accept, the Office that ran the part pushes its branch, opens a PR into the repository's base branch and merges it with the person's Git login; the next repository's part starts. | Owner's Office |
 
 The PL's checkpoints are each part's plan (unless it is small) and its final review. Parts run one repository after another, so a later part sees the earlier parts' accepted code.
 
-Stories written in the earlier `story-qa` shape can still be put on the Hub with `team upload` (`skills/pazmo-hub-upload/SKILL.md`). They run the earlier way: Tasks with dependencies, a Story base branch per repository that each Office's finished Tasks merge into, Story verification and the PL's result approval. The branches and recovery below are that path.
+From the Mac, claude sends only what the PL said, and the Hub takes it only from the PL's currently connected Mac; the Story's plan page on the Hub shows which Mac it came from. The kit is never installed on the Mac. What claude does is in its guide, `skills/pazmo-hub-upload/SKILL.md`.
+
+Stories written in the earlier `story-qa` shape can still be put on the Hub by running `team upload` by hand (its reference is the last section of `skills/pazmo-hub-upload/SKILL.md`; "허브에 올려줘" always starts a kit Story). They run the earlier way: Tasks with dependencies, a Story base branch per repository that each Office's finished Tasks merge into, Story verification and the PL's result approval. The branches and recovery below are that path.
 
 ### Branches and recovery
 
@@ -148,7 +150,7 @@ Early exploration included character-based agent visualization and manual Task d
 
 ## Roadmap
 
-The next stages build on the kit: QA that starts the app on the teammate's Mac (a kit session's QA now runs in its Office's container, and what it cannot start stays under the review's unchecked items), putting a Story up from the Mac's claude with the kit instead of `team upload`, and running the single-person Office on the kit.
+The next stages build on the kit: QA that starts the app on the teammate's Mac (a kit session's QA now runs in its Office's container, and what it cannot start stays under the review's unchecked items) and running the single-person Office on the kit.
 
 Checkout work also includes night/weekend incidents and issues that must be handed to other domains. A future extension would connect **NOC, existing Teams incident alerts and MCP** to collect and analyze incident information and create response Tasks in Agent Office. This integration is not implemented yet.
 

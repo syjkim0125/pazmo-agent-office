@@ -1,0 +1,192 @@
+{
+  "story": "docs/stories/mac-upload-starts-kit-plan.md",
+  "base": "e8c50f799e2bab63be6f57f83411306271fa3ebe",
+  "examples": {
+    "E1": {
+      "status": "passed",
+      "rounds": 1
+    },
+    "E2": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E3": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E4": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E5": {
+      "status": "passed",
+      "rounds": 1
+    },
+    "E6": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E7": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E8": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E9": {
+      "status": "passed",
+      "rounds": 1
+    },
+    "E10": {
+      "status": "passed",
+      "rounds": 1
+    },
+    "E11": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E12": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E13": {
+      "status": "passed",
+      "rounds": 1
+    }
+  },
+  "tasks": [
+    {
+      "id": "T1",
+      "title": "Hub: a kit plan started from the PL's current Mac through the Office link (H1 (가): the link the member's current Mac minted + owner of every project repo, as createPlan), with its source (mac | web) and Mac name kept on the plan and in the created event; one plan per resend of the same request (E5; a cancelled one does not count); the link's list of projects says which ones this member may start a plan in (E3); a Mac-started plan starts its first share as soon as the PL Office's split arrives, with the proposed split (E7); the board card says Mac 기획 and the plan page head says Mac <name>의 claude에서 시작 (E8). Refusals keep the hub's sentences of E4.",
+      "serves": [
+        "E1",
+        "E2",
+        "E3",
+        "E4",
+        "E5",
+        "E7",
+        "E8"
+      ],
+      "status": "passed",
+      "commits": [
+        "dd4967427333dee3c97269d2ae40f49f32955048"
+      ],
+      "note": null
+    },
+    {
+      "id": "T2",
+      "title": "Hub: the PL's kit plans through the Office link (H3 (가): only from the PL's current Mac): their state and what waits on the PL (kit message, plan text, final review text) per share (E10); the PL's answer, plan approval and final review sent through the link, with the same turn, hash and state checks as the web, recorded with source mac and the Mac name, shown on the plan page as Mac <name>에서 (E11, E12); a stale turn or a state that changed is refused without recording anything (E13); a link of another member or of a retired Mac never records anything (E6).",
+      "serves": [
+        "E6",
+        "E10",
+        "E11",
+        "E12",
+        "E13"
+      ],
+      "status": "passed",
+      "commits": [
+        "593b3477fe91e5cf94b9c855f0ea2b4e5d5240f3"
+      ],
+      "note": null
+    },
+    {
+      "id": "T3",
+      "title": "Office and Mac commands: `team plan` (start a kit plan with a title, the request text from a file or standard input, --project, --direct; list projects this member may plan in; show the PL's plans and what waits on the PL; send an answer, approve a plan, give a final review) in the Office (src/team, src/cli), its `container plan` form, and `~/.pazmo/bin/pazmo-office team plan` in the Mac command the install line writes, passing everything to the container on standard input. Clear sentences for each hub refusal of E4 and E13, including a hub that does not have the routes yet.",
+      "serves": [
+        "E1",
+        "E2",
+        "E3",
+        "E4",
+        "E5",
+        "E10",
+        "E11",
+        "E12",
+        "E13"
+      ],
+      "status": "passed",
+      "commits": [
+        "5d6be230163301a29a775aa3e45878f33800d550",
+        "aa3116fb559599e3f1b3d396703b8fa0521d0d34"
+      ],
+      "note": "Review fix after the full run (aa3116f): --title/--project may start with \"--\"; E1–E3 rerun passed (agent), QA script 183 PASS."
+    },
+    {
+      "id": "T4",
+      "title": "The claude guide `skills/pazmo-hub-upload/SKILL.md` (and what `team upload --guide` / `team plan --guide` print): \"허브에 올려줘\" always starts a kit plan (S4b) from the conversation, written as H2 (가) says (what and why, what was decided, what is left out, open questions, a kit plan file of the conversation if there is one; tokens, passwords, connection details and personal data left out, and saying so); picks the project or asks once (E3); runs at once without asking first (O1) and shows the line, title, address and text (E1); 직접 수행 (E2); passes on the hub's sentence (E4); \"허브 기획 어떻게 됐어?\" and the PL's answers, approvals and reviews (E10–E13); never sends what the PL did not say (E6). `team upload` stays as it is when run by hand (Unchanged).",
+      "serves": [
+        "E1",
+        "E2",
+        "E3",
+        "E4",
+        "E6",
+        "E10",
+        "E11",
+        "E12",
+        "E13",
+        "Unchanged"
+      ],
+      "status": "passed",
+      "commits": [
+        "9ea4dc27b7e3610748b50a167cb5804d8a5ebbdc",
+        "b024d2d65e7a00419115eaa643b3c570f6d106fe",
+        "fb744e2"
+      ],
+      "note": null
+    },
+    {
+      "id": "T5",
+      "title": "S5: the login script the install line writes (`~/.pazmo/office-start.sh`) puts the Office's current claude guides (pazmo-hub-upload, pazmo-hub-finish) and Mac command (`~/.pazmo/bin/pazmo-office`) in place once the Office container is on, with the install line's rules for a guide the PL changed (left as it is), and itself too, so that later hub versions reach the Mac at login without the install line (E9).",
+      "serves": [
+        "E9"
+      ],
+      "status": "passed",
+      "commits": [
+        "3ec8fc1e7a87814dfd8037ccb3c3948d4b6b4310"
+      ],
+      "note": "E9 checked with stand-ins for the VM docker/colima and a next-version copy; a real login on the next real Hub version is not run (it does not exist yet)."
+    },
+    {
+      "id": "T6",
+      "title": "Docs: README (en, ko), docs/LOCAL-PREVIEW.md (PL 기획 and the Mac claude section), CONCEPTS.md (Kit plan, PL), docs/STATUS.md draft entry marked not yet accepted, describing how things are now; the CLI usage text.",
+      "serves": [
+        "Unchanged"
+      ],
+      "status": "passed",
+      "commits": [
+        "cfeb59fe12a797c8dce6b02dcd7c218932979613"
+      ],
+      "note": "Serves only Unchanged; the full run passed every Unchanged check."
+    },
+    {
+      "id": "T7",
+      "title": "F2 (b): the login refresh writes a file only when its sha256 matches what the Hub says over HTTPS; an append-only record of each replacement",
+      "serves": [
+        "E9",
+        "E6"
+      ],
+      "status": "passed",
+      "commits": [
+        "fe5be24c5f7bdefc4d08c2d68da100a4f5fd168b",
+        "2c985eb"
+      ],
+      "note": "Round 2 run (qa-runner, Fix: yes): E9 86 PASS and E6 15 PASS on the script (aa6a11c). Review fix 2c985eb (a file not received or not vouched for is looked at again at the next look); rerun of the E9 phase (qa-runner, Fix: no): 126 PASS, 0 FAIL, including home.e (the Hub reachable only from the third look)."
+    },
+    {
+      "id": "T8",
+      "title": "Guide changes from the final review: E10's sentence when only 나누기 확인 waits; E5's first line for the same plan; claude's own words in the PL's language (E4); 뺀 것 only what the PL said to leave out (E6)",
+      "serves": [
+        "E4",
+        "E5",
+        "E6",
+        "E10"
+      ],
+      "status": "passed",
+      "commits": [
+        "10193786812aef6cc48d4655d55ede330d73e817",
+        "afdee7f"
+      ],
+      "note": "Round 2 run: E5 failed first (claude explained the lost answer before the block), fixed by the runner in afdee7f, then passed; E4, E6, E10 passed."
+    }
+  ]
+}

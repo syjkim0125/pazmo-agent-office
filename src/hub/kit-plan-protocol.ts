@@ -8,13 +8,17 @@
  *    (`kit-split-result`): one line per repo, in order. A failed proposal is `failed` until the PL retries.
  * 2. `proposed`: the PL removes, adds and orders repos and confirms (이대로 시작). Each repo becomes a share with its
  *    executor: the repo's owner other than the PL, or the PL when 직접 수행 was on (E6) or the PL is its only owner.
+ *    A plan the PL's claude started from a Mac (`kit-plan-start`, mac-upload-starts-kit-plan S1) does not wait here:
+ *    the Hub starts the proposal as it came when it arrives, unless it names a repo the PL no longer owns.
  * 3. `running`: shares run one at a time in that order (E5). A share is one kit session in its repo, on the kit commit
  *    the plan started with (E7). The executor's Office leases it (`kit-share-next`, on its link for the share's repo),
  *    keeps the lease alive (`kit-share-heartbeat`), runs a turn whenever the share waits on the Office, and reports
  *    the kit's message and the stage it read from the kit's files (`kit-share-report`, D5). While a turn runs, the
  *    Office also says when the kit's files show it building (`kit-share-progress`, E4); 계획 승인 itself moves the
  *    share to `building`. The PL answers on the web
- *    (보내기, 계획 승인, 수락 / 고쳐서 수락 / 방향이 다름), which passes the turn back to the Office. After the PL's
+ *    (보내기, 계획 승인, 수락 / 고쳐서 수락 / 방향이 다름), or from the PL's claude through the link of the PL's current
+ *    Mac (`kit-plans`, `kit-plan-send`, `kit-plan-approve`, `kit-plan-review`, mac-upload-starts-kit-plan H3 (가)),
+ *    which passes the turn back to the Office. After the PL's
  *    수락 and the Office's `accepted` report, the next share starts; the executor's Office merges the accepted share
  *    and reports it (`kit-share-merged`, D7). A share under way whose executor no longer owns its repo starts over, at
  *    the next lease, on the repo's owner now by D14 (S6c, kit-flow-followups D8): a fresh kit session from the base
@@ -161,6 +165,51 @@ export type KitShareRecord = {
   restarts?: number;
 };
 export type KitShareLease = { leaseId: string; share: KitShareRecord };
+
+// ---- The PL's claude, through the Office's link on the PL's current Mac (mac-upload-starts-kit-plan H3 (가)).
+
+/**
+ * E10: a share of the PL's plan that waits on the PL's word. `actions` are the plan page's (보내기, 계획 승인, the final
+ * review calls); `messages` the kit's words of this turn, in order and exact; `plan` the plan text waiting for 계획
+ * 승인, with the `hash` 계획 승인 sends back; `review` the final review text. Every reply sends `turn` back.
+ */
+export type KitPlanWait = {
+  shareId: string;
+  position: number;
+  repo: string;
+  turn: number;
+  stage: KitShareStage;
+  actions: { send: boolean; approve: boolean; review: boolean };
+  messages: string[];
+  plan: (KitDoc & { hash: string }) | null;
+  review: KitDoc | null;
+};
+/**
+ * E10: `GET kit-plans` answers `{ plans: KitPlanSummary[] }`: the PL's plans the board lists (unfinished, and done with
+ * a failed merge), the one that changed last first, at most 20. `path` is the plan page on the Hub; `word` and `repo`
+ * are what the plan's board card says (the running share's stage and repo, or the plan's state, or 머지 실패).
+ */
+export type KitPlanSummary = {
+  id: string;
+  title: string;
+  path: string;
+  project: { id: string; name: string };
+  direct: boolean;
+  macName: string | null;
+  state: KitPlanState;
+  word: string;
+  repo: string | null;
+  updatedAt: number;
+  waiting: KitPlanWait[];
+};
+/**
+ * E11, E12: `kit-plan-send` {shareId, turn, text}, `kit-plan-approve` {shareId, turn, hash}, `kit-plan-review`
+ * {shareId, turn, verdict, note (with fix and redirect)} answer this. The web's own checks apply; a turn or plan text
+ * that moved on is STALE and a state that changed is STATE, both with KIT_PLAN_CHANGED, and nothing is recorded (E13).
+ */
+export type KitPlanReplied = { ok: true; planId: string; path: string };
+/** E13: the PL's word from the conversation found the plan moved on. */
+export const KIT_PLAN_CHANGED = "그사이 기획이 바뀌었습니다.";
 
 /** A team Office instance id, one per process start. */
 export const KIT_HOLDER = /^[a-f0-9]{32}$/;

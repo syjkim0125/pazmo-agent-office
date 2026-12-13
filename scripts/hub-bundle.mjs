@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Bundles only what the team hub needs (S2I binary build input): the import graph of
-// bin/pazmo-hub.mjs plus a generated package.json. Nothing else from the repository is copied.
+// bin/pazmo-hub.mjs, the files a bundled module reads at run time (ASSETS) and a generated package.json. Nothing else
+// from the repository is copied.
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
@@ -11,6 +12,12 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const ENTRY = "bin/pazmo-hub.mjs";
 // `from "./x"`, `import "./x"`, `import("./x")` / `await import("./x")`; relative specifiers only.
 const RELATIVE_IMPORT = /(?:\bfrom\s*|\bimport\s*\(?\s*)["'](\.{1,2}\/[^"']+)["']/g;
+
+// Files a bundled module reads at run time, bundled with it: the claude guides whose sha256 the hub gives the Mac's
+// start script (src/hub/installer.ts HUB_GUIDE_FILES, mac-upload-starts-kit-plan T7).
+const ASSETS = {
+  "src/hub/installer.ts": ["skills/pazmo-hub-upload/SKILL.md", "skills/pazmo-hub-finish/SKILL.md"],
+};
 
 const PACKAGE_JSON = {
   name: "pazmo-hub",
@@ -103,6 +110,11 @@ function collectFiles(root = ROOT, entry = ENTRY) {
       if (!existsSync(path) || !statSync(path).isFile()) fail(`${file} imports ${match[1]}, but ${target} does not exist`);
       if (!/\.(ts|mjs)$/.test(target)) fail(`${file} imports ${match[1]}, which is not a .ts/.mjs source file`);
       queue.push(target.split(sep).join("/"));
+    }
+    for (const asset of ASSETS[file] ?? []) {
+      const path = join(root, asset);
+      if (!existsSync(path) || !statSync(path).isFile()) fail(`${file} reads ${asset} at run time, but it does not exist`);
+      seen.add(asset);
     }
   }
   return [...seen].sort();

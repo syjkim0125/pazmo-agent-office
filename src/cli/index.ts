@@ -23,6 +23,9 @@ import { inOfficeContainer, prepareContainerCa } from "../runtime/container.ts";
 import { assertOfficeContainer, followOfficeLog, replaceContainerCommand, runContainerOffice } from "./container.ts";
 import { containerSetupCommand, memberGhLogin } from "./container-setup.ts";
 import { containerTeamCommand } from "./container-team.ts";
+import { PLAN_ACTIONS, PLAN_FLAGS, PLAN_FREE_VALUES, PLAN_OPTIONS } from "../team/kit-plan.ts";
+import { macCommandFile, startScriptFile } from "../hub/installer.ts";
+import type { PlanAction, PlanOptions } from "../team/kit-plan.ts";
 
 const CONTAINER_ACTIONS: readonly string[] = [
   "run",
@@ -36,6 +39,9 @@ const CONTAINER_ACTIONS: readonly string[] = [
   "uninstall",
   "upload",
   "finish",
+  "plan",
+  "mac-command",
+  "start-script",
 ];
 import {
   dependenciesInstalled,
@@ -83,7 +89,7 @@ export async function main(args: string[]): Promise<void> {
     const command = args.shift();
     if (command === "--help" || command === "help" || !command) {
       console.log(
-        "pazmo-office <up|setup-runtime|monitor|hub|hub-link|hub-unlink|team|mac|init|doctor|start|status|stop|remove> --project PATH [--data-dir PATH] [--apply|--dry-run] [--port N]\nOffice: up [--project PATH] [--no-open] (what ./office runs: checks the dependencies, VM and runner login, then opens the Office) or start --project PATH [--live] [--port N]; the Office has Tasks, task detail, Decisions and Agents on 127.0.0.1 (--lean is accepted and means the same)\nSetup: setup-runtime [--data-dir PATH] [--apply]\nLive startup: start --live --project PATH [--data-dir PATH] (optional paired --controller/--executor overrides)\nClaude plugins this Mac allows Office's claude runner to load (beside builtin ones; skills and descriptions only): runner plugins [--data-dir PATH]; runner allow-plugin <name@marketplace> [--data-dir PATH]; runner disallow-plugin <name@marketplace> [--data-dir PATH] (a running Office uses the list from its next run)\nTeam Office repos: team add --project PATH [--data-dir PATH]; team remove --project PATH [--data-dir PATH]; team list [--data-dir PATH] (a registered repo cannot be started as a single Office)\nTeam Office settings: team pause|resume|status [--data-dir PATH]; team cap <1-100|off> [--data-dir PATH] (daily cap on new Story Tasks, default 5; works while the Office is stopped)\nTeam Office: start --team [--live] [--port N] [--data-dir PATH] or up --team [--data-dir PATH] (one Office for every registered repo; no --project, not combinable with --lean; Story Tasks are claimed and run only with --live or up --team); status --team; stop --team [--hold] (--hold, in the Office image: no start of the team Office until the container stops, for replacing or removing it); no screen yet: monitor --team is unsupported\nTeam Office failed Task: team rerun --memo \"<text>\" [--data-dir PATH] (writes the request with the memo, also while the Office is stopped; a live team Office, started with --live or up --team, runs the Task again)\nTeam Hub upload: team upload --story <Story.md> --tasks <tasks.json> [--project <Hub project name or id>] [--data-dir PATH] (on the PL's connected Mac: checks the Story, in the older story-qa shape only (a kit 0.5 Story starts from the Hub web's 새 Story), is approved (Status: Approved) and the Task file, uploads the Story, makes feature/story-<N>/base in each repo and opens it; run again to resume); team upload --guide (prints the Task file format and the error codes)\nTeam result sign-off: team finish --story <N> [--data-dir PATH] (on the PL's connected Mac: shows the Story check result and the record template, then with the PL's record posts the sign-off; the team Office merges each repo); team finish --guide\nTeam Hub admin recovery: hub recover-admin [--data-dir PATH] [--url https://<hub>] (prints a one-time password reset link for the Hub's admin; the Hub may keep running)\nThis Mac and the team Hub: mac connect --hub <https hub> [--name <Mac name>] [--data-dir PATH] (what the Hub's install line runs: pairs this Mac through the browser, clones, registers and links the repos you own, and starts the team Office at login); mac status|disconnect|restart [--data-dir PATH] (disconnect keeps the clones and the registry)\nOffice image: container run [--data-dir PATH] (the image's main process: keeps the team Office on while the container runs); container ca (the Mac's company certificates, PEM on stdin); container claude-login (the member's claude token through claude setup-token, kept in the data volume); container gh-login --hub <https hub> (gh's browser-code login to the Git hosts of the repos this Mac's member owns there, once this Mac is connected; --host <git host> for one host); container mac-link --hub <https hub> (the Mac connection of the Office the earlier install line ran on this Mac, mac-link.json on stdin); container git-identity (the commit author the Mac's git lacks, from the gh account: its name and GitHub noreply address) — what the Hub's install line runs in the Office container; container replace --from <container id> --to <commit> (what the team Office starts beside itself on its VM to run the Hub's version); container disconnect|uninstall (what the Mac's ~/.pazmo/bin/pazmo-office mac disconnect|uninstall runs on the data volume once the Office container stopped: the Hub connection ends (disconnect only), and the member's claude and GitHub logins and the commit author are removed); container upload [--project <Hub project name or id>] and container finish --story <N> --record <the Mac's record path> (what the Mac's ~/.pazmo/bin/pazmo-office team upload|finish runs in the Office container: team upload on the Story and Task files, and team finish with the PL's sign-off record, given on stdin)",
+        "pazmo-office <up|setup-runtime|monitor|hub|hub-link|hub-unlink|team|mac|init|doctor|start|status|stop|remove> --project PATH [--data-dir PATH] [--apply|--dry-run] [--port N]\nOffice: up [--project PATH] [--no-open] (what ./office runs: checks the dependencies, VM and runner login, then opens the Office) or start --project PATH [--live] [--port N]; the Office has Tasks, task detail, Decisions and Agents on 127.0.0.1 (--lean is accepted and means the same)\nSetup: setup-runtime [--data-dir PATH] [--apply]\nLive startup: start --live --project PATH [--data-dir PATH] (optional paired --controller/--executor overrides)\nClaude plugins this Mac allows Office's claude runner to load (beside builtin ones; skills and descriptions only): runner plugins [--data-dir PATH]; runner allow-plugin <name@marketplace> [--data-dir PATH]; runner disallow-plugin <name@marketplace> [--data-dir PATH] (a running Office uses the list from its next run)\nTeam Office repos: team add --project PATH [--data-dir PATH]; team remove --project PATH [--data-dir PATH]; team list [--data-dir PATH] (a registered repo cannot be started as a single Office)\nTeam Office settings: team pause|resume|status [--data-dir PATH]; team cap <1-100|off> [--data-dir PATH] (daily cap on new Story Tasks, default 5; works while the Office is stopped)\nTeam Office: start --team [--live] [--port N] [--data-dir PATH] or up --team [--data-dir PATH] (one Office for every registered repo; no --project, not combinable with --lean; Story Tasks are claimed and run only with --live or up --team); status --team; stop --team [--hold] (--hold, in the Office image: no start of the team Office until the container stops, for replacing or removing it); no screen yet: monitor --team is unsupported\nTeam Office failed Task: team rerun --memo \"<text>\" [--data-dir PATH] (writes the request with the memo, also while the Office is stopped; a live team Office, started with --live or up --team, runs the Task again)\nTeam Hub upload: team upload --story <Story.md> --tasks <tasks.json> [--project <Hub project name or id>] [--data-dir PATH] (run by hand on the PL's connected Mac: checks the Story, in the older story-qa shape only (a kit 0.5 Story starts as a kit plan: the Hub web's 새 Story or team plan start), is approved (Status: Approved) and the Task file, uploads the Story, makes feature/story-<N>/base in each repo and opens it; run again to resume; the PL's claude never runs it for \"허브에 올려줘\", which starts a kit plan); team upload --guide (prints the PL's claude guide pazmo-hub-upload, whose last section is this command's Task file format and error codes)\nTeam result sign-off: team finish --story <N> [--data-dir PATH] (on the PL's connected Mac: shows the Story check result and the record template, then with the PL's record posts the sign-off; the team Office merges each repo); team finish --guide\nTeam kit plans: team plan start --title <title> --text <file|-> [--project <Hub project name or id>] [--direct]; team plan projects; team plan status; team plan answer --share <shareId> --turn <turn> --text <file|->; team plan approve --share <shareId> --turn <turn> --hash <plan hash>; team plan review --share <shareId> --turn <turn> --verdict accept|fix|redirect [--text <file|->]; each also [--data-dir PATH] (on the PL's connected Mac: start begins a kit plan on the Hub from what the PL wants done (--text - reads it on stdin) in the one project whose repos are all the PL's, or --project, and prints its address; projects lists the projects the PL may start one in; status shows the PL's plans and what waits on the PL; answer, approve and review send the PL's answer, 계획 승인 and final review call for the turn status showed; what the PL's claude runs for \"허브에 올려줘\" and the PL's words in that conversation); team plan --guide (prints the same guide as team upload --guide)\nTeam Hub admin recovery: hub recover-admin [--data-dir PATH] [--url https://<hub>] (prints a one-time password reset link for the Hub's admin; the Hub may keep running)\nThis Mac and the team Hub: mac connect --hub <https hub> [--name <Mac name>] [--data-dir PATH] (what the Hub's install line runs: pairs this Mac through the browser, clones, registers and links the repos you own, and starts the team Office at login); mac status|disconnect|restart [--data-dir PATH] (disconnect keeps the clones and the registry)\nOffice image: container run [--data-dir PATH] (the image's main process: keeps the team Office on while the container runs); container ca (the Mac's company certificates, PEM on stdin); container claude-login (the member's claude token through claude setup-token, kept in the data volume); container gh-login --hub <https hub> (gh's browser-code login to the Git hosts of the repos this Mac's member owns there, once this Mac is connected; --host <git host> for one host); container mac-link --hub <https hub> (the Mac connection of the Office the earlier install line ran on this Mac, mac-link.json on stdin); container git-identity (the commit author the Mac's git lacks, from the gh account: its name and GitHub noreply address) — what the Hub's install line runs in the Office container; container replace --from <container id> --to <commit> (what the team Office starts beside itself on its VM to run the Hub's version); container disconnect|uninstall (what the Mac's ~/.pazmo/bin/pazmo-office mac disconnect|uninstall runs on the data volume once the Office container stopped: the Hub connection ends (disconnect only), and the member's claude and GitHub logins and the commit author are removed); container upload [--project <Hub project name or id>] and container finish --story <N> --record <the Mac's record path> (what the Mac's ~/.pazmo/bin/pazmo-office team upload|finish runs in the Office container: team upload on the Story and Task files, and team finish with the PL's sign-off record, given on stdin); container plan <start|projects|status|answer|approve|review> [its team plan options but --text and --data-dir] (what the Mac's ~/.pazmo/bin/pazmo-office team plan runs in the Office container: team plan with the PL's words on stdin); container mac-command --name <the Office's name on the Mac> --launchctl <launchctl> and container start-script --name <name> --launchctl <launchctl> --hub <https hub> (print the Mac's ~/.pazmo/bin/pazmo-office or ~/.pazmo/office-start.sh as this image's install line writes them: what that start script puts in place at login, when the hub's /mac-files.sha256 gives the same sha256)",
       );
       return;
     }
@@ -119,12 +125,12 @@ export async function main(args: string[]): Promise<void> {
       fail("ARGUMENT", "Unknown command.");
     // `hub recover-admin` (M5) prints a password reset link for the hub's admin instead of starting a hub.
     const hubAction = command === "hub" && args[0] === "recover-admin" ? args.shift() : undefined;
-    // `team` takes its action before the flags: team add|remove|list|pause|resume|cap|status|rerun|upload|finish.
+    // `team` takes its action before the flags: team add|remove|list|pause|resume|cap|status|rerun|upload|finish|plan.
     const teamAction = command === "team" ? args.shift() : undefined;
     if (command === "team" && !TEAM_ACTIONS.includes(teamAction ?? ""))
       fail(
         "ARGUMENT",
-        "team needs an action: add, remove, list, pause, resume, cap, status, rerun, upload or finish.",
+        "team needs an action: add, remove, list, pause, resume, cap, status, rerun, upload, finish or plan.",
       );
     // `mac` takes its action before the flags too: mac connect|status|disconnect|restart.
     const macAction = command === "mac" ? args.shift() : undefined;
@@ -132,10 +138,16 @@ export async function main(args: string[]): Promise<void> {
       fail("ARGUMENT", "mac needs an action: connect, status, disconnect or restart.");
     // `runner` takes its action, and allow-plugin/disallow-plugin their plugin, before the flags.
     const runnerAction = command === "runner" ? args.shift() : undefined;
-    // `container` takes its action before the flags: container run|ca|claude-login|gh-login|mac-link|git-identity|replace|disconnect|uninstall|upload|finish.
+    // `container` takes its action before the flags: container run|ca|claude-login|gh-login|mac-link|git-identity|replace|disconnect|uninstall|upload|finish|plan|mac-command|start-script.
     const containerAction = command === "container" ? args.shift() : undefined;
     if (command === "container" && !CONTAINER_ACTIONS.includes(containerAction ?? ""))
-      fail("ARGUMENT", "container needs an action: run, ca, claude-login, gh-login, mac-link, git-identity, replace, disconnect, uninstall, upload or finish.");
+      fail("ARGUMENT", "container needs an action: run, ca, claude-login, gh-login, mac-link, git-identity, replace, disconnect, uninstall, upload, finish, plan, mac-command or start-script.");
+    // `team plan` and `container plan` take theirs before the flags too: start|projects|status|answer|approve|review
+    // (`team plan --guide` takes none).
+    const planned = teamAction === "plan" || containerAction === "plan";
+    const planAction = planned && args[0] !== undefined && !args[0].startsWith("--") ? args.shift() : undefined;
+    if (planAction !== undefined && !PLAN_ACTIONS.includes(planAction))
+      fail("ARGUMENT", "team plan needs an action: start, projects, status, answer, approve or review (see team plan --guide).");
     if (command === "runner" && !["plugins", "allow-plugin", "disallow-plugin"].includes(runnerAction ?? ""))
       fail("ARGUMENT", "runner needs an action: plugins, allow-plugin or disallow-plugin.");
     const pluginSource =
@@ -182,6 +194,8 @@ export async function main(args: string[]): Promise<void> {
           "--to",
           "--record",
           "--hold",
+          "--launchctl",
+          ...PLAN_FLAGS,
         ].includes(flag) ||
         flag in options
       )
@@ -195,12 +209,15 @@ export async function main(args: string[]): Promise<void> {
         flag === "--lean" ||
         flag === "--team" ||
         flag === "--guide" ||
-        flag === "--hold"
+        flag === "--hold" ||
+        flag === "--direct"
       )
         options[flag] = true;
       else {
         const value = args.shift();
-        if (!value || value.startsWith("--"))
+        // A plan's title or project may itself start with "--" (PLAN_FREE_VALUES); elsewhere such a value is a flag
+        // given where the value belongs.
+        if (!value || (value.startsWith("--") && !(planned && PLAN_FREE_VALUES.includes(flag))))
           fail("ARGUMENT", `Missing value: ${flag}`);
         options[flag] = value;
       }
@@ -254,10 +271,11 @@ export async function main(args: string[]): Promise<void> {
       fail("ARGUMENT", "Use --live with both qualified runtime binaries.");
     const allowed: Record<string, string[]> = {
       "--host": ["hub", "container gh-login"],
-      "--name": ["hub", "mac connect"],
+      "--name": ["hub", "mac connect", "container mac-command", "container start-script"],
+      "--launchctl": ["container mac-command", "container start-script"],
       "--public-url": ["hub"],
       "--listen": ["hub"],
-      "--hub": ["hub-link", "mac connect", "container mac-link", "container gh-login"],
+      "--hub": ["hub-link", "mac connect", "container mac-link", "container gh-login", "container start-script"],
       "--code": ["hub-link"],
       "--fingerprint": ["hub-link"],
       "--connect": ["hub-link"],
@@ -274,14 +292,37 @@ export async function main(args: string[]): Promise<void> {
       fail("ARGUMENT", "--memo is only supported by team rerun.");
     if (options["--tasks"] !== undefined && teamAction !== "upload")
       fail("ARGUMENT", "--tasks is only supported by team upload.");
-    for (const flag of ["--story", "--guide"])
-      if (
-        options[flag] !== undefined &&
-        teamAction !== "upload" &&
-        teamAction !== "finish" &&
-        !(flag === "--story" && named === "container finish")
-      )
-        fail("ARGUMENT", `${flag} is only supported by team upload and team finish.`);
+    if (options["--story"] !== undefined && teamAction !== "upload" && teamAction !== "finish" && named !== "container finish")
+      fail("ARGUMENT", "--story is only supported by team upload and team finish.");
+    if (options["--guide"] !== undefined && teamAction !== "upload" && teamAction !== "finish" && teamAction !== "plan")
+      fail("ARGUMENT", "--guide is only supported by team upload, team finish and team plan.");
+    for (const flag of PLAN_FLAGS)
+      if (options[flag] !== undefined && !planned) fail("ARGUMENT", `${flag} is only supported by team plan.`);
+    // Each plan action takes its own options; `team plan` also --data-dir and --text, `container plan` neither (the
+    // PL's words come on standard input).
+    let plan: { action: PlanAction; options: PlanOptions; text?: string } | undefined;
+    if (planned && !options["--guide"]) {
+      if (planAction === undefined)
+        return fail("ARGUMENT", "team plan needs an action: start, projects, status, answer, approve or review (see team plan --guide).");
+      const own = PLAN_OPTIONS[planAction as PlanAction];
+      const takes = [...own.values, ...own.switches, ...(teamAction === "plan" ? ["--data-dir", ...(own.text ? ["--text"] : [])] : [])];
+      const other = Object.keys(options).find((flag) => !takes.includes(flag));
+      if (other !== undefined) fail("ARGUMENT", `${other} is not supported by ${command} plan ${planAction}.`);
+      const value = (flag: string) => (typeof options[flag] === "string" ? (options[flag] as string) : undefined);
+      plan = {
+        action: planAction as PlanAction,
+        options: {
+          title: value("--title"),
+          project: value("--project"),
+          direct: options["--direct"] === true,
+          share: value("--share"),
+          turn: value("--turn"),
+          hash: value("--hash"),
+          verdict: value("--verdict"),
+        },
+        ...(value("--text") !== undefined ? { text: value("--text") } : {}),
+      };
+    }
     const required = (flag: string): string => {
       const value = options[flag];
       if (typeof value !== "string")
@@ -330,8 +371,10 @@ export async function main(args: string[]): Promise<void> {
       return;
     }
     if (command === "team") {
-      // The guide is the skill file as it is, not JSON: claude reads it.
+      // The guide is the skill file as it is, not JSON: claude reads it. "허브에 올려줘" and the PL's kit plans share
+      // the upload's guide.
       if (options["--guide"]) {
+        if (planAction !== undefined) fail("ARGUMENT", "team plan --guide takes no action.");
         process.stdout.write(readFileSync(teamAction === "finish" ? FINISH_GUIDE : UPLOAD_GUIDE, "utf8"));
         return;
       }
@@ -344,6 +387,7 @@ export async function main(args: string[]): Promise<void> {
             memo: options["--memo"] as string | undefined,
             story: options["--story"] as string | undefined,
             tasks: options["--tasks"] as string | undefined,
+            ...(plan ? { plan } : {}),
           }),
         ),
       );
@@ -353,6 +397,25 @@ export async function main(args: string[]): Promise<void> {
       if (Object.keys(options).some((flag) => flag !== "--from" && flag !== "--to"))
         fail("ARGUMENT", "container replace takes only --from and --to.");
       console.log(JSON.stringify(await replaceContainerCommand(required("--from"), required("--to"))));
+      return;
+    }
+    // The Mac's own files as this image's install line writes them, for the Mac's start script at login
+    // (mac-upload-starts-kit-plan S5, E9): printed as they are, not JSON. The start script carries the hub its install
+    // line came from (T7): --hub, which the start script gives.
+    if (command === "container" && containerAction === "mac-command") {
+      if (Object.keys(options).some((flag) => flag !== "--name" && flag !== "--launchctl"))
+        fail("ARGUMENT", "container mac-command takes only --name and --launchctl.");
+      process.stdout.write(macCommandFile({ name: required("--name"), launchctl: required("--launchctl") }));
+      return;
+    }
+    if (command === "container" && containerAction === "start-script") {
+      if (Object.keys(options).some((flag) => flag !== "--name" && flag !== "--launchctl" && flag !== "--hub"))
+        fail("ARGUMENT", "container start-script takes only --name, --launchctl and --hub.");
+      process.stdout.write(startScriptFile({ name: required("--name"), launchctl: required("--launchctl"), hub: required("--hub") }));
+      return;
+    }
+    if (command === "container" && containerAction === "plan") {
+      console.log(JSON.stringify(await containerTeamCommand("plan", { plan })));
       return;
     }
     if (command === "container" && (containerAction === "upload" || containerAction === "finish")) {
