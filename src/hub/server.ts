@@ -171,9 +171,7 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
     (c.listen.kind === "proxy" ? String(req.headers["x-forwarded-for"] ?? "").split(",").pop()?.trim() : "") ||
     req.socket.remoteAddress ||
     "unknown";
-  // One limiter per hub: two hubs in a process never share a client's count.
   const officeCommit = c.officeCommit !== undefined ? c.officeCommit : (c.installer?.officeCommit ?? null);
-  const mac = macApi(c.store, { base: () => base, clientKey, startLimit: createRateLimit(START_LIMIT, START_WINDOW_MS), officeCommit });
   const decideLimit = createRateLimit(DECIDE_LIMIT, DECIDE_WINDOW_MS);
   const loginMailLimit = createRateLimit(LOGIN_MAIL_LIMIT, LOGIN_WINDOW_MS);
   const loginClientLimit = createRateLimit(LOGIN_CLIENT_LIMIT, LOGIN_WINDOW_MS);
@@ -182,6 +180,16 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
   // Checked once the public origin is known (it carries the port in self-CA mode); null serves a 404. The script is made
   // for each request: it names the Git hosts of the repos registered by then.
   let installer: (() => string) | null = null;
+  /** The one-line command a Mac runs to install, on a hub that serves the installer; null elsewhere. */
+  const installLine = () => (installer === null ? null : `curl -fsSL ${base}/install.sh | sh`);
+  // One limiter per hub: two hubs in a process never share a client's count.
+  const mac = macApi(c.store, {
+    base: () => base,
+    clientKey,
+    startLimit: createRateLimit(START_LIMIT, START_WINDOW_MS),
+    officeCommit,
+    install: installLine,
+  });
   /** hub-setup-first: a hub that installs a Mac in one line holds a member at /mac until they pass the setup check. A hub
    * on its own certificate cannot pair a Mac, so it gates nobody. */
   const setupGated = (memberId: string) => installer !== null && !c.store.setupPassed(memberId);
@@ -373,7 +381,7 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
       return m[1] === s.deviceId ? redirect(res, "/", { "set-cookie": signedOutCookie }) : redirect(res, "/account");
     }
     // Only a hub that serves the installer can give a Mac the one-line command.
-    const install = installer === null ? null : `curl -fsSL ${base}/install.sh | sh`;
+    const install = installLine();
     const pin = tls ? ` --fingerprint ${tls.fingerprint}` : "";
     const fingerprintNote = tls
       ? ` 링크와 별도로 허브 인증서 지문(${tls.fingerprint})도 함께 전달해 받는 사람이 /trust 화면과 대조하게 하세요.`

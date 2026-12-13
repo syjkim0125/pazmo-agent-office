@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync
 import { join } from "node:path";
 import test from "node:test";
 import { OfficeError, locate, packageRoot } from "../src/cli/project.ts";
-import { MAC_ACTIONS, macCommand, ttyGhLogin } from "../src/cli/mac.ts";
+import { MAC_ACTIONS, macCommand, macSetupStatus, ttyGhLogin } from "../src/cli/mac.ts";
 import { importMacLink } from "../src/cli/container-setup.ts";
 import { hubCall, readLinkConfig, writeLinkConfig } from "../src/runtime/hub-link.ts";
 import { launchAgentPath } from "../src/team/launch-agent.ts";
@@ -714,6 +714,113 @@ test("mac status shows member, repos, links, agent and team; a revoked Mac shows
   assert.equal(bad.connected, false);
   assert.match(bad.problem, /chmod 600/);
   assert.equal(bad.repos.length, 2);
+});
+
+test("claude-plugin-installs-office T1, D1: container mac-status says the hub's four setup checks, each 통과 or 아직 with why, and the Office version line, naming only the hub; it writes nothing", async (t) => {
+  const m = await world(t, ["app-be"]);
+  const before = await macSetupStatus({ dataDir: m.root }, { call: m.call }).catch((e) => e);
+  assert.equal(before.code, "MAC_NOT_CONNECTED");
+  assert.match(before.message, /아직 허브에 연결되지 않았습니다/);
+
+  await m.connect();
+  const status = (call = m.call) => macSetupStatus({ dataDir: m.root }, { call });
+  const linkBefore = readFileSync(macLinkPath(m.root), "utf8");
+  // Paired and linked, its Office not heard from yet.
+  assert.equal(
+    await status(),
+    [
+      `허브 ${m.hub}의 설치 확인`,
+      "Mac 연결됨: 통과",
+      "Office 켜짐: 확인 중: Office가 켜지기를 기다리는 중입니다.",
+      "실행기 준비됨: 확인 중: Office가 켜지면 확인합니다.",
+      "담당 레포 연결됨: 확인 중: Office가 켜지면 확인합니다. 담당 레포: app-be",
+      "",
+    ].join("\n"),
+  );
+  const file = readMacLink(m.root);
+  const beat = (body) => m.real({ hub: m.hub, token: file.macToken }, "POST", "/api/mac/heartbeat", body);
+  await beat({ state: "limited", detail: "claude: login" });
+  assert.equal(
+    await status(),
+    [
+      `허브 ${m.hub}의 설치 확인`,
+      "Mac 연결됨: 통과",
+      "Office 켜짐: 통과",
+      "실행기 준비됨: 아직: claude 토큰이 없거나 만료됐습니다. Mac 터미널에서 설치 명령을 다시 실행하세요.",
+      "담당 레포 연결됨: 통과",
+      "",
+    ].join("\n"),
+    "a passing row says 통과 alone: no Mac name",
+  );
+  // A row that running the install line fixes gives it on the next line, as /mac does.
+  const withCommand = async (target, method, path, body) => {
+    const reply = await m.call(target, method, path, body);
+    if (path !== "/api/mac/setup") return reply;
+    reply.rows[2].command = rerun(m.hub);
+    reply.version = "Office aaaaaaa · 허브와 같음";
+    return reply;
+  };
+  const lines = (await status(withCommand)).split("\n");
+  assert.deepEqual(lines.slice(3, 5), [
+    "실행기 준비됨: 아직: claude 토큰이 없거나 만료됐습니다. Mac 터미널에서 설치 명령을 다시 실행하세요.",
+    `  ${rerun(m.hub)}`,
+  ]);
+  assert.equal(lines.at(-2), "Office aaaaaaa · 허브와 같음");
+  await beat({ state: "idle" });
+  assert.match(await status(), /\n실행기 준비됨: 통과\n담당 레포 연결됨: 통과\n$/);
+  m.noSecret(await status(), "mac status");
+  assert.equal(readFileSync(macLinkPath(m.root), "utf8"), linkBefore, "the link file is as it was");
+  assert.equal(m.ctx.store.macs(m.member.id).length, 1);
+});
+
+test("claude-plugin-installs-office T1: container mac-status says in one line why the hub gave no setup check: a revoked Mac, a hub from before it, a hub not ready, one it cannot reach or understand", async (t) => {
+  const m = await world(t, ["app-be"]);
+  await m.connect();
+  const failure = (call) => macSetupStatus({ dataDir: m.root }, { call }).catch((e) => e);
+  const failing = (error) => async () => {
+    throw error;
+  };
+  const old = await failure(failing(hubError(404, "NOT_FOUND", "찾을 수 없는 경로입니다.")));
+  assert.deepEqual([old.code, old.message], ["HUB_TOO_OLD", `허브(${m.hub})가 Mac에 설치 확인을 알려 주지 않는 버전입니다. 허브의 /mac 화면에서 확인하세요.`]);
+  const busy = await failure(failing(hubError(503, "FAILED")));
+  assert.equal(busy.code, "HUB_NOT_READY");
+  assert.match(busy.message, /아직 준비되지 않았습니다\(503\)/);
+  const page = await failure(failing(new Error("HUB_BAD_RESPONSE_502")));
+  assert.equal(page.code, "HUB_NOT_READY");
+  const html = await failure(failing(new Error("HUB_BAD_RESPONSE_200")));
+  assert.equal(html.code, "HUB_BAD_RESPONSE");
+  const shape = await failure(async () => ({ rows: "no" }));
+  assert.equal(shape.code, "HUB_BAD_RESPONSE");
+  const down = await failure(failing(netError("ECONNREFUSED")));
+  assert.deepEqual([down.code, down.message], ["HUB_UNREACHABLE", `허브(${m.hub})에 닿지 않아 설치 확인을 받지 못했습니다(ECONNREFUSED). 네트워크와 VPN을 확인한 뒤 다시 보세요.`]);
+  const refused = await failure(failing(hubError(426, "PROTOCOL_MISMATCH", "허브 프로토콜 4이 필요합니다.")));
+  assert.deepEqual([refused.code, refused.message], ["PROTOCOL_MISMATCH", "허브가 설치 확인을 거절했습니다: 허브 프로토콜 4이 필요합니다."]);
+
+  m.ctx.store.revokeMac(m.member, readMacLink(m.root).macId);
+  const revoked = await failure(m.call);
+  assert.equal(revoked.code, "MAC_REVOKED");
+  assert.ok(revoked.message.includes(rerun(m.hub)), revoked.message);
+  for (const e of [old, busy, down, refused, revoked]) m.noSecret(`${e.message}${JSON.stringify(e)}`, "a refusal");
+
+  chmodSync(macLinkPath(m.root), 0o644);
+  const unreadable = await failure(m.call);
+  assert.equal(unreadable.code, "MAC_LINK_PERMISSIONS");
+});
+
+test("claude-plugin-installs-office T1: container mac-status takes no option and runs only in the Office image; the help names it", () => {
+  const run = (...args) => {
+    const r = spawnSync(process.execPath, [cli, ...args], { encoding: "utf8", timeout: 30000 });
+    return { status: r.status, stdout: r.stdout, value: r.status === 0 ? null : JSON.parse(r.stderr.trim().split("\n").at(-1)) };
+  };
+  for (const args of [["--data-dir", "/tmp/pazmo-mac-status-unused"], ["--hub", "https://hub.example.com"], ["--name", "x"]]) {
+    const r = run("container", "mac-status", ...args);
+    assert.equal(r.status, 1, args.join(" "));
+    assert.equal(r.value.code, "ARGUMENT", r.value.error);
+  }
+  assert.equal(run("container", "mac-status", "--data-dir", "/tmp/x").value.error, "container mac-status takes no option.");
+  const outside = run("container", "mac-status");
+  assert.deepEqual([outside.status, outside.value.code], [1, "PLATFORM"]);
+  assert.match(run("--help").stdout, /container mac-status \(what the Mac's ~\/\.pazmo\/bin\/pazmo-office mac status runs/);
 });
 
 test("mac disconnect stops the team Office, removes the agent, revokes on the Hub, removes Mac link files and mac-link.json, and keeps clones and the registry", async (t) => {

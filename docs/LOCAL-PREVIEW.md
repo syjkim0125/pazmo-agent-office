@@ -226,9 +226,12 @@ pazmo-office mac restart       # 팀 Office를 멈추고 up --team으로 다시 
 설치 명령으로 둔 Office는 컨테이너 안에서 돌고 Mac에는 Office와 node가 없다. 그래서 Mac에서 부르는 명령은 설치 명령이 `Office 준비` 맨 앞에 두는 sh 스크립트 `~/.pazmo/bin/pazmo-office` 하나다([Story](stories/office-in-container.md) T8).
 
 ```sh
+~/.pazmo/bin/pazmo-office mac status       # 허브 /mac의 설치 확인 네 칸과 Office 버전 줄
 ~/.pazmo/bin/pazmo-office mac disconnect   # 이 Mac 연결 끊기
 ~/.pazmo/bin/pazmo-office uninstall        # 되돌리기: 컨테이너 Office를 멈추고 지움, 허브 연결은 남김
 ```
+
+`mac status`는 허브가 이 Mac의 팀원에게 주는 설치 확인을 /mac과 같은 말로 보인다([Story](stories/claude-plugin-installs-office.md) T1, D1): 네 칸(Mac 연결됨, Office 켜짐, 실행기 준비됨, 담당 레포 연결됨)이 한 줄씩 `<칸>: 통과` 또는 `<칸>: 아직: <이유>`(`확인 중`도 같음)이고, 설치 명령을 다시 실행하면 고쳐지는 칸은 다음 줄에 그 명령이, 마지막 줄에 `Office <짧은 커밋> · 허브와 같음` 같은 버전 줄이 온다(Office가 꺼져 있거나 커밋을 말하지 않으면 없음). 통과한 칸에는 Mac 이름이나 레포 이름을 붙이지 않고, 첫 줄에 허브 주소만 쓴다. 허브에는 Office 데이터의 Mac 토큰으로 묻는다(`GET /api/mac/setup`, 읽기만 하고 통과 기록은 /mac을 열 때 남는다): Office 컨테이너가 켜져 있으면 그 안에서(`container mac-status`), 꺼져 있으면 그 이미지로 데이터 볼륨만 붙인 일회용 컨테이너에서. 아무것도 켜거나 바꾸지 않는다: Office VM이 꺼져 있으면 켜지 않고 `OFFICE_VM_OFF`로, Office VM이나 Office 컨테이너가 없으면 `OFFICE_NONE`으로 멈춘다(종료 코드 1). 허브가 이 Mac을 해제했으면 `MAC_REVOKED`, 이 경로가 없는 이전 허브면 `HUB_TOO_OLD`다.
 
 PL의 Hub 일도 같은 명령으로 한다: kit 기획(`team plan`, [Story](stories/mac-upload-starts-kit-plan.md)), story-qa Story 올리기(`team upload`)와 결과 승인(`team finish`, T9, H5). 명령은 켜진 Office 컨테이너 안에서 `team plan`·`team upload`·`team finish`를 부르고(`docker exec -i … container plan|upload|finish`), Mac에 있는 것은 표준 입력으로 넘긴다: PL의 말(기획의 하고 싶은 일, kit에 보내는 답, 리뷰에 붙이는 말. `--text <파일>`이나 `--text -`로 받은 바이트 그대로), Story와 Task 파일, 그리고 PL의 claude가 Mac의 `~/.pazmo/approvals/story-<N>-g4.json`에 쓰는 승인 기록. 허브가 승인을 받으면 Mac의 기록도 `….approved.json`으로 옮겨진다. Office가 꺼져 있으면 아무것도 보내지 않고 `OFFICE_OFF`로 멈춘다. claude용 안내(`~/.claude/skills/pazmo-hub-upload`·`pazmo-hub-finish`)는 설치 명령이 `내 Mac 연결` 끝에 이미지의 `team upload|finish --guide`로 두고(고친 안내와 링크는 그대로 둠), 로그인 때도 다시 놓는다(아래 "로그인 때 다시 놓이는 것"). `pazmo-hub-upload`는 "허브에 올려줘"로 kit 기획을 시작하고 대화에서 답하는 안내이고(아래 [PL 기획](#pl-기획새-story)의 "Mac의 claude에서 시작하고 답하기"), 그 마지막 절이 손으로 실행하는 `team upload`의 설명이다. `team plan`은 PL의 claude가 그 안내대로 돌린다.
 

@@ -179,7 +179,7 @@ case "$name" in
       "run --rm")
         # A container of its own: what its command printed (its JSON result).
         if [ -n "\${FAKE_RUN_OUT:-}" ]; then echo "$FAKE_RUN_OUT"; fi ;;
-      "exec pazmo-office")
+      "exec pazmo-office" | "exec pazmo-office-previous")
         # The Office in the container refuses stop --team while FAKE_TASK says a Task runs, as the real one does. The
         # install line and the Mac command stop it held, so that the container does not start it again (--hold).
         case "$*" in
@@ -191,8 +191,8 @@ case "$name" in
             if [ -f "$FAKE_LOG.guide.$g" ]; then cat "$FAKE_LOG.guide.$g"; else printf -- '---\nname: pazmo-hub-%s\ndescription: test guide\n---\n# %s\n' "$g" "$g"; fi ;;
           # team plan --guide prints the upload's guide (mac-upload-starts-kit-plan T3).
           *" team plan --guide") printf -- '---\nname: pazmo-hub-upload\ndescription: test guide\n---\n# upload\n' ;;
-          # What the Office printed for the Mac command's team plan that sends no words.
-          *" container plan "*) if [ -n "\${FAKE_EXEC_OUT:-}" ]; then echo "$FAKE_EXEC_OUT"; fi ;;
+          # What the Office printed for the Mac command's team plan that sends no words, or for its mac status.
+          *" container plan "* | *" container mac-status") if [ -n "\${FAKE_EXEC_OUT:-}" ]; then echo "$FAKE_EXEC_OUT"; fi ;;
         esac ;;
       "exec -i")
         # What the Office printed for the Mac command's team upload, finish or plan.
@@ -904,7 +904,7 @@ test("T8: Office 준비 first puts the Mac's own command in ~/.pazmo/bin, also w
   const usage = await command(w, []);
   assert.equal(usage.code, 2);
   assert.match(usage.stderr, /사용법: ~\/\.pazmo\/bin\/pazmo-office mac disconnect \| uninstall/);
-  for (const args of [["mac"], ["mac", "status"], ["disconnect"], ["uninstall", "--now"]]) {
+  for (const args of [["mac"], ["mac", "status", "--now"], ["status"], ["disconnect"], ["uninstall", "--now"]]) {
     const other = await command(w, args);
     assert.equal(other.code, 2, args.join(" "));
   }
@@ -1037,6 +1037,87 @@ test("T8: when the work on the Office's data fails, the Office container stays (
   assert.match(r.stderr, /Office 데이터에서 마치지 못했습니다\. 위의 메시지를 확인한 뒤 다시 실행하세요: ~\/\.pazmo\/bin\/pazmo-office mac disconnect/);
   assert.equal(w.docker().some((c) => c.startsWith("docker rm ")), false);
   for (const f of startFiles(w)) assert.equal(existsSync(f), false, "a stopped Office must not come back at the next login");
+});
+
+// ---- claude-plugin-installs-office T1: mac status, the hub's setup check from the Mac ----
+
+const STATUS_OUT = `허브 ${PUBLIC}의 설치 확인\nMac 연결됨: 통과\nOffice 켜짐: 통과\n실행기 준비됨: 통과\n담당 레포 연결됨: 통과\nOffice 0123456 · 허브와 같음`;
+/** Nothing a status must not do: start, stop, remove or make a container, start the VM, or touch the start at login. */
+const changedNothing = (w) => {
+  assert.equal(w.docker().some((c) => /^docker (start|stop|rm|rename|create|pull|volume|image rm) /.test(c) || / stop --team/.test(c)), false, w.docker().join("\n"));
+  assert.equal(w.calls().some((c) => /^(colima|launchctl|brew) /.test(c)), false, w.calls().join("\n"));
+  for (const f of startFiles(w)) assert.ok(existsSync(f), f);
+};
+
+test("claude-plugin-installs-office T1, D1: mac status asks the hub in the Office container when it is on, or in a container of its own on the Office's data when it is off, prints what the Office printed and changes nothing", async (t) => {
+  const w = await installed(t);
+  const commandText = readFileSync(commandPath(w), "utf8");
+  const on = await command(w, ["mac", "status"], { FAKE_STATES: "pazmo-office=true", FAKE_EXEC_OUT: STATUS_OUT });
+  assert.equal(on.code, 0, on.text);
+  assert.equal(on.stdout, `${STATUS_OUT}\n`);
+  assert.equal(on.stderr, "");
+  assert.deepEqual(w.docker(), [
+    "docker version --format {{.Server.Version}}",
+    "docker container inspect --format {{.State.Running}} pazmo-office",
+    "docker exec pazmo-office pazmo-office container mac-status",
+  ]);
+  assert.ok(w.calls().filter((c) => c.startsWith("docker ")).every((c) => c.startsWith(`docker --host ${w.socket} `)), "the Office VM's own docker");
+  assert.deepEqual(w.stdinKinds().slice(-w.calls().length).filter((l) => !l.endsWith(" char")), [], "no tool reads anything but /dev/null");
+  changedNothing(w);
+
+  // The Office container stopped: its image, on the Office's data, in a container of its own.
+  const off = await command(w, ["mac", "status"], { FAKE_STATES: "pazmo-office=false", FAKE_RUN_IMAGE: IMAGE, FAKE_RUN_OUT: STATUS_OUT });
+  assert.equal(off.code, 0, off.text);
+  assert.equal(off.stdout, `${STATUS_OUT}\n`);
+  assert.deepEqual(w.docker(), [
+    "docker version --format {{.Server.Version}}",
+    "docker container inspect --format {{.State.Running}} pazmo-office",
+    "docker container inspect --format {{.State.Running}} pazmo-office-previous",
+    "docker container inspect --format {{.Config.Image}} pazmo-office",
+    ONE_OFF("mac-status"),
+  ]);
+  changedNothing(w);
+
+  // While the Office changes to the hub's version, the earlier one still on answers.
+  const changing = await command(w, ["mac", "status"], { FAKE_STATES: "pazmo-office-update=true pazmo-office-previous=true", FAKE_EXEC_OUT: STATUS_OUT });
+  assert.equal(changing.code, 0, changing.text);
+  assert.ok(w.docker().includes("docker exec pazmo-office-previous pazmo-office container mac-status"), w.docker().join("\n"));
+  changedNothing(w);
+
+  // What the Office could not get from the hub is its own line, and the exit code is its.
+  const refused = await command(w, ["mac", "status"], { FAKE_STATES: "pazmo-office=true", FAKE_FAIL_IN: "container mac-status" });
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /fake docker failed/);
+  assert.equal(readFileSync(commandPath(w), "utf8"), commandText);
+});
+
+test("claude-plugin-installs-office T1: mac status with the Office VM off says so without starting it; with no Office VM or no Office container it says to run the install line", async (t) => {
+  const w = await installed(t);
+  const vmOff = await command(w, ["mac", "status"], { FAKE_FAIL_IN: "version --format", FAKE_STATES: "pazmo-office=false" });
+  assert.equal(vmOff.code, 1);
+  assert.equal(vmOff.stdout, "");
+  assert.deepEqual(JSON.parse(vmOff.stderr), {
+    code: "OFFICE_VM_OFF",
+    error: "Office가 꺼져 있습니다(Office VM이 꺼져 있어 허브에 설치 확인을 묻지 못했습니다). 허브의 /mac 화면에 있는 설치 명령을 Mac 터미널에서 다시 실행하세요.",
+  });
+  assert.deepEqual(w.docker(), ["docker version --format {{.Server.Version}}"]);
+  changedNothing(w);
+
+  const gone = await command(w, ["mac", "status"], { FAKE_STATES: "" });
+  assert.equal(gone.code, 1);
+  assert.equal(JSON.parse(gone.stderr).code, "OFFICE_NONE");
+  assert.match(gone.stderr, /Office 컨테이너가 없습니다\. 허브의 \/mac 화면에 있는 설치 명령을 Mac 터미널에서 다시 실행하세요\./);
+  assert.equal(w.docker().some((c) => / (exec|run) /.test(c)), false, w.docker().join("\n"));
+  changedNothing(w);
+
+  rmSync(join(w.home, ".colima", "pazmo-office"), { recursive: true });
+  const none = await command(w, ["mac", "status"], { FAKE_FAIL_IN: "version --format" });
+  assert.equal(none.code, 1);
+  assert.deepEqual(JSON.parse(none.stderr), {
+    code: "OFFICE_NONE",
+    error: "이 Mac에는 Office가 없습니다. 허브의 /mac 화면에 있는 설치 명령을 Mac 터미널에서 실행하세요.",
+  });
+  changedNothing(w);
 });
 
 // ---- T9: the PL's hub upload and result approval from the Mac (H5) ----

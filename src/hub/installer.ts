@@ -359,6 +359,9 @@ const MAC_COMMAND = `#!/bin/sh
 #     The same, but this Mac stays connected to the hub: to go back to the Office an earlier hub's install line set up.
 # A Task under way refuses both, and then nothing changes. The Office VM and the Office's data (the repos it cloned)
 # stay.
+#   ~/.pazmo/bin/pazmo-office mac status
+#     The hub's setup check for this Mac's member, as the hub's /mac shows it: its four rows (Mac 연결됨, Office 켜짐,
+#     실행기 준비됨, 담당 레포 연결됨), each 통과 or 아직 with why, and the Office version line. It changes nothing.
 #   ~/.pazmo/bin/pazmo-office team upload --story <Story.md> --tasks <tasks.json> [--project <name or id>]
 #   ~/.pazmo/bin/pazmo-office team finish --story <Story number>
 #     The PL's hub upload of a Story in the older story-qa shape, which the PL runs by hand, and the result approval,
@@ -389,6 +392,7 @@ APPROVALS="$HOME/.pazmo/approvals"
 
 usage() {
   echo "사용법: ~/.pazmo/bin/pazmo-office mac disconnect | uninstall" >&2
+  echo "        ~/.pazmo/bin/pazmo-office mac status" >&2
   echo "        ~/.pazmo/bin/pazmo-office team upload --story <Story.md> --tasks <tasks.json> [--project <프로젝트 이름 또는 id>]" >&2
   echo "        ~/.pazmo/bin/pazmo-office team finish --story <Story 번호>" >&2
   echo "        ~/.pazmo/bin/pazmo-office team plan start --title <제목> --text <파일 또는 -> [--project <프로젝트 이름 또는 id>] [--direct]" >&2
@@ -580,6 +584,35 @@ team_plan() {
   fi
 }
 
+# mac status (claude-plugin-installs-office T1, D1): the hub's setup check for this Mac's member and the Office version
+# line, in the hub's own words. The hub is asked with this Mac's token, which only the Office's data holds: in the
+# Office container when it is on, else in a container of its own on that data from the Office's image (as mac
+# disconnect does). It changes nothing: an Office VM that is off stays off, and no Office is started.
+mac_status() {
+  if ! office_docker version --format '{{.Server.Version}}' >/dev/null 2>&1; then
+    if [ ! -d "$COLIMA_HOME/$PROFILE" ]; then
+      refuse OFFICE_NONE "이 Mac에는 Office가 없습니다. 허브의 /mac 화면에 있는 설치 명령을 Mac 터미널에서 실행하세요."
+    fi
+    refuse OFFICE_VM_OFF "Office가 꺼져 있습니다(Office VM이 꺼져 있어 허브에 설치 확인을 묻지 못했습니다). 허브의 /mac 화면에 있는 설치 명령을 Mac 터미널에서 다시 실행하세요."
+  fi
+  # The Office on, or the earlier one still on while the Office changes to the hub's version.
+  for C in "$CONTAINER" "$CONTAINER-previous"; do
+    if [ "$(state "$C")" = true ]; then
+      office_docker exec "$C" pazmo-office container mac-status
+      return
+    fi
+  done
+  IMAGE=""
+  for C in "$CONTAINER" "$CONTAINER-previous"; do
+    IMAGE="$(office_docker container inspect --format '{{.Config.Image}}' "$C" 2>/dev/null)" || IMAGE=""
+    if [ -n "$IMAGE" ]; then break; fi
+  done
+  if [ -z "$IMAGE" ]; then
+    refuse OFFICE_NONE "Office 컨테이너가 없습니다. 허브의 /mac 화면에 있는 설치 명령을 Mac 터미널에서 다시 실행하세요."
+  fi
+  office_docker run --rm -v "$VOLUME:/home/node" "$IMAGE" pazmo-office container mac-status
+}
+
 case "\${1:-}" in
   team)
     case "\${2:-}" in
@@ -592,6 +625,9 @@ case "\${1:-}" in
 esac
 
 case "$*" in
+  "mac status")
+    mac_status
+    exit ;;
   "mac disconnect") WHAT=disconnect ;;
   uninstall) WHAT=uninstall ;;
   *) usage ;;

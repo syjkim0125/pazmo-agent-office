@@ -4,7 +4,7 @@ import { request } from "node:http";
 import { request as secureRequest } from "node:https";
 import { checkServerIdentity } from "node:tls";
 import { DatabaseSync } from "node:sqlite";
-import { HubStore, MAC_CODE_TTL } from "../src/hub/store.ts";
+import { HubStore, MAC_CODE_TTL, MAC_OFFLINE_MS } from "../src/hub/store.ts";
 import { StoryBoard } from "../src/hub/story-store.ts";
 import { startHubServer } from "../src/hub/server.ts";
 import { linkApi } from "../src/hub/link-api.ts";
@@ -44,11 +44,15 @@ async function seeded(t, options) {
   return { ...ctx, admin, b, be, fe, ops, mac, pair };
 }
 
-/** A hub behind the OpenShift router: plain HTTP on the public host, with an injectable X-Forwarded-For. */
-async function proxyHub(t) {
+/** A hub behind the OpenShift router: plain HTTP on the public host, with an injectable X-Forwarded-For. `installer`
+ * makes it serve the install line, as a hub run with an Office commit does. */
+async function proxyHub(t, installer) {
   const db = new DatabaseSync(":memory:");
   const store = new HubStore(db);
-  const hub = await startHubServer({ store, listen: { kind: "proxy", publicUrl: PUBLIC, host: "127.0.0.1", port: 0 } }, linkApi(store, new StoryBoard(db)));
+  const hub = await startHubServer(
+    { store, listen: { kind: "proxy", publicUrl: PUBLIC, host: "127.0.0.1", port: 0 }, ...(installer ? { installer } : {}) },
+    linkApi(store, new StoryBoard(db)),
+  );
   t.after(() => hub.close());
   const call = (method, path, { headers = {}, body } = {}) =>
     new Promise((resolve, reject) => {
@@ -122,7 +126,7 @@ test("createRateLimit holds at most 10000 keys: windows that ended go first, the
 test("Mac routes need protocol 4: none, 1, 2, 3 or 5 is 426 PROTOCOL_MISMATCH with expected 4", async (t) => {
   const { api } = await seeded(t);
   for (const protocol of ["", "1", "2", "3", "5", "04"])
-    for (const [method, path] of [["POST", "/api/mac/start"], ["POST", "/api/mac/token"], ["GET", "/api/mac/repos"], ["POST", "/api/mac/nope"]]) {
+    for (const [method, path] of [["POST", "/api/mac/start"], ["POST", "/api/mac/token"], ["GET", "/api/mac/repos"], ["GET", "/api/mac/setup"], ["POST", "/api/mac/nope"]]) {
       const res = await api(method, path, { protocol, body: method === "POST" ? { name: "x" } : undefined });
       assert.equal(res.status, 426, `${method} ${path} with protocol "${protocol}"`);
       assert.equal(res.json.error, "PROTOCOL_MISMATCH");
@@ -140,7 +144,7 @@ test("an unknown Mac route is 404 and a wrong method 405, as JSON", async (t) =>
     assert.equal(res.json.error, "NOT_FOUND");
     assert.equal(res.headers["content-type"], JSON_TYPE);
   }
-  for (const [method, path] of [["GET", "/api/mac/start"], ["GET", "/api/mac/token"], ["POST", "/api/mac/repos"], ["GET", "/api/mac/link"], ["GET", "/api/mac/heartbeat"], ["GET", "/api/mac/revoke"], ["PUT", "/api/mac/start"], ["DELETE", "/api/mac/revoke"]]) {
+  for (const [method, path] of [["GET", "/api/mac/start"], ["GET", "/api/mac/token"], ["POST", "/api/mac/repos"], ["POST", "/api/mac/setup"], ["GET", "/api/mac/link"], ["GET", "/api/mac/heartbeat"], ["GET", "/api/mac/revoke"], ["PUT", "/api/mac/start"], ["DELETE", "/api/mac/revoke"]]) {
     const res = await mac(method, path);
     assert.equal(res.status, 405, `${method} ${path}`);
     assert.equal(res.json.error, "METHOD", "the method is refused before any token is looked at");
@@ -323,6 +327,89 @@ test("office-in-container E3: the heartbeat answer names the Hub's Office commit
   const plain = await seeded(t);
   const other = await plain.pair();
   assert.deepEqual((await plain.mac("POST", "/api/mac/heartbeat", { token: other.macToken, body: { state: "idle", ...waiting } })).json, { ok: true });
+});
+
+test("claude-plugin-installs-office D1: /api/mac/setup gives the Mac's member the four setup rows in /mac's words and the Office version line, and records nothing", async (t) => {
+  const hubCommit = "c".repeat(40);
+  const own = "a".repeat(40);
+  const clock = { now: 1_000_000_000_000 };
+  const { mac, pair, store, b, be, ops } = await seeded(t, { officeCommit: hubCommit, storeNow: () => clock.now });
+  const { macToken } = await pair();
+  const setup = async () => {
+    const res = await mac("GET", "/api/mac/setup", { token: macToken });
+    assert.equal(res.status, 200, res.text);
+    assert.equal(res.headers["content-type"], JSON_TYPE);
+    return res.json;
+  };
+  const beat = (body) => mac("POST", "/api/mac/heartbeat", { token: macToken, body });
+
+  // Allowed, its Office not heard from yet: starting, as /mac says it.
+  assert.deepEqual(await setup(), {
+    rows: [
+      { key: "mac", label: "Mac 연결됨", state: "pass", text: "Mac 연결됨: 내 Mac" },
+      { key: "office", label: "Office 켜짐", state: "checking", text: "Office가 켜지기를 기다리는 중입니다." },
+      { key: "runners", label: "실행기 준비됨", state: "checking", text: "Office가 켜지면 확인합니다." },
+      { key: "repos", label: "담당 레포 연결됨", state: "checking", text: "Office가 켜지면 확인합니다. 담당 레포: app-be, app-ops" },
+    ],
+    ready: false,
+    version: null,
+  });
+
+  // On, at another commit and waiting to change: the rows and the version line /mac shows.
+  await beat({ state: "idle", detail: null, office: { commit: own, auto: true }, update: { state: "waiting", target: hubCommit, reason: null } });
+  const waiting = await setup();
+  assert.deepEqual(waiting.rows.map((r) => [r.key, r.state]), [["mac", "pass"], ["office", "pass"], ["runners", "pass"], ["repos", "wait"]]);
+  assert.equal(waiting.rows[3].text, "아직 연결되지 않은 레포: app-be, app-ops. Office가 레포를 내려받는 중이면 곧 바뀝니다.");
+  assert.equal(waiting.version, "Office aaaaaaa · 일이 끝나면 새 버전으로 바뀜");
+  assert.equal(waiting.ready, false);
+  await beat({ state: "idle", detail: null, office: { commit: own, auto: true }, update: { state: "failed", target: hubCommit, reason: "이미지를 받지 못함" } });
+  assert.equal((await setup()).version, "Office aaaaaaa · 새 버전으로 바꾸지 못해 다시 시도함(이미지를 받지 못함)", "the reason, as the member's own /mac gives it");
+
+  // Every row passes once the repos are linked and the Office runs the hub's commit.
+  for (const repoId of [be, ops]) assert.equal((await mac("POST", "/api/mac/link", { token: macToken, body: { repoId } })).status, 200);
+  await beat({ state: "working", detail: null, office: { commit: hubCommit, auto: true }, update: null });
+  const ready = await setup();
+  assert.deepEqual(ready.rows.map((r) => r.state), ["pass", "pass", "pass", "pass"]);
+  assert.equal(ready.ready, true);
+  assert.equal(ready.version, "Office ccccccc · 허브와 같음");
+  assert.equal(JSON.stringify(ready).includes(macToken), false);
+
+  // Read only: the pass is not recorded, so once the Mac is off the member has not passed. /mac records it.
+  clock.now += MAC_OFFLINE_MS + 1;
+  assert.deepEqual([store.setupCheck(b.id).verified, store.setupCheck(b.id).passed], [false, false]);
+  clock.now -= MAC_OFFLINE_MS + 1;
+  assert.equal(store.setupCheck(b.id).verified, true);
+  clock.now += MAC_OFFLINE_MS + 1;
+  assert.equal(store.setupCheck(b.id).passed, true);
+  const off = await setup();
+  assert.deepEqual(off.rows.map((r) => [r.key, r.state, r.text]).slice(1, 2), [["office", "wait", "Office가 꺼져 있습니다. Mac 터미널에서 설치 명령을 다시 실행하세요."]]);
+  assert.equal(off.version, null, "an Office that is off names no version, as on /mac");
+
+  // A revoked Mac learns nothing.
+  await mac("POST", "/api/mac/revoke", { token: macToken, body: {} });
+  assert.deepEqual((await mac("GET", "/api/mac/setup", { token: macToken })).json, UNAUTHORIZED);
+});
+
+test("claude-plugin-installs-office D1: on a hub that serves the install line, a setup row that running it fixes gives it, as /mac does; an Office that names no commit has no version line", async (t) => {
+  const { store, call, fresh } = await proxyHub(t, { officeCommit: "0123456789abcdef0123456789abcdef01234567" });
+  const admin = store.acceptInvite(store.bootstrapAdmin(), "admin").member;
+  const started = (await fresh()).json;
+  store.approveMac(admin, started.userCode);
+  const headers = { "x-pazmo-hub-protocol": "4", "content-type": "application/json" };
+  const { macToken } = (await call("POST", "/api/mac/token", { headers, body: JSON.stringify({ deviceCode: started.deviceCode }) })).json;
+  const auth = { ...headers, authorization: `Bearer ${macToken}` };
+  await call("POST", "/api/mac/heartbeat", { headers: auth, body: JSON.stringify({ state: "limited", detail: "claude: login" }) });
+  const res = await call("GET", "/api/mac/setup", { headers: auth });
+  assert.equal(res.status, 200, res.text);
+  assert.deepEqual(res.json.rows[2], {
+    key: "runners",
+    label: "실행기 준비됨",
+    state: "wait",
+    text: "claude 토큰이 없거나 만료됐습니다. Mac 터미널에서 아래 설치 명령을 다시 실행하세요.",
+    command: `curl -fsSL ${PUBLIC}/install.sh | sh`,
+  });
+  assert.deepEqual(res.json.rows[3], { key: "repos", label: "담당 레포 연결됨", state: "pass", text: "담당 레포 없음" });
+  assert.equal(res.json.version, null, "this Office names no commit");
 });
 
 test("link is NOT_OWNER and NOT_FOUND as JSON; heartbeat with state sleeping is 400 INVALID", async (t) => {

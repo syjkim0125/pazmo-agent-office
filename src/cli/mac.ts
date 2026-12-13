@@ -34,7 +34,7 @@ import {
   rerunCommand,
   writeMacLink,
 } from "../team/mac.ts";
-import type { MacCall, MacLinkFile } from "../team/mac.ts";
+import type { MacCall, MacLinkFile, MacSetup } from "../team/mac.ts";
 import { LINKED_ELSEWHERE_PROBLEM, reposDir, SYNC_BUSY, syncMacRepos } from "../team/mac-sync.ts";
 import type { MacRepoResult } from "../team/mac-sync.ts";
 import { macRestartPath } from "../team/mac-watch.ts";
@@ -597,6 +597,73 @@ async function macStatus(e: Env, d: MacCliDeps) {
     team,
     ...(problem ? { problem } : {}),
   };
+}
+
+const SETUP_WORD: Record<MacSetup["rows"][number]["state"], string> = { pass: "통과", wait: "아직", checking: "확인 중" };
+
+/**
+ * The lines of the Mac's `mac status` (claude-plugin-installs-office T1, D1): the four rows of the setup check, each
+ * "<row>: 통과" or "<row>: 아직: <why>" (확인 중 likewise) as /mac words them, the install line under a row that running it
+ * fixes, then the Office version line when the Hub gives one. A passing row adds nothing to 통과, so no Mac name goes
+ * in; the hub's address is the only other thing named.
+ */
+export function setupLines(hub: string, setup: MacSetup): string {
+  const lines = [`허브 ${hub}의 설치 확인`];
+  for (const row of setup.rows) {
+    lines.push(row.state === "pass" ? `${row.label}: 통과` : `${row.label}: ${SETUP_WORD[row.state]}: ${row.text}`);
+    if (row.state !== "pass" && row.command) lines.push(`  ${row.command}`);
+  }
+  if (setup.version) lines.push(setup.version);
+  return `${lines.join("\n")}\n`;
+}
+
+/** Why the Hub did not give the setup check, in one line that says what to do; nothing the Hub sent is quoted but its
+ * own refusal message, and a network error is named only by its code. */
+function setupFailure(error: unknown, hub: string): OfficeError {
+  const { code, status, message } = fields(error);
+  const page = /^HUB_BAD_RESPONSE_(\d{3})$/.exec(message);
+  const httpStatus = status ?? (page ? Number(page[1]) : undefined);
+  if (status === 401)
+    return new OfficeError("MAC_REVOKED", `허브(${hub})에서 이 Mac 연결이 해제됐습니다. 다시 연결하려면 Mac 터미널에서 실행하세요: ${rerunCommand(hub)}`);
+  // A Hub from before the route answers 404 (claude-plugin-installs-office D1).
+  if (status === 404)
+    return new OfficeError("HUB_TOO_OLD", `허브(${hub})가 Mac에 설치 확인을 알려 주지 않는 버전입니다. 허브의 /mac 화면에서 확인하세요.`);
+  if (httpStatus !== undefined && httpStatus >= 500)
+    return new OfficeError("HUB_NOT_READY", `허브(${hub})가 아직 준비되지 않았습니다(${httpStatus}). 잠시 뒤 다시 보세요.`);
+  if (status !== undefined) {
+    const said = printable(message).trim();
+    return new OfficeError(code ? printable(code) : `HUB_${status}`, `허브가 설치 확인을 거절했습니다${said ? `: ${said}` : ""}`);
+  }
+  if (page || code === "HUB_BAD_RESPONSE")
+    return new OfficeError("HUB_BAD_RESPONSE", `허브(${hub})의 설치 확인 답을 이해하지 못했습니다. 허브의 /mac 화면에서 확인하세요.`);
+  if (code === "HUB_TLS_UNTRUSTED")
+    return new OfficeError(
+      "HUB_TLS_UNTRUSTED",
+      `허브(${hub})의 인증서를 Office가 믿지 못해 설치 확인을 받지 못했습니다. 허브 주소가 맞는지, 회사 인증서가 이 Mac에 설치돼 있는지 확인하세요.`,
+    );
+  const why = code ?? (/^HUB_[A-Z_]+$/.test(message) ? message : undefined);
+  return new OfficeError(
+    "HUB_UNREACHABLE",
+    `허브(${hub})에 닿지 않아 설치 확인을 받지 못했습니다${why ? `(${printable(why)})` : ""}. 네트워크와 VPN을 확인한 뒤 다시 보세요.`,
+  );
+}
+
+/**
+ * `container mac-status`, what the Mac's `~/.pazmo/bin/pazmo-office mac status` runs on the Office's data (in the Office
+ * container, or one of its own when the Office is off): the setup check the Hub gives this Mac's member, asked with the
+ * Mac token in mac-link.json, as `setupLines` words it. Changes nothing, here or on the Hub.
+ */
+export async function macSetupStatus(options: { dataDir?: string }, d: { call?: MacCall } = {}): Promise<string> {
+  const file = readMacLink(dataRoot(options.dataDir));
+  if (!file)
+    fail("MAC_NOT_CONNECTED", "이 Mac은 아직 허브에 연결되지 않았습니다. 허브의 /mac 화면에 있는 설치 명령을 Mac 터미널에서 실행하세요.");
+  let setup: MacSetup;
+  try {
+    setup = await macClient(file, d.call ?? macCall).setup();
+  } catch (error) {
+    throw setupFailure(error, file.hub);
+  }
+  return setupLines(file.hub, setup);
 }
 
 /**

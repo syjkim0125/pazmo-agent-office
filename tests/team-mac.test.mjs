@@ -626,6 +626,42 @@ test("macClient refuses a reply of the wrong shape with HUB_BAD_RESPONSE", async
   assert.deepEqual(await macClient(link(), async () => ({ repos: [{ ...REPO, more: 1 }], more: 2 })).repos(), [REPO]);
 });
 
+test("claude-plugin-installs-office D1: macClient.setup asks GET /api/mac/setup with the Mac token, makes the Hub's words printable, and refuses another shape", async () => {
+  const ROWS = [
+    { key: "mac", label: "Mac 연결됨", state: "pass", text: "Mac 연결됨: Mac" },
+    { key: "office", label: "Office 켜짐", state: "checking", text: "Office가 켜지기를 기다리는 중입니다." },
+    { key: "runners", label: "실행기 준비됨", state: "wait", text: "claude 토큰이\n없거나 만료됐습니다.", command: "curl -fsSL https://hub.example.com/install.sh | sh" },
+    { key: "repos", label: "담당 레포 연결됨", state: "pass", text: "담당 레포 없음" },
+  ];
+  const calls = [];
+  const reply = { rows: ROWS, ready: false, version: "Office aaaaaaa · 허브와 같음\u009b", more: 1 };
+  const client = macClient(link(), async (target, method, path, body) => (calls.push({ target, method, path, body }), reply));
+  assert.deepEqual(await client.setup(), {
+    rows: [ROWS[0], ROWS[1], { ...ROWS[2], text: "claude 토큰이 없거나 만료됐습니다." }, ROWS[3]],
+    ready: false,
+    version: "Office aaaaaaa · 허브와 같음 ",
+  });
+  assert.deepEqual(calls, [{ target: { hub: HUB, token: TOKEN }, method: "GET", path: "/api/mac/setup", body: undefined }]);
+  assert.deepEqual((await macClient(link(), async () => ({ rows: [], ready: true, version: null })).setup()), { rows: [], ready: true, version: null });
+  for (const bad of [
+    null, {}, { rows: ROWS }, { rows: ROWS, ready: "no", version: null }, { rows: {}, ready: false, version: null },
+    { rows: ROWS, ready: false }, { rows: ROWS, ready: false, version: 7 },
+    { rows: [{ ...ROWS[0], key: "other" }], ready: false, version: null },
+    { rows: [{ ...ROWS[0], state: "fail" }], ready: false, version: null },
+    { rows: [{ ...ROWS[0], label: "" }], ready: false, version: null },
+    { rows: [{ ...ROWS[0], text: null }], ready: false, version: null },
+    { rows: [{ ...ROWS[2], command: 1 }], ready: false, version: null },
+    { rows: [null], ready: false, version: null },
+  ])
+    await assert.rejects(macClient(link(), async () => bad).setup(), (e) => e.code === "HUB_BAD_RESPONSE" && e.message === "HUB_BAD_RESPONSE", JSON.stringify(bad));
+  await assert.rejects(
+    macClient(link(), async () => {
+      throw hubError(401, "UNAUTHORIZED");
+    }).setup(),
+    (e) => e.status === 401 && e.code === "UNAUTHORIZED",
+  );
+});
+
 test("macClient lets a Hub error through as it came (status and code), for the caller to classify", async () => {
   const client = macClient(link(), async () => {
     throw hubError(401, "UNAUTHORIZED");

@@ -1,4 +1,5 @@
 import type { IncomingMessage } from "node:http";
+import { officeVersionText } from "./pages.ts";
 import { HUB_MAC_PROTOCOL } from "./protocol.ts";
 import type { RateLimit } from "./rate-limit.ts";
 import { FORM_LIMIT, json, readBody, type LinkHandler } from "./server.ts";
@@ -31,6 +32,7 @@ const ROUTES: Record<string, readonly Method[]> = {
   "/api/mac/start": ["POST"],
   "/api/mac/token": ["POST"],
   "/api/mac/repos": ["GET"],
+  "/api/mac/setup": ["GET"],
   "/api/mac/link": ["POST"],
   "/api/mac/heartbeat": ["POST"],
   "/api/mac/revoke": ["POST"],
@@ -49,6 +51,8 @@ export function macApi(
     /** The Office commit the Macs follow (office-in-container E3): in every heartbeat answer as `office`, so a Mac's
      * Office needs no other call to know it. Null or absent: the answer names none. */
     officeCommit?: string | null;
+    /** The hub's install line, which a setup row that running it fixes gives (as /mac does); null on a hub without one. */
+    install?: () => string | null;
   },
 ): LinkHandler {
   return async (req, res, url) => {
@@ -88,6 +92,16 @@ export function macApi(
     let mac = authorize();
     if (!mac) return unauthorized();
     if (path === "/api/mac/repos") return json(res, 200, { repos: store.macRepos(mac) });
+    // claude-plugin-installs-office D1: the member's four setup rows and the Office version line, in /mac's own words,
+    // for the Mac's `mac status`. Read only.
+    if (path === "/api/mac/setup") {
+      const setup = store.macSetup(mac, o.install?.() ?? null);
+      return json(res, 200, {
+        rows: setup.rows,
+        ready: setup.ready,
+        version: officeVersionText(setup.office, o.officeCommit ?? null, { reason: true }),
+      });
+    }
     // Nothing to type-check, so no body is required: a Mac that posts nothing can still disconnect itself.
     if (path === "/api/mac/revoke") return json(res, 200, store.revokeOwnMac(mac));
     const raw = await readBody(req, FORM_LIMIT);

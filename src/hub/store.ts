@@ -5,7 +5,7 @@ import { HUB_ANSWERABLE, OUTGOING_SUMMARY_LIMIT, parseSnapshot, type HubSnapshot
 import { normalizeRemote } from "./remote.ts";
 import { isBaseBranchName } from "./story-protocol.ts";
 import { hashPassword, normalizeEmail, passwordProblem, verifyPassword } from "./account.ts";
-import { setupRows, type SetupView } from "./setup.ts";
+import { setupRows, type SetupRow, type SetupView } from "./setup.ts";
 
 export class HubError extends Error {
   code: string;
@@ -1361,16 +1361,8 @@ export class HubStore {
     return badges;
   }
 
-  /**
-   * The member's setup check (hub-setup-first): the four rows as they stand now, and whether the member may use the hub.
-   * A member passes when an admin exempted them, when they passed with the Mac they have now (H2: that Mac going off
-   * keeps it; revoking it or pairing a new one does not), or when the rows pass now, which records that Mac (S3a).
-   * `install` is the hub's install line, the command a row that waits on the runners gives to run (E5).
-   */
-  setupCheck(memberId: string, install: string | null = null): SetupView {
-    const m = this.#get<{ setup_exempt: number; setup_mac_id: string | null }>(
-      "SELECT setup_exempt,setup_mac_id FROM hub_members WHERE id=? AND revoked_at IS NULL", memberId,
-    );
+  /** The member's four setup rows as they stand now, with the newest live Mac they are about. Reads only. */
+  #setupNow(memberId: string, install: string | null): { rows: SetupRow[]; mac: MacView | null } {
     const [mac] = this.macs(memberId);
     // A repo counts as linked by this Mac's live link, or by a live link made with a connection string (which the Mac
     // cannot replace: macLink refuses it as LINKED_ELSEWHERE), the same rule as #liveLinks.
@@ -1383,7 +1375,28 @@ export class HubStore {
       mac?.id ?? null, memberId,
     ).map((r) => ({ name: r.name, linked: r.linked === 1 }));
     const starting = !!mac && mac.lastSeen === null && this.#now() - mac.createdAt <= MAC_OFFLINE_MS;
-    const rows = setupRows({ mac: mac ?? null, repos, starting, install });
+    return { rows: setupRows({ mac: mac ?? null, repos, starting, install }), mac: mac ?? null };
+  }
+  /**
+   * What a connected Mac's own `mac status` shows (claude-plugin-installs-office D1): its member's four setup rows as
+   * /mac shows them now, and the Office the newest live Mac runs (its version line). Read with the Mac token, and
+   * read only: a pass is recorded when the member opens /mac (setupCheck), not here.
+   */
+  macSetup(m: MacAuth, install: string | null): { rows: SetupRow[]; ready: boolean; office: MacOffice | null } {
+    const { rows, mac } = this.#setupNow(m.member.id, install);
+    return { rows, ready: rows.every((r) => r.state === "pass"), office: mac?.office ?? null };
+  }
+  /**
+   * The member's setup check (hub-setup-first): the four rows as they stand now, and whether the member may use the hub.
+   * A member passes when an admin exempted them, when they passed with the Mac they have now (H2: that Mac going off
+   * keeps it; revoking it or pairing a new one does not), or when the rows pass now, which records that Mac (S3a).
+   * `install` is the hub's install line, the command a row that waits on the runners gives to run (E5).
+   */
+  setupCheck(memberId: string, install: string | null = null): SetupView {
+    const m = this.#get<{ setup_exempt: number; setup_mac_id: string | null }>(
+      "SELECT setup_exempt,setup_mac_id FROM hub_members WHERE id=? AND revoked_at IS NULL", memberId,
+    );
+    const { rows, mac } = this.#setupNow(memberId, install);
     const ready = rows.every((r) => r.state === "pass");
     const exempt = m?.setup_exempt === 1;
     let verified = !!m && !!mac && m.setup_mac_id === mac.id;
