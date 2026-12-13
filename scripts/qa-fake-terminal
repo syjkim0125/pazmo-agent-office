@@ -1,0 +1,28 @@
+#!/bin/sh
+# QA fixture: a stand-in for the new Terminal window that Claude Code's pazmo-office plugin opens for the hub's install
+# line (claude-plugin-installs-office T3, D3). Give its absolute path as PAZMO_QA_TERMINAL, with HOME set to the test
+# home, in the environment of the claude run that has the plugin:
+#   PAZMO_QA_TERMINAL=<repository>/scripts/qa-fake-terminal
+# The plugin's launcher then calls it with the window's .command file in place of `open -a Terminal <file>`. It appends
+# "open -a Terminal <file>" to $HOME/terminal.log, then runs the file in the background as Terminal would, with this
+# environment (so the install line gets the PAZMO_QA_ settings of the run) and no terminal to read, and returns at once,
+# as open does. What the window would show is appended to $HOME/terminal-window.log, after a line
+# "=== window <UTC time> ===" and before a line "=== exit <code> ===".
+# It refuses to run with HOME at this user's own home, so a test can never write into the real one.
+set -eu
+
+ACCOUNT_HOME="$(dscl . -read "/Users/$(id -un)" NFSHomeDirectory 2>/dev/null | sed -n 's/^NFSHomeDirectory: //p')"
+if [ -z "${HOME:-}" ] || [ -z "$ACCOUNT_HOME" ] ||
+  [ "$(cd "$HOME" 2>/dev/null && pwd -P)" = "$(cd "$ACCOUNT_HOME" 2>/dev/null && pwd -P)" ]; then
+  echo "qa-fake-terminal: HOME must be a test home, not this user's own" >&2
+  exit 64
+fi
+if [ $# -ne 1 ] || [ ! -f "$1" ] || [ ! -x "$1" ]; then
+  echo "qa-fake-terminal: give the window's .command file (an executable file)" >&2
+  exit 64
+fi
+
+printf 'open -a Terminal %s\n' "$1" >>"$HOME/terminal.log"
+nohup sh -c 'echo "=== window $(date -u +%Y-%m-%dT%H:%M:%SZ) ==="; "$1"; echo "=== exit $? ==="' qa-fake-terminal "$1" \
+  >>"$HOME/terminal-window.log" 2>&1 </dev/null &
+exit 0

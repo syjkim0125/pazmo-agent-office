@@ -1,0 +1,14 @@
+{
+  "name": "pazmo-agent-office",
+  "owner": {
+    "name": "syjkim0125"
+  },
+  "description": "Pazmo Agent Office의 Claude Code 플러그인",
+  "plugins": [
+    {
+      "name": "pazmo-office",
+      "source": "./plugins/pazmo-office",
+      "description": "Mac의 Claude Code에서 팀 허브의 Pazmo Office를 설치합니다: 허브의 설치 한 줄을 새 터미널 창에서 돌리고, 통과한 것과 멈춘 곳을 알려 줍니다."
+    }
+  ]
+}

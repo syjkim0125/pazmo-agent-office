@@ -32,7 +32,7 @@ D3. The plugin opens the install line in a new Terminal window with `open -a Ter
 - Because: E2 and H1 (S1a): the login codes stay in that window, never in the chat.
 - You would notice it is wrong if: no Terminal window opens, or macOS asks for an Automation permission.
 - To reverse: cheap
-- Kept true by: nothing yet (T3)
+- Kept true by: tests/office-plugin-install.test.mjs "claude-plugin-installs-office T3, E2, D3: launch opens one Terminal window that runs the hub's install line from a file only this user reads …", "… T3, E2, E6: in the window (the QA stand-in) the install line runs with the run's settings, and nothing it prints comes back to the conversation"
 
 D4. The install line records its progress in `~/.pazmo/install-status` (the step, done or stopped, a one-line reason) for Claude to read. Today it only prints to the terminal.   Status: proposed
 - Chosen: one small file, rewritten at each step, holding only step names, the result and a reason sentence the install line itself writes.
@@ -65,5 +65,21 @@ D7. The step record `~/.pazmo/install-status` is `key=value` lines (mode 600): `
 - You would notice it is wrong if: Claude's fix for a stop disagrees with what the Terminal window said, or after a closed window Claude says the install is still running.
 - To reverse: cheap
 - Kept true by: tests/hub-installer.test.mjs "claude-plugin-installs-office T2, E3: a step that stops leaves state=stopped …", "… T2, E3, E4: a run that stops before the first step …", "… T2: the Terminal window closing during a step leaves the record stopped at that step"
+
+D8. The marketplace is the repository root's `.claude-plugin/marketplace.json` (`pazmo-agent-office`), listing one plugin, `pazmo-office` at `plugins/pazmo-office`: a skill (`office-install`) and the sh launcher it runs, with no hooks, MCP servers, agents or commands, and no `version`, so each commit of the plugin folder is a new version. Nothing published the plugin before.   Status: proposed
+- Chosen: no `version` in plugin.json or the marketplace entry (Claude Code then takes the commit of the plugin folder); the plugin outside the Office image's build allow list (`.dockerignore`).
+- Instead of: a semver `version` (every Mac keeps its cached copy until someone changes the string, however many commits follow); the plugin at the repository root (it would carry the Office's own `skills/`).
+- Because: H2 (this public repository, plugin `pazmo-office`), E1's two commands, E6 (the container Office never reads the plugin).
+- You would notice it is wrong if: `claude plugin update pazmo-office@pazmo-agent-office` after a change to the plugin says it is already at the latest version. A marketplace other than Anthropic's does not update by itself unless the person turns auto-update on, so a Mac keeps the plugin it installed until then.
+- To reverse: cheap
+- Kept true by: tests/office-plugin-install.test.mjs "claude-plugin-installs-office T3, E1: the marketplace pazmo-agent-office in this repository lists the plugin pazmo-office, a skill and its launcher only"
+
+D9. What Claude says about the install is the launcher's fixed words, said as they are: E2's sentence with the hub's host; E4's checks in the install line's own order (Apple Silicon, the hub's install line, Homebrew), the Homebrew one with a last line "Homebrew를 설치한 뒤 다시 설치해 달라고 하세요."; and for status the record's step, reason and fix, or mac status's lines. The hub is the one its install line names (`HUB='…'`), from any https address of it (a path is dropped) or its bare host, and an address that gives none is said back as `<scheme>://<host>` only. launch's last line `since=<UTC time>` stays with Claude, and status with it does not read a record from before that launch. The skill pre-approves no command, so Claude Code asks the person before each run of the launcher. Nothing did this before.   Status: proposed
+- Chosen: words the plan gives where it gives them, and for what it does not: "새 터미널 창을 열지 못했습니다. Mac의 터미널을 열고 아래 한 줄을 붙여 넣으세요." with the line, "설치가 아직 [<단계>] 단계에 있습니다. 터미널 창에서 이 단계의 안내를 마친 뒤 알려 주세요.", "설치가 첫 단계 전에 멈췄습니다.", "새 터미널 창의 설치가 아직 기록을 남기지 않았습니다. …", "설치는 끝났지만 설치 확인을 받지 못했습니다: <the Mac command's or the Office's own refusal>".
+- Instead of: Claude wording the rows, reasons and fixes itself (they could differ from /mac and the window, D2, D7); the address shown back as given (an invite link pasted in its place would be said back with its token, E6); an `allowed-tools` rule that runs the launcher, which opens a window running the hub's script, without a prompt.
+- Because: E2, E3, E4, E5 and E6; D5 and D7 (the hub's and the install line's own words).
+- You would notice it is wrong if: Claude's words for a stop differ from the record's, a refused address is said back with a path, or after a re-install Claude shows an earlier run's result as this one's.
+- To reverse: cheap
+- Kept true by: tests/office-plugin-install.test.mjs "claude-plugin-installs-office T3, E4: …" (three tests), "… T3, E2: the hub is the one its install line names …", "… T3, E5: a Mac already connected to the hub is started the same way; a record from before this launch is not read as this run's", "… T3, E3: a stop is said with its step, the reason and fix the install line left, and 다시 시작할까요?"
 
 ## Flags

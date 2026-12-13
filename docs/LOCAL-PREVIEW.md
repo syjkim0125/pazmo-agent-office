@@ -139,6 +139,19 @@ curl -fsSL https://<허브 주소>/install.sh | sh
 5. **GitHub 로그인**: 허브에 등록된 레포의 Git 호스트마다 컨테이너 안의 gh로 로그인한다(브라우저 코드, https). 이미 로그인돼 있으면 건너뛴다. 허브에 레포가 아직 없으면 이 단계는 이름만 보이고 넘어간다.
 6. **내 Mac 연결**: 컨테이너 안에서 `mac connect --hub <허브 주소> --name <이 Mac의 이름>`을 실행한다.
 
+**Claude Code로 설치하기**
+
+같은 한 줄을 Mac의 Claude Code 대화로 시작할 수도 있다([Story](stories/claude-plugin-installs-office.md) T3, D3·D8·D9). 플러그인은 이 레포의 마켓플레이스 `pazmo-agent-office`(`.claude-plugin/marketplace.json`)에 있는 `pazmo-office`(`plugins/pazmo-office`)이고, 스킬 하나(`office-install`)와 그 실행기 `scripts/office-install.sh`뿐이다. 버전 문자열이 없어 플러그인 폴더의 커밋이 곧 버전이다.
+
+```sh
+claude plugin marketplace add syjkim0125/pazmo-agent-office
+claude plugin install pazmo-office@pazmo-agent-office
+```
+
+그 뒤 어느 폴더에서든 `https://<허브 주소> 허브에 Office 설치해줘`라고 하면 Claude가 `sh <플러그인>/scripts/office-install.sh launch <주소>`를 돌린다. 실행기는 Apple Silicon Mac인지, 그 주소가 허브의 설치 한 줄을 주는지(이 Mac이 믿는 인증서로 https `/install.sh`를 받아 `HUB='https://…'`가 있는 sh 스크립트인지 본다. 받기만 하고 돌리지 않는다), Homebrew가 있는지를 설치 한 줄과 같은 순서로 보고, 하나라도 아니면 창을 열지 않고 그 이유를 말한다(종료 코드 3. 사내 인증서 허브와 `/install.sh`가 없는 허브는 "이 주소에서 설치 한 줄을 받지 못했습니다"). 모두 되면 `$TMPDIR` 아래 이 사용자만 읽는 폴더에 `.command` 파일을 두고 `open -a Terminal`로 새 터미널 창을 연다. 그 창은 파일과 폴더를 지운 뒤 `/mac`과 같은 `curl -fsSL '<허브>/install.sh' | sh`를 돌리므로, 창에 나오는 것은 한 줄을 붙여 넣었을 때와 같다. 로그인 코드와 Mac 허용 주소는 그 창에만 나오고 대화로 돌아오지 않는다. 사람이 끝났다거나 멈췄다고 하면 `status`가 `~/.pazmo/install-status`를 읽어 말한다: 아직 도는 단계, 또는 멈춘 단계와 그 이유·고치는 법과 "다시 시작할까요?", 끝났으면 `~/.pazmo/bin/pazmo-office mac status`의 네 칸 그대로(모두 통과면 "허브의 /mac에서 [허브로 가기]를 누르세요."). `launch`가 마지막 줄로 준 `since=<UTC 시각>`을 `status --since`에 넘기면 그 전의 기록은 이번 설치의 것으로 읽지 않는다. 다시 시작은 사람이 그렇다고 할 때만 한다. 실행기 자신은 아무것도 설치하지 않고 `~/.pazmo`와 `~/.claude`를 바꾸지 않는다.
+
+시험에서는 `PAZMO_QA_TERMINAL=<레포>/scripts/qa-fake-terminal`(절대 경로)이 `open -a Terminal` 대신 `.command` 파일을 받는다. 이 대체 실행 파일은 시험 홈에서만 돌고, 그 파일을 터미널 없이 뒤에서 돌려 창에 나올 말을 `$HOME/terminal-window.log`에, 연 기록을 `$HOME/terminal.log`에 남긴다. 실행기는 이 변수를 창에 넘기지 않는다(설치 한 줄이 모르는 `PAZMO_QA_` 이름을 거절하므로). 그 밖의 `PAZMO_QA_` 설정은 창의 설치 한 줄까지 그대로 간다. Homebrew 위치는 설치 한 줄처럼 `PAZMO_BREW_PREFIX`로 바꾼다.
+
 **허용 화면에서 확인할 것**
 
 `mac connect`는 터미널에 허용 주소와 코드(`ABCD-1234` 꼴, 10분 안에)를 보이고 브라우저를 연다. 브라우저가 열리지 않으면 터미널에 나온 주소를 직접 연다. 허용 화면에서 다음을 본다.
