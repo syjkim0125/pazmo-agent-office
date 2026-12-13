@@ -139,4 +139,44 @@ D16. Before 이대로 시작 a repo that is not 직접 수행 shows the pool's w
 - To reverse: cheap
 - Kept true by: tests/hub-kit-plan-pages.test.mjs "executor-mac-state E1, E2", "share-pool-distribution E5"
 
+D17. A merge refusal is a conflict only when, after GitHub refused, a trial merge (`git merge-tree`) of the accepted commit with the base branch as it is now, in a repo of the Office's own, leaves files in conflict; any other refusal, or a trial that cannot be made, fails the merge with GitHub's reason as today. On a conflict the Office brings the base branch into the work copy as `refs/remotes/origin/<base>` (a bundle fetched by git in a networkless container of its own) and tells the kit to `git merge origin/<base>`, not rebase.   Status: proposed
+- Chosen: a local trial merge after the refusal; the base given to the kit as a remote-tracking ref.
+- Instead of: reading gh's refusal text or GitHub's `mergeable` (worded by GitHub, `UNKNOWN` while it computes); the Office merging the base itself (only the kit resolves).
+- Because: E7, E8 (Unchanged: other refusals as today); the kit's container reaches no Git host with a login (hub-story-runs-on-kit H2) and Office runs no git in the kit's folder (hub-story-runs-on-kit D25).
+- You would notice it is wrong if: a refusal for a required check shows the conflict line, or a conflicting merge shows GitHub's refusal instead of the kit fixing it.
+- To reverse: cheap
+- Kept true by: tests/team-kit-lane.test.mjs "share-pool-distribution E7, S3b", "share-pool-distribution E8, E9, Unchanged", "share-pool-distribution S3b on real git"; tests/team-kit-session.test.mjs (importBase)
+
+D18. While the kit fixes a conflict the share is 만들고 확인 with the turn on its executor's Office under the same lease (stored cause `retry`, since the column allows no new value; the Office tells the fix by `conflict.open`), then the PL's final review; the conflict is kept on the share in a new column `conflict` (round, open, the plan merged first, files). A plan already done goes back to running (event `reopened`) and is done again when the share is accepted again; the share after it in the plan, started at the first 수락, is not started again, and still sees the accepted commit as its earlier one.   Status: proposed
+- Chosen: back to `building` and the PL's review in the same plan, which runs again.
+- Instead of: keeping the share `accepted` with a merge sub-state (the PL's three calls and 고쳐서 수락's further turns would need a second review flow); keeping the plan `done` while it has work (every action checks a running plan).
+- Because: E7 (수락 / 고쳐서 수락 / 방향이 다름 again, the same kit session); E9 (the share stays its executor's); H2 (a rolled-back Hub reads a running plan with a turn on the Office and ignores the column).
+- You would notice it is wrong if: a plan whose share is being fixed stays under 완료, or its next repo starts over after the re-acceptance.
+- To reverse: costly (the column and the `reopened` events stay in the Hub's data)
+- Kept true by: tests/hub-kit-plan-store.test.mjs "share-pool-distribution E7, S3b" and "share-pool-distribution S3b: an earlier share"
+
+D19. The plan "merged first" (E7) is the kit plan whose merge commit is the newest base-branch commit (first-parent line, since the share's branch left it) that changed a conflicting file; with none (a person's commit, or an older merge) the line reads "먼저 머지된 변경과 충돌해 kit가 <base>을(를) 합치고 다시 확인하고 있습니다." The line names the repo's base branch, not always main (을 or 를 as it is said: main을, master를), and puts 과 or 와 after the title as its last letter reads.   Status: proposed
+- Chosen: match the base commits touching the files against stored merge commits; the base branch's own name.
+- Instead of: the kit plan of the repo merged most recently (may name a plan that did not touch the files); "main" for every repo.
+- Because: E7 names the plan the conflict is with; a repo's base branch may be develop.
+- You would notice it is wrong if: the line names a plan that changed other files, or says main for a repo on develop.
+- To reverse: cheap
+- Kept true by: tests/hub-kit-plan-store.test.mjs "share-pool-distribution E7, S3b"; tests/hub-kit-plan-pages.test.mjs "share-pool-distribution E7, E8"
+
+D20. After a fix, the Office makes the trial merge again before GitHub, and also counts conflict markers (`<<<<<<<`, `>>>>>>>` lines) left in the files that conflicted as a conflict: either one is the next round (or the give-up), and nothing goes to GitHub.   Status: proposed
+- Chosen: check before GitHub after a fix, markers included.
+- Instead of: only GitHub's refusal (a fix committed with markers merges clean on GitHub).
+- Because: E9 (충돌이 남은 채 main에 머지되는 일 must not happen).
+- You would notice it is wrong if: a fixed share merges with a conflict marker in a file that conflicted, or a fixed share that merges clean is sent back to the kit.
+- To reverse: cheap
+- Kept true by: tests/team-kit-lane.test.mjs "share-pool-distribution S3b on real git", "share-pool-distribution E8, E9, Unchanged"
+
+D21. Rounds count per share and are not reset: the third conflict fails the merge with E8's line (event `merge_conflict_gave_up`, and `merge_failed` so the failure rate counts it); the PL's 다시 하기 then merges the same accepted commit again, and a conflict then fails it again at once, with no further fix.   Status: proposed
+- Chosen: two fixes per share in all.
+- Instead of: 다시 하기 giving the kit two more rounds.
+- Because: E8 ("두 번 맞춰도 … 손으로 풀고 다시 하기"); the person's own fix is what 다시 하기 follows (see the flag on hand resolution).
+- You would notice it is wrong if: after E8's line, 다시 하기 starts another kit fix, or a third round runs before the line.
+- To reverse: cheap
+- Kept true by: tests/hub-kit-plan-store.test.mjs "share-pool-distribution E8, E9"
+
 ## Flags

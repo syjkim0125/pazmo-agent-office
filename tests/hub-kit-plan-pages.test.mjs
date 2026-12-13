@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { startTestHub } from "./hub-fixture.mjs";
 import { KitPlanBoard } from "../src/hub/kit-plan-store.ts";
-import { KIT_REPORT_DOC_PATH } from "../src/hub/kit-plan-protocol.ts";
+import { KIT_REPORT_DOC_PATH, kitWa } from "../src/hub/kit-plan-protocol.ts";
 import { MAC_OFFLINE_MS } from "../src/hub/store.ts";
 
 // The hubs these tests start never look for the kit on the network (hub-story-runs-on-kit D10).
@@ -1080,4 +1080,61 @@ test("kit-plans-done-archive E9: /me's 내가 쓰는 Story shows the member's ki
   assert.ok(!text.includes(`/plans/${id}`));
   assert.ok(text.includes(item(evil, SAFE)));
   assert.ok((await w.get("/archive", w.pl)).text.includes(`data-plan="${id}"`));
+});
+
+test("share-pool-distribution E7, E8: a merge that conflicts with a plan merged first says so while the kit fixes it, then asks the PL's final review again; after two fixes it stops with the files and 다시 하기", async (t) => {
+  const w = await world(t);
+  const k = w.kitPlans();
+  const cBe = w.linkOf(w.c, w.be);
+  const only = (title) => {
+    const id = k.createPlan(w.pl.member, { projectId: w.projectId, title, intent: "차단 API를 만들고 싶어요.", direct: false }).planId;
+    w.propose(id, [{ repoId: w.be, text: "차단 API" }]);
+    k.confirmSplit(w.pl.member, id, w.view(id).revision, [{ repoId: w.be, text: "차단 API" }]);
+    return id;
+  };
+  const REVIEW = { path: "docs/stories/block.review.md", text: "# 최종 리뷰\n\nStatus: Draft\n" };
+  const accept = (o, turn, commit) => {
+    o.report(turn, { stage: "review", message: "최종 리뷰입니다.", review: REVIEW });
+    k.review(w.pl.member, o.lease.share.shareId, turn, "accept", null);
+    o.report(turn + 1, { stage: "accepted", message: "수락했습니다.", commit });
+  };
+  const first = `${EVIL} 차단 API 1`;
+  const x = only(first);
+  const ox = office(w, cBe);
+  accept(ox, 1, SHA);
+  const MERGED_X = "2".repeat(40);
+  k.merged(cBe, H, ox.lease.share.shareId, ox.lease.leaseId, { kind: "merged", prUrl: "https://github.example.com/team/app-be/pull/1", mergeCommit: MERGED_X });
+  const y = only("차단 API 2");
+  const oy = office(w, cBe);
+  const sy = oy.lease.share.shareId;
+  accept(oy, 1, SHA);
+  const conflict = (files) => k.merged(cBe, H, sy, oy.lease.leaseId, { kind: "conflict", files, commits: [MERGED_X] });
+
+  // E7: while the kit fixes it, the box names the plan merged first (escaped, a link) and the base branch.
+  conflict(["src/block.ts"]);
+  const fixing = `<p class="wrap"><span class="ln">먼저 머지된 「<a href="/plans/${x}">${first.replace(EVIL, SAFE)}</a>」과 충돌해 kit가 main을 합치고 다시 확인하고 있습니다.</span></p>`;
+  for (const who of [w.pl, w.c]) {
+    const text = await w.page(y, who);
+    assert.ok(text.includes(fixing), "every member sees it");
+    assert.ok(text.includes('<span class="pill run">만들고 확인</span>'));
+    assert.ok(!text.includes("kit가 쓰고 있습니다") && !text.includes(EVIL) && !text.includes(">수락</button>"));
+  }
+  // Its new final review goes to the PL again with the three calls; then 수락 merges it.
+  oy.report(3, { stage: "review", message: "main을 합치고 다시 확인했습니다.", review: REVIEW });
+  let text = await w.page(y);
+  assert.ok(!text.includes("충돌해 kit가"));
+  assert.ok(text.includes(">수락</button>") && text.includes('value="fix">고쳐서 수락</button>') && text.includes('value="redirect">방향이 다름</button>'));
+  k.review(w.pl.member, sy, 3, "accept", null);
+  oy.report(4, { stage: "accepted", message: "수락했습니다.", commit: "3".repeat(40) });
+  // E8: it conflicts again, is fixed again, and a third conflict stops it with the files and 다시 하기.
+  conflict(["src/block.ts"]);
+  assert.ok((await w.page(y)).includes(fixing));
+  accept(oy, 5, "4".repeat(40));
+  conflict(["src/block.ts", "src/limit.ts"]);
+  text = await w.page(y);
+  assert.ok(text.includes("<p><b>머지하지 못했습니다: 두 번 맞춰도 먼저 머지된 Story와 충돌이 남았습니다(src/block.ts, src/limit.ts). 손으로 풀고 다시 하기를 누르세요.</b></p>"), text);
+  assert.ok(text.includes("<button>다시 하기</button>"));
+  assert.equal(w.view(y).state, "done");
+  // The particle after a plan's title follows how its last letter is read.
+  assert.deepEqual([kitWa("차단하기"), kitWa("차단 API 1"), kitWa("차단 API 2"), kitWa("쿠폰 만료 알림")], ["와", "과", "와", "과"]);
 });

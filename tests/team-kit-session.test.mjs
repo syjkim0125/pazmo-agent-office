@@ -298,10 +298,15 @@ function fakeDocker({ unsafe = null, logDir, work, env = {} }) {
       case "exec":
         return args.includes("status") ? ok(status) : ok();
       case "run": {
+        const share = join(work(), "..");
+        // share-pool-distribution S3b, the import container: git fetch of the base bundle into the work copy.
+        if (args.includes("fetch")) {
+          execFileSync("git", ["-C", work(), "fetch", "--quiet", "--no-tags", join(share, "in", "base.bundle"), args.at(-1)]);
+          return ok();
+        }
         // The export container: git bundle over the work copy, as its mounts map onto the share's folder.
         const at = args.indexOf("bundle");
         if (at < 0) return ok();
-        const share = join(work(), "..");
         execFileSync("git", ["-C", work(), "bundle", "create", "--quiet", join(share, "out", "kit.bundle"), args.at(-1)]);
         return ok();
       }
@@ -513,6 +518,31 @@ test("F6: small work's committed turn is its final review, the kit's report as i
     "type=volume,src=pazmo-office-data,dst=/work/fe,readonly,volume-subpath=team/kit-sessions/share-1/work",
     "type=volume,src=pazmo-office-data,dst=/kit-out,volume-subpath=team/kit-sessions/share-1/out",
   ]);
+
+  // share-pool-distribution S3b: the base branch the Office fetched goes in as origin/<base>, by git in a networkless
+  // container of its own, the work copy writable and the bundle read-only; the bundle goes afterwards.
+  const shareDir = join(root, "team", "kit-sessions", "share-1");
+  const wk = join(shareDir, "work");
+  const before = w.git(wk, "rev-parse", "HEAD").trim();
+  w.git(wk, "update-ref", "refs/pazmo/base", before);
+  mkdirSync(join(shareDir, "in"));
+  w.git(wk, "bundle", "create", "--quiet", join(shareDir, "in", "base.bundle"), "refs/pazmo/base");
+  w.git(wk, "update-ref", "-d", "refs/pazmo/base");
+  fake.calls.length = 0;
+  await sessions.importBase("share-1", "main");
+  assert.equal(w.git(wk, "rev-parse", "refs/remotes/origin/main").trim(), before);
+  assert.equal(existsSync(join(shareDir, "in")), false);
+  const imp = fake.calls.find((c) => c[0] === "run");
+  assert.equal(imp[imp.indexOf("--network") + 1], "none");
+  assert.ok(imp.includes("--read-only") && imp.includes("--rm") && imp.includes("core.hooksPath=/dev/null"));
+  assert.deepEqual(imp.flatMap((a, i) => (a === "--mount" ? [imp[i + 1]] : [])), [
+    "type=volume,src=pazmo-office-data,dst=/work/fe,volume-subpath=team/kit-sessions/share-1/work",
+    "type=volume,src=pazmo-office-data,dst=/kit-in,readonly,volume-subpath=team/kit-sessions/share-1/in",
+  ]);
+  assert.equal(imp.at(-1), "+refs/pazmo/base:refs/remotes/origin/main");
+  await assert.rejects(sessions.importBase("share-1", "main"), { code: "KIT_IMPORT_FAILED" }, "no bundle, nothing run");
+  await assert.rejects(sessions.importBase("share-1", "../main"), { code: "KIT_INVALID" });
+
   await sessions.drop("share-1");
   assert.equal(existsSync(join(root, "team", "kit-sessions", "share-1")), false);
 });

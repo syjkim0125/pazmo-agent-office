@@ -28,6 +28,13 @@
  *    `kit-share-next` (`KitShareNextRequest.held`) and gets one more, each with its own lease and heartbeats, and says
  *    in each heartbeat whether that share's turn or merge runs now (`KitShareHeartbeatRequest.running`). An Office that
  *    sends neither gets one share per link at a time, as before.
+ *    share-pool-distribution S3b (E7, E8): when GitHub refuses an accepted share's merge and a trial merge shows the share
+ *    conflicts with its base branch now, the Office brings the base branch into the share's work copy and reports the
+ *    conflict (`KitMergeResult` kind `conflict`). The Hub sends the share back to the Office as a turn of the same kit
+ *    session (`KitShareRecord.conflict` open: the kit merges the base, resolves, rechecks and writes its final review
+ *    again), then to the PL's final review; the PL's 수락 merges it again at the new accepted commit. A plan already done
+ *    runs again until then. After KIT_PLAN_LIMITS.conflictRoundsMax such rounds a further conflict fails the merge
+ *    (kitConflictGaveUpText), as a failed merge does today.
  * 4. `done` when every share is accepted; `cancelled` when the PL or a hub admin stops it.
  */
 
@@ -53,6 +60,12 @@ export const KIT_PLAN_LIMITS = {
   leaseMs: 600_000,
   /** share-pool-distribution D2: the most unfinished shares of one repo one member holds (S1a: held, not running). */
   ownerSharesMax: 3,
+  /** share-pool-distribution S3b, E8: the kit's conflict fixes of one share; a conflict after them fails the merge. */
+  conflictRoundsMax: 2,
+  /** A conflict report's files (repo-relative paths, each at most `conflictPathMax`) and the base commits that touched them. */
+  conflictFilesMax: 200,
+  conflictPathMax: 500,
+  conflictCommitsMax: 200,
 } as const;
 
 /** `splitting` is Office work; `proposed` waits for the PL; `running` has shares; `done` and `cancelled` are finished. */
@@ -89,6 +102,13 @@ export type KitDoc = { path: string; text: string };
 export type KitTurnCause = "start" | "pl" | "retry";
 /** A share's merge after acceptance (D7), as its Office reported it; null while it is still to do. */
 export type KitMerge = { state: "merged"; prUrl: string; mergeCommit: string; at: number } | { state: "failed"; reason: string; at: number };
+/**
+ * share-pool-distribution S3b: the share's merge conflicted with its base branch. `round` counts the kit's fixes of this
+ * share (1, 2); `open` while the kit's fix (or the retry of a fix that failed) is still to come back; `with` is the
+ * other plan whose merge into the same repo touched the conflicting files (E7), null when none of them was a kit plan's;
+ * `files` the files in conflict.
+ */
+export type KitConflict = { round: number; open: boolean; with: { planId: string; title: string } | null; files: string[]; at: number };
 
 // ---- The repo-split step, for the PL's Office.
 
@@ -127,7 +147,19 @@ export type KitShareReport = {
   commit?: string;
   reason?: string;
 };
-export type KitMergeResult = { kind: "merged"; prUrl: string; mergeCommit: string } | { kind: "failed"; reason: string };
+/**
+ * `conflict` (share-pool-distribution S3b): GitHub refused the merge and the accepted commit conflicts with the base
+ * branch now (or, after a fix, still holds conflict markers in the files that conflicted); the Office has put the base
+ * branch in the work copy. `files` the conflicting files; `commits` the base branch's commits (newest first) that
+ * changed them since the share's branch left it, for the Hub to name the plan merged before (E7). An older Hub refuses
+ * this kind (400): the Office then reports `failed` as before.
+ */
+export type KitMergeResult =
+  | { kind: "merged"; prUrl: string; mergeCommit: string }
+  | { kind: "failed"; reason: string }
+  | { kind: "conflict"; files: string[]; commits: string[] };
+/** `kit-share-merged` answers `{ ok, fixing }`: `fixing` when a `conflict` went back to the kit (an older Hub: absent). */
+export type KitMergedReply = { ok: true; fixing: boolean };
 /**
  * An earlier share of the same plan, accepted: what the first request of a later share names (E5). `repo.remote` is
  * the repo's address as the Hub keeps it (`host/path`, lower case): the executor's Office fetches the accepted commit
@@ -174,6 +206,8 @@ export type KitShareRecord = {
    * made for another count is not this session. Absent from an older Hub: 0.
    */
   restarts?: number;
+  /** share-pool-distribution S3b: the share's merge conflict and the kit's fix of it; absent or null when none. */
+  conflict?: KitConflict | null;
 };
 export type KitShareLease = { leaseId: string; share: KitShareRecord };
 /**
@@ -257,4 +291,18 @@ export const kitHandoverText = (name: string) => `담당이 바뀌어 ${name} Of
 export const KIT_NO_OWNER = "이 레포를 맡은 사람이 없습니다. 관리자가 담당을 정하면 이어집니다.";
 export function kitVerdictText(verdict: KitVerdict, note: string): string {
   return verdict === "accept" ? "수락" : `${verdict === "fix" ? "고쳐서 수락" : "방향이 다름"}: ${note}`;
+}
+
+/** "과" or "와" after `text`, by how its last letter is read (a final Hangul consonant, a digit, else "과"). */
+export function kitWa(text: string): string {
+  const last = text.trim().replace(/[」』)\]"'.]+$/u, "").at(-1) ?? "";
+  const code = last.charCodeAt(0);
+  if (code >= 0xac00 && code <= 0xd7a3) return (code - 0xac00) % 28 === 0 ? "와" : "과";
+  if (/[0-9]/.test(last)) return "2459".includes(last) ? "와" : "과";
+  return "과";
+}
+/** E8: the merge failed after the kit's fixes (KIT_PLAN_LIMITS.conflictRoundsMax) left a conflict; at most 10 files named. */
+export function kitConflictGaveUpText(files: readonly string[]): string {
+  const shown = files.slice(0, 10).join(", ") + (files.length > 10 ? ` 외 ${files.length - 10}개` : "");
+  return `두 번 맞춰도 먼저 머지된 Story와 충돌이 남았습니다(${shown}). 손으로 풀고 다시 하기를 누르세요.`;
 }

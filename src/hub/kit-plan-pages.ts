@@ -7,7 +7,7 @@
  * an older tab changes nothing.
  */
 import { ago, csrfField, esc, info, layout, lns, say, teamShortDay, teamTime, tonePill, type Chrome, type Tone } from "./pages.ts";
-import { KIT_NO_OWNER, KIT_PLAN_LIMITS as L, kitHandoverText, type KitMessageKind, type KitPlanState, type KitShareStage } from "./kit-plan-protocol.ts";
+import { KIT_NO_OWNER, KIT_PLAN_LIMITS as L, kitHandoverText, kitWa, type KitMessageKind, type KitPlanState, type KitShareStage } from "./kit-plan-protocol.ts";
 import type { KitChoice, KitExecutor, KitPlanCard, KitPlanView, KitPool, KitPoolWait, KitShareView, KitShownMessage } from "./kit-plan-store.ts";
 import type { MacBadge, Member } from "./store.ts";
 import type { ProjectView } from "./story-store.ts";
@@ -169,6 +169,17 @@ const behindLine = (b: NonNullable<KitShareView["behind"]>, starting: boolean) =
  */
 const turnLine = (e: KitExecutor, b: NonNullable<KitShareView["behind"]>) =>
   `<p class="wrap">${lns(`${e.pl ? "PL의" : `담당 ${esc(e.name)}의`} Office가 다른 기획 「<a href="/plans/${esc(b.planId)}">${esc(b.title)}</a>」의 차례를 마치면 이어서 합니다.`)}</p>`;
+/**
+ * share-pool-distribution E7 (S3b): the accepted share's merge conflicted and the kit is merging its base branch in to
+ * fix it. The other plan's title is as its PL typed it, escaped, and links to its page; a conflict with no kit plan's
+ * merge says 변경. The base branch reads with 을 or 를 as it is said (main을, master를).
+ */
+const conflictLine = (s: KitShareView) => {
+  const c = s.conflict!;
+  const base = s.repo.baseBranch;
+  const other = c.with ? `「<a href="/plans/${esc(c.with.planId)}">${esc(c.with.title)}</a>」${kitWa(c.with.title)}` : "변경과";
+  return `<p class="wrap">${lns(`먼저 머지된 ${other} 충돌해 kit가 ${esc(base)}${/[aeiouwyr]$/i.test(base) ? "를" : "을"} 합치고 다시 확인하고 있습니다.`)}</p>`;
+};
 const executorMacNone = (e: { name: string }) => `담당 ${e.name}의 Mac이 허브에 연결돼 있지 않습니다. 연결되면 이어서 합니다.`;
 /**
  * executor-mac-state E1: before 이대로 시작, a repo's executor whose Mac is off or never reached the Hub, so the PL sees
@@ -341,6 +352,8 @@ export function kitPlanPage(
     const off = officeWork && !(s.handover && !s.handover.to) && !pooled && mac.state === "off" ? `<p>${say(executorMacOff(s.executor, mac))}</p>` : "";
     const lines: string[] = [];
     let behind = "";
+    // E7: the kit is fixing the share's merge conflict; said first, whatever else holds the turn.
+    const fixing = ACTIVE.includes(s.stage) && s.waitingOn === "office" && s.conflict?.fixing && !s.handover ? conflictLine(s) : "";
     if (s.stage === "waiting") lines.push("앞 레포 몫이 수락되면 시작합니다.");
     else if (s.stage === "cancelled") lines.push("기획을 취소해 멈췄습니다.");
     else if (s.handover) {
@@ -356,7 +369,9 @@ export function kitPlanPage(
     } else if (ACTIVE.includes(s.stage) && s.waitingOn === "office") {
       if (pooled) lines.push(pooled);
       else if (s.leased && s.behind) behind = turnLine(s.executor, s.behind);
-      else if (s.leased) lines.push(s.stage === "starting" ? "kit 세션을 시작하고 있습니다." : "kit가 쓰고 있습니다.");
+      else if (s.leased) {
+        if (!fixing) lines.push(s.stage === "starting" ? "kit 세션을 시작하고 있습니다." : "kit가 쓰고 있습니다.");
+      }
       // An Office of the previous version holds one share of the repo at a time (share-pool-distribution D10, D12).
       else if (s.behind) behind = behindLine(s.behind, s.stage === "starting");
       else if (mac.state === "none") lines.push(executorMacNone(s.executor));
@@ -372,7 +387,7 @@ export function kitPlanPage(
       else if (s.stage === "review") lines.push("kit의 최종 리뷰입니다. 읽고 수락, 고쳐서 수락, 방향이 다름 중에서 답하세요.");
       else lines.push("kit가 답을 기다립니다. 답을 적어 보내세요.");
     }
-    return `${lines.map((l) => `<p>${say(l)}</p>`).join("")}${behind}${off}`;
+    return `${fixing}${lines.map((l) => `<p>${say(l)}</p>`).join("")}${behind}${off}`;
   };
   const shareBox = (s: KitShareView): string => {
     const head = `<div class="kithead"><h3 id="share-${esc(s.id)}">${s.position}. ${esc(s.repo.name)}</h3><p>${stagePill(s, v.isPl)}</p><p class="muted wrap">실행 Office: ${esc(executorText(s.executor, s.pool, v.direct))}</p></div>${verbatim(s.text)}`;

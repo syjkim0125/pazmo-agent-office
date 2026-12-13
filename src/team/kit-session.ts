@@ -72,6 +72,9 @@ const CA_MOUNT = "/kit-ca";
 const WORK_ROOT = "/work";
 const PREV_ROOT = "/prev";
 const EXPORT_MOUNT = "/kit-out";
+const IMPORT_MOUNT = "/kit-in";
+/** The ref a base bundle carries (branch.ts KIT_BASE_REF; this file runs no host git). */
+const KIT_BASE_BUNDLE_REF = "refs/pazmo/base";
 /** Writing a bundle of the work copy's whole history: ten minutes, as a clone. */
 const EXPORT_MS = 600_000;
 const CLAUDE = "/usr/local/bin/claude";
@@ -1018,6 +1021,60 @@ export function createKitSessions(c: KitSessionConfig) {
     return { bundle, branch: head.branch, commit: head.commit, dir };
   }
 
+  /**
+   * share-pool-distribution S3b: the base branch the Office fetched, into the work copy as `refs/remotes/origin/<base>`,
+   * for the kit's next turn to merge (its container reaches no Git host with a login). The bundle is `in/base.bundle`
+   * of the share's folder (its prerequisite a commit the work copy has, `bundleKitBase`); as with `exportHead`, git runs
+   * in a container of its own from the Office image, with no network, hooks and fsmonitor off, the bundle read-only.
+   * `in/` goes afterwards.
+   */
+  async function importBase(shareId: string, baseBranch: string, signal?: AbortSignal): Promise<void> {
+    const state = readState(shareId);
+    if (!state) fail("KIT_NOT_PREPARED", "이 Mac에 이 레포 몫의 kit 작업 사본이 없습니다. 이 레포 몫을 실행한 Mac의 Office에서 다시 하세요.");
+    if (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/.test(baseBranch) || /\.\.|\/\/|\/$|\.$|\.lock(\/|$)/.test(baseBranch))
+      fail("KIT_INVALID", "기준 브랜치 이름이 올바르지 않습니다.");
+    const dir = shareDir(shareId);
+    const inbox = join(dir, "in");
+    try {
+      if (!lstatSync(join(inbox, "base.bundle"), { throwIfNoEntry: false })?.isFile())
+        fail("KIT_IMPORT_FAILED", "작업 사본에 넣을 기준 브랜치 꾸러미가 없습니다.");
+      if (!c.volumeRoot && !inOfficeContainer(env))
+        fail("KIT_NEEDS_CONTAINER", "kit 세션은 컨테이너로 도는 Office에서만 실행됩니다. Office를 컨테이너로 다시 설치하세요.");
+      if ((await call(["info", "--format", "{{.Name}}"])) !== officeVmDaemon(env)) fail("WRONG_DAEMON", "Office VM의 docker가 아닙니다.");
+      const image = await call(["inspect", officeNames(env).container, "--format", "{{.Image}}"]);
+      if (!/^sha256:[a-f0-9]{64}$/.test(image)) fail("INVALID_IMAGE_ID", "Office 이미지를 찾지 못했습니다.");
+      const volume = officeNames(env).volume;
+      const workDir = `${WORK_ROOT}/${state.repo.folder}`;
+      const name = `${officeNames(env).container}-kit-import-${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+      const r = await c.docker.run(
+        [
+          "run", "--rm", "--name", name, "--label", `pazmo.kit.share=${shareId}`, "--pull", "never", "--network", "none",
+          "--read-only", "--user", "1000:1000", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
+          "--pids-limit", "64", "--memory", "1g", "--memory-swap", "1g", "--cpus", "1",
+          "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m,uid=1000,gid=1000,mode=700",
+          "--env", "HOME=/tmp", "--env", "GIT_CONFIG_NOSYSTEM=1", "--env", "LANG=C",
+          "--workdir", workDir,
+          "--mount", `type=volume,src=${volume},dst=${workDir},volume-subpath=${subpath(join(dir, "work"))}`,
+          "--mount", `type=volume,src=${volume},dst=${IMPORT_MOUNT},readonly,volume-subpath=${subpath(inbox)}`,
+          "--entrypoint", "git", image,
+          "-c", "safe.directory=*", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+          "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", `${IMPORT_MOUNT}/base.bundle`,
+          `+${KIT_BASE_BUNDLE_REF}:refs/remotes/origin/${baseBranch}`,
+        ],
+        EXPORT_MS,
+        256 * 1024,
+        signal,
+      );
+      if (!good(r)) {
+        const why = r.timedOut ? "시간이 넘었습니다" : (r.error ?? r.stderr.trim().split("\n").at(-1) ?? "").slice(0, 300);
+        fail("KIT_IMPORT_FAILED", `kit 작업 사본에 기준 브랜치 ${baseBranch}의 커밋을 넣지 못했습니다(${why || `종료 코드 ${r.exitCode ?? r.signal}`}).`);
+      }
+      log(`team: kit share ${shareId}: ${baseBranch} is in the work copy as origin/${baseBranch}`);
+    } finally {
+      rmSync(inbox, { recursive: true, force: true });
+    }
+  }
+
   /** A share that is over (merged, or its plan cancelled): its containers and its whole folder go. */
   async function drop(shareId: string): Promise<void> {
     const dir = shareDir(shareId);
@@ -1032,7 +1089,7 @@ export function createKitSessions(c: KitSessionConfig) {
     rmSync(dir, { recursive: true, force: true, maxRetries: 2 });
   }
 
-  return { prepare, runTurn, cleanup, exportHead, drop, state: readState };
+  return { prepare, runTurn, cleanup, exportHead, importBase, drop, state: readState };
 }
 
 export type KitSessions = ReturnType<typeof createKitSessions>;

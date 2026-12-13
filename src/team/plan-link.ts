@@ -59,8 +59,11 @@ export type PlanLink = {
   kitShareReport(shareId: string, leaseId: string, turn: number, r: KitShareReport): Promise<void>;
   /** While the turn runs: the kit's files show it building (E4). The turn stays with this Office. */
   kitShareProgress(shareId: string, leaseId: string, turn: number, stage: KitProgressStage): Promise<void>;
-  /** The accepted share's merge (D7); the lease ends with it. */
-  kitShareMerged(shareId: string, leaseId: string, r: KitMergeResult): Promise<void>;
+  /**
+   * The accepted share's merge (D7); the lease ends with it, unless a `conflict` went back to the kit (`fixing`,
+   * share-pool-distribution S3b), which keeps it.
+   */
+  kitShareMerged(shareId: string, leaseId: string, r: KitMergeResult): Promise<{ fixing: boolean }>;
   /** An accepted kit's files by commit (D12): up to 20 MB of files, base64 in JSON. */
   kitFiles(commit: string): Promise<unknown>;
 };
@@ -99,7 +102,16 @@ function shareLeaseOf(lease: unknown): KitShareLease | null {
     Array.isArray(s.earlier) &&
     s.earlier.every(
       (e) => isObject(e) && repo(e.repo) && typeof e.position === "number" && typeof e.commit === "string" && typeof e.text === "string" && isDoc(e.plan) && isDoc(e.review),
-    );
+    ) &&
+    // share-pool-distribution S3b: absent from an older Hub.
+    (s.conflict === undefined ||
+      s.conflict === null ||
+      (isObject(s.conflict) &&
+        typeof s.conflict.round === "number" &&
+        typeof s.conflict.open === "boolean" &&
+        Array.isArray(s.conflict.files) &&
+        s.conflict.files.every((f) => typeof f === "string") &&
+        (s.conflict.with === null || (isObject(s.conflict.with) && typeof s.conflict.with.title === "string" && typeof s.conflict.with.planId === "string"))));
   return ok ? (lease as KitShareLease) : null;
 }
 
@@ -207,7 +219,8 @@ export function planLink(
     },
     async kitShareMerged(shareId, leaseId, r) {
       const result = r.kind === "failed" ? { ...r, reason: withOfficeLine(r.reason, office, KIT_PLAN_LIMITS.failureMax) } : r;
-      await send("POST", "kit-share-merged", { shareId, leaseId, result, holder });
+      const reply = await send("POST", "kit-share-merged", { shareId, leaseId, result, holder });
+      return { fixing: isObject(reply) && reply.fixing === true };
     },
     async kitFiles(commit) {
       if (!/^[0-9a-f]{40}$/.test(commit)) throw Object.assign(new Error("KIT_INVALID"), { code: "KIT_INVALID" });

@@ -6,8 +6,10 @@ import {
   KIT_HOLDER,
   KIT_PLAN_CHANGED,
   KIT_PLAN_LIMITS as L,
+  kitConflictGaveUpText,
   kitHandoverText,
   kitVerdictText,
+  type KitConflict,
   type KitDoc,
   type KitEarlierShare,
   type KitMerge,
@@ -78,6 +80,11 @@ export type KitShareView = {
   /** The kit branch head the Office reported with `accepted`. */
   commit: string | null;
   merge: KitMerge | null;
+  /**
+   * share-pool-distribution S3b: the share's merge conflicted with its base branch (E7, E8). `fixing` while the kit's fix
+   * is still to come back (the box says which plan merged first); kept after, for the rounds.
+   */
+  conflict: { round: number; fixing: boolean; with: { planId: string; title: string } | null; files: string[] } | null;
   failure: { reason: string; from: KitShareStage } | null;
   leased: boolean;
   heartbeatAt: number | null;
@@ -252,6 +259,8 @@ type ShareRow = {
    * (one share per link, as before).
    */
   running: number | null;
+  /** share-pool-distribution S3b: KitConflict as JSON, once the share's merge conflicted; null before (and on older rows). */
+  conflict: string | null;
   created_at: number;
   updated_at: number;
 };
@@ -273,7 +282,9 @@ type PlanColumn = Exclude<keyof PlanRow, "id" | "revision" | "created_at" | "upd
  * session (the kit's, the Office's own requests, the PL's), in `seq` order. The split step's lease lives on the plan
  * row, a share's on the share row; both are held by one Office instance (`holder`) and end after `leaseMs` without a
  * heartbeat. Events are what the success metrics count (created, with where it started; split confirmed, session
- * started, waiting on the PL, the PL's answers and calls, accepted, merged).
+ * started, waiting on the PL, the PL's answers and calls, accepted, merged; share-pool-distribution: share_assigned,
+ * share_unassigned_wait, merge_conflict_fix and merge_conflict_gave_up). A share whose merge conflicted keeps the
+ * conflict and the kit's fixes of it in `conflict` (S3b).
  *
  * mac-upload-starts-kit-plan: a plan the PL's claude started through the Office's link has a row in `hub_kit_plan_macs`
  * (none for a web plan): the PL's current Mac then, its name as it was, and the hash of the request (project, title,
@@ -414,6 +425,23 @@ function docOf(value: unknown, what: string): KitDoc {
     invalid(`${what}의 path는 레포 안 상대 경로(${L.docPathMax}자 이하)여야 합니다.`);
   return { path: path as string, text: exactText(value.text, L.docBytes, `${what} 글`) };
 }
+/** S3b: the files of a conflict report, repo-relative paths as git names them; refused, never coerced, when not that. */
+function conflictFiles(value: unknown): string[] {
+  const ok = (p: unknown) =>
+    typeof p === "string" && p.length > 0 && p.length <= L.conflictPathMax && !p.startsWith("/") && !p.split("/").includes("..") && !/[\u0000-\u001f]/.test(p);
+  if (!Array.isArray(value) || value.length < 1 || value.length > L.conflictFilesMax || !value.every(ok))
+    invalid(`files는 충돌한 파일 경로 1~${L.conflictFilesMax}개의 배열이어야 합니다.`);
+  return [...new Set(value as string[])];
+}
+/** S3b: the base commits of a conflict report (absent: none), each a full commit id. */
+function conflictCommits(value: unknown): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > L.conflictCommitsMax || !value.every((c) => typeof c === "string" && SHA.test(c)))
+    invalid(`commits는 40자리 커밋 ${L.conflictCommitsMax}개 이하의 배열이어야 합니다.`);
+  return value as string[];
+}
+const conflictView = (c: KitConflict | null): KitShareView["conflict"] =>
+  c ? { round: c.round, fixing: c.open, with: c.with, files: c.files } : null;
 /** One line about what the repo does: whitespace runs read as one space, 1..shareTextMax characters. */
 function shareText(value: unknown): string {
   const clean = typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
@@ -436,6 +464,7 @@ export class KitPlanBoard {
     const shareColumns = new Set(db.prepare("PRAGMA table_info(hub_kit_shares)").all().map((c) => (c as { name: string }).name));
     if (!shareColumns.has("assigned")) db.exec("ALTER TABLE hub_kit_shares ADD COLUMN assigned INTEGER");
     if (!shareColumns.has("running")) db.exec("ALTER TABLE hub_kit_shares ADD COLUMN running INTEGER");
+    if (!shareColumns.has("conflict")) db.exec("ALTER TABLE hub_kit_shares ADD COLUMN conflict TEXT");
     // D4's tie-break reads the latest `share_assigned` of a member.
     db.exec("CREATE INDEX IF NOT EXISTS hub_kit_plan_events_member ON hub_kit_plan_events(kind,member_id)");
     transaction(db, () => {
@@ -671,7 +700,7 @@ export class KitPlanBoard {
     this.#message(s, turn, "office", "handover", kitHandoverText(to.name), null);
     this.#setShare(s, {
       executor_member_id: to.id, stage: "starting", turn, cause: "start", waiting_on: "office",
-      plan_doc: null, review_doc: null, approval: null, verdict: null, failure: null, commit_sha: null, started_at: null,
+      plan_doc: null, review_doc: null, approval: null, verdict: null, failure: null, commit_sha: null, started_at: null, conflict: null,
       ...SHARE_LEASE_CLEARED,
     });
     // Success after launch: a share started over on a new owner (its repo, the previous and the new executor).
@@ -1114,6 +1143,7 @@ export class KitPlanBoard {
       verdict: fromWhere(parsed<Omit<NonNullable<KitShareView["verdict"]>, "mac"> & { mac?: string }>(s.verdict)),
       commit: s.commit_sha,
       merge: parsed<KitMerge>(s.merge),
+      conflict: conflictView(parsed<KitConflict>(s.conflict)),
       failure: parsed(s.failure),
       leased: this.#live(s),
       heartbeatAt: s.lease_id === null ? null : s.heartbeat_at,
@@ -1198,8 +1228,9 @@ export class KitPlanBoard {
   }
   #card(row: NamedPlanRow): KitPlanCard {
     const current = this.#get<ShareRow>(
+      // An earlier share back with the kit for its merge conflict (S3b) is what the plan waits on before a later one.
       `SELECT * FROM hub_kit_shares WHERE plan_id=? AND stage NOT IN ('waiting','cancelled')
-       ORDER BY (stage='accepted'),position DESC LIMIT 1`,
+       ORDER BY (stage='accepted'),(conflict IS NULL),position DESC LIMIT 1`,
       row.id,
     );
     const mergeFailed =
@@ -1400,8 +1431,10 @@ export class KitPlanBoard {
     const pl = this.#member(plan.pl_member_id);
     const messages = this.#messages(share.id);
     const input = share.cause === "pl" ? messages.filter((m) => m.author === "pl" && m.turn === share.turn).at(-1) : undefined;
+    // An earlier share back with the kit for its merge conflict (S3b) still has the commit the PL accepted.
     const earlier: KitEarlierShare[] = this.#all<ShareRow>(
-      "SELECT * FROM hub_kit_shares WHERE plan_id=? AND position<? AND stage='accepted' ORDER BY position",
+      `SELECT * FROM hub_kit_shares WHERE plan_id=? AND position<? AND commit_sha IS NOT NULL
+         AND (stage='accepted' OR (conflict IS NOT NULL AND stage IN ('building','review','failed'))) ORDER BY position`,
       plan.id, share.position,
     ).map((s) => ({
       position: s.position,
@@ -1436,6 +1469,7 @@ export class KitPlanBoard {
       commit: share.commit_sha,
       earlier,
       restarts: this.#restarts(share.id),
+      conflict: parsed<KitConflict>(share.conflict),
     };
   }
 
@@ -1573,18 +1607,29 @@ export class KitPlanBoard {
       }
       // D11: the turn has ended; the Office holds the share while the PL answers.
       if (share.running !== null) set.running = 0;
+      // S3b: the kit's fix of a merge conflict has come back; its final review goes to the PL again (E7).
+      const conflict = parsed<KitConflict>(share.conflict);
+      if (conflict?.open) set.conflict = JSON.stringify({ ...conflict, open: false });
       this.#setShare(share, { ...set, stage, waiting_on: "pl" });
       this.#event(plan.id, share.id, l.member.id, "waiting", stage);
       return { ok: true as const };
     });
   }
-  /** After `share` is accepted: the next share in order starts, or every share is accepted and the plan is done. */
+  /**
+   * After `share` is accepted: the next share in order starts, or every share is accepted and the plan is done. A share
+   * accepted again after the kit fixed its merge conflict (S3b) starts nothing: the share after it started at its first
+   * acceptance; the plan is done again once every share is accepted.
+   */
   #startNext(plan: PlanRow, share: ShareRow) {
     const next = this.#get<ShareRow>("SELECT * FROM hub_kit_shares WHERE plan_id=? AND position=?", plan.id, share.position + 1);
-    if (next) {
+    if (next?.stage === "waiting") {
       this.#setShare(next, { stage: "starting", turn: 1, cause: "start", waiting_on: "office" });
       this.#event(plan.id, next.id, null, "share_ready", next.repo_name);
-    } else this.#advancePlan(this.#plan(plan.id)!, null, "done", { state: "done" });
+      return;
+    }
+    const open = this.#get<{ n: number }>("SELECT COUNT(*) n FROM hub_kit_shares WHERE plan_id=? AND stage<>'accepted'", plan.id)!.n;
+    const now = this.#plan(plan.id)!;
+    if (open === 0 && now.state === "running") this.#advancePlan(now, null, "done", { state: "done" });
   }
 
   /**
@@ -1606,11 +1651,16 @@ export class KitPlanBoard {
     });
   }
 
-  /** The accepted share's merge (D7): merged with its PR and merge commit, or failed until the PL retries. The lease ends. */
-  merged(l: Link, holder: string, shareId: string, leaseId: string, r: KitMergeResult): { ok: true } {
+  /**
+   * The accepted share's merge (D7): merged with its PR and merge commit, or failed until the PL retries. The lease ends.
+   * share-pool-distribution S3b: a `conflict` goes back to the same Office as a turn of the same kit session (`fixing`),
+   * under the same lease, until L.conflictRoundsMax fixes; a conflict after them fails the merge (E8).
+   */
+  merged(l: Link, holder: string, shareId: string, leaseId: string, r: KitMergeResult): { ok: true; fixing: boolean } {
     return transaction(this.#db, () => {
       const { share, plan } = this.#heldShare(l, holder, shareId, leaseId);
       if (share.stage !== "accepted") wrongState();
+      if (isObject(r) && r.kind === "conflict") return this.#conflict(l, share, plan, conflictFiles(r.files), conflictCommits(r.commits));
       let merge: KitMerge;
       if (isObject(r) && r.kind === "merged") {
         const url = typeof r.prUrl === "string" ? r.prUrl : "";
@@ -1624,7 +1674,57 @@ export class KitPlanBoard {
       this.#event(plan.id, share.id, l.member.id, merge.state === "merged" ? "merged" : "merge_failed", merge.state === "merged" ? merge.prUrl : merge.reason);
       // A merged share no longer counts for its executor (D2, E4).
       if (merge.state === "merged") this.#settle({ memberId: l.member.id, repoId: l.repoId });
-      return { ok: true as const };
+      return { ok: true as const, fixing: false };
     });
+  }
+  /**
+   * S3b (E7, E8): the accepted share conflicts with its base branch now. Within L.conflictRoundsMax fixes, the share goes
+   * back to the kit (만들고 확인, the turn on the Office, which brought the base branch in), its lease kept; a done plan
+   * runs again. The PL's final review comes next, and 수락 merges at the new accepted commit. After them, the merge fails
+   * with the files, for the PL's 다시 하기 (Unchanged: a failed merge).
+   */
+  #conflict(l: Link, share: ShareRow, plan: PlanRow, files: string[], commits: string[]): { ok: true; fixing: boolean } {
+    const was = parsed<KitConflict>(share.conflict);
+    const round = (was?.round ?? 0) + 1;
+    if (round > L.conflictRoundsMax) {
+      const reason = kitConflictGaveUpText(files);
+      this.#setShare(share, {
+        merge: JSON.stringify({ state: "failed", reason, at: this.#now() } satisfies KitMerge),
+        conflict: JSON.stringify({ ...was!, open: false, files, at: this.#now() } satisfies KitConflict),
+        ...SHARE_LEASE_CLEARED,
+      });
+      // Success after launch: the kit's fixes did not end the conflict (and the merge failure rate counts it).
+      this.#event(plan.id, share.id, l.member.id, "merge_conflict_gave_up", JSON.stringify({ repo: share.repo_name, rounds: was!.round, files }));
+      this.#event(plan.id, share.id, l.member.id, "merge_failed", reason);
+      return { ok: true as const, fixing: false };
+    }
+    const conflict: KitConflict = { round, open: true, with: this.#mergedFirst(share, commits), files, at: this.#now() };
+    if (plan.state === "done") this.#advancePlan(plan, null, "reopened", { state: "running" }, share.repo_name);
+    this.#setShare(share, {
+      stage: "building", waiting_on: "office", turn: share.turn + 1, cause: "retry", merge: null, failure: null,
+      conflict: JSON.stringify(conflict), heartbeat_at: this.#now(), ...(share.running === null ? {} : { running: 0 }),
+    });
+    // Success after launch: which round, and the plan merged before it (null: not a kit plan's merge).
+    this.#event(plan.id, share.id, l.member.id, "merge_conflict_fix", JSON.stringify({ repo: share.repo_name, round, story: conflict.with?.planId ?? null, files }));
+    return { ok: true as const, fixing: true };
+  }
+  /**
+   * E7: the other plan whose merge into the share's repo the conflict is with: of the base commits that changed the
+   * conflicting files (newest first), the first that is a kit plan's merge commit there.
+   */
+  #mergedFirst(share: ShareRow, commits: string[]): KitConflict["with"] {
+    if (!commits.length) return null;
+    const merged = new Map(
+      this.#all<{ plan_id: string; title: string; c: string }>(
+        `SELECT s.plan_id,p.title,json_extract(s.merge,'$.mergeCommit') c FROM hub_kit_shares s JOIN hub_kit_plans p ON p.id=s.plan_id
+         WHERE s.repo_id=? AND s.plan_id<>? AND json_extract(s.merge,'$.state')='merged'`,
+        share.repo_id, share.plan_id,
+      ).map((m) => [m.c, { planId: m.plan_id, title: m.title }]),
+    );
+    for (const c of commits) {
+      const found = merged.get(c);
+      if (found) return found;
+    }
+    return null;
   }
 }

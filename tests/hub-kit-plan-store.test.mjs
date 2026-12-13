@@ -1690,3 +1690,112 @@ test("share-pool-distribution D10, D11: over a real Hub, kit-share-next takes he
   assert.equal((await post("kit-share-next", { holder: H, held: "x" })).status, 400);
   assert.equal((await post("kit-share-heartbeat", { holder: H, shareId: l1.share.shareId, leaseId: l1.leaseId, running: 1 })).status, 400);
 });
+
+// ---- share-pool-distribution S3b: a merge that conflicts with a Story merged first goes back to the same kit session.
+
+const BLOCK = ["src/block.ts"];
+const conflictEvents = (w, id) =>
+  w.db.prepare("SELECT kind,detail FROM hub_kit_plan_events WHERE plan_id=? AND kind LIKE 'merge_conflict%' ORDER BY id").all(id).map((e) => [e.kind, JSON.parse(e.detail)]);
+
+test("share-pool-distribution E7, S3b: a merge conflicting with the plan merged first goes back to the same Office's kit session, then to the PL's final review; 수락 merges the new commit", () => {
+  const w = poolWorld();
+  const p1 = w.start("차단 API 1");
+  const p2 = w.start("차단 API 2");
+  assert.deepEqual([w.who(p1), w.who(p2)], ["B", "C"]);
+  w.accept(w.links.bBe, { merge: true });
+  const s2 = w.accept(w.links.cBe);
+  assert.equal(w.view(p2).state, "done", "its only share accepted");
+  const l = w.kitPlans.shareNext(w.links.cBe, H);
+  assert.equal(l.share.work, "merge");
+  // A conflict report needs its files; commits are optional.
+  assert.throws(() => w.kitPlans.merged(w.links.cBe, H, s2.shareId, l.leaseId, { kind: "conflict", files: [] }), code("INVALID"));
+  assert.throws(() => w.kitPlans.merged(w.links.cBe, H, s2.shareId, l.leaseId, { kind: "conflict", files: ["../x"] }), code("INVALID"));
+  assert.throws(() => w.kitPlans.merged(w.links.cBe, H, s2.shareId, l.leaseId, { kind: "conflict", files: BLOCK, commits: ["x"] }), code("INVALID"));
+  // p1's merge commit is SHA2: of the base commits that changed the file, the first that is a kit plan's merge names it.
+  assert.deepEqual(w.kitPlans.merged(w.links.cBe, H, s2.shareId, l.leaseId, { kind: "conflict", files: BLOCK, commits: [SHA3, SHA2] }), { ok: true, fixing: true });
+  let v = w.view(p2);
+  let s = v.shares[0];
+  assert.equal(v.state, "running", "a done plan runs again while its share is fixed");
+  assert.deepEqual([s.stage, s.waitingOn, s.merge, s.leased, s.executor.name, s.commit], ["building", "office", null, true, "C", SHA1]);
+  assert.deepEqual(s.conflict, { round: 1, fixing: true, with: { planId: p1, title: "차단 API 1" }, files: BLOCK });
+  assert.deepEqual([s.actions.review, s.actions.send, s.actions.retry], [false, false, false], "nothing for the PL while the kit fixes it");
+  assert.equal(w.kitPlans.myPlans(w.pl.id)[0].current.stage, "building");
+  // E9: the share stays C's: the same lease comes back, as a turn of the same session that carries the conflict.
+  const back = w.kitPlans.shareNext(w.links.cBe, H);
+  assert.equal(back.leaseId, l.leaseId);
+  assert.deepEqual([back.share.work, back.share.cause, back.share.turn, back.share.stage], ["turn", "retry", 3, "building"]);
+  assert.deepEqual(back.share.conflict, { round: 1, open: true, with: { planId: p1, title: "차단 API 1" }, files: BLOCK, at: back.share.conflict.at });
+  assert.equal(w.kitPlans.shareNext(w.links.bBe, H), null, "never another owner's");
+  assert.deepEqual(conflictEvents(w, p2), [["merge_conflict_fix", { repo: "app-be", round: 1, story: p1, files: BLOCK }]]);
+
+  // The kit's new final review goes to the PL, who answers as before (수락 / 고쳐서 수락 / 방향이 다름).
+  const report = (turn, r) => w.kitPlans.report(w.links.cBe, H, s2.shareId, l.leaseId, turn, r);
+  report(3, { stage: "review", message: "main을 합치고 다시 확인했습니다.", request: "Office: 충돌", review: REVIEW_DOC });
+  s = w.first(p2);
+  assert.deepEqual([s.stage, s.waitingOn, s.conflict.fixing, s.actions.review], ["review", "pl", false, true]);
+  w.kitPlans.review(w.pl, s.id, 3, "accept", null);
+  report(4, { stage: "accepted", message: "수락", commit: SHA3 });
+  assert.equal(w.view(p2).state, "done");
+  assert.equal(w.kitPlans.shareNext(w.links.cBe, H).share.commit, SHA3, "the merge is of the new accepted commit");
+  w.kitPlans.merged(w.links.cBe, H, s2.shareId, l.leaseId, { kind: "merged", prUrl: "https://github.example.com/team/app-be/pull/2", mergeCommit: SHA1 });
+  s = w.first(p2);
+  assert.deepEqual([s.stage, s.merge.state, s.merge.mergeCommit, s.commit, s.conflict.round], ["accepted", "merged", SHA1, SHA3, 1]);
+  assert.equal(w.mostHeld(), 0);
+});
+
+test("share-pool-distribution E8, E9: two fixes that still conflict fail the merge with the files, for the PL's 다시 하기; a conflict with no kit plan's merge names none", () => {
+  const w = poolWorld();
+  const p1 = w.start("차단 API 1");
+  w.accept(w.links.bBe);
+  const s1 = w.first(p1);
+  let lease = w.kitPlans.shareNext(w.links.bBe, H).leaseId;
+  const fix = (turn, files) => {
+    assert.deepEqual(w.kitPlans.merged(w.links.bBe, H, s1.id, lease, { kind: "conflict", files, commits: [SHA3] }).fixing, true);
+    w.kitPlans.report(w.links.bBe, H, s1.id, lease, turn, { stage: "review", message: "다시 맞췄습니다.", review: REVIEW_DOC });
+    w.kitPlans.review(w.pl, s1.id, turn, "accept", null);
+    w.kitPlans.report(w.links.bBe, H, s1.id, lease, turn + 1, { stage: "accepted", message: "수락", commit: SHA1 });
+  };
+  fix(3, BLOCK);
+  assert.deepEqual(w.first(p1).conflict.with, null, "a base commit that is no kit plan's merge");
+  fix(5, ["src/block.ts", "src/limit.ts"]);
+  assert.equal(w.first(p1).conflict.round, 2);
+  // E8: a third conflict: the merge fails, the lease ends and the plan stays done, on the board as 머지 실패 (F7).
+  const files = ["src/limit.ts", "docs/a b.md"];
+  assert.deepEqual(w.kitPlans.merged(w.links.bBe, H, s1.id, lease, { kind: "conflict", files, commits: [] }), { ok: true, fixing: false });
+  const s = w.first(p1);
+  assert.deepEqual([s.stage, s.merge.state, s.leased, s.conflict.fixing], ["accepted", "failed", false, false]);
+  assert.equal(s.merge.reason, "두 번 맞춰도 먼저 머지된 Story와 충돌이 남았습니다(src/limit.ts, docs/a b.md). 손으로 풀고 다시 하기를 누르세요.");
+  assert.equal(w.view(p1).state, "done");
+  assert.deepEqual(w.kitPlans.myPlans(w.pl.id)[0].mergeFailed, { repoName: "app-be" });
+  assert.equal(s.actions.retry, true);
+  assert.deepEqual(conflictEvents(w, p1).map(([k, d]) => [k, d.round ?? d.rounds]), [["merge_conflict_fix", 1], ["merge_conflict_fix", 2], ["merge_conflict_gave_up", 2]]);
+  // 다시 하기 is a merge again (Unchanged); a conflict then fails it again at once, with no third fix.
+  w.kitPlans.retryShare(w.pl, s.id, s.turn);
+  lease = w.kitPlans.shareNext(w.links.bBe, H).leaseId;
+  assert.equal(w.kitPlans.merged(w.links.bBe, H, s1.id, lease, { kind: "conflict", files: BLOCK }).fixing, false);
+  assert.equal(w.first(p1).merge.state, "failed");
+});
+
+test("share-pool-distribution S3b: an earlier share of a plan fixing its conflict comes first on the card; its re-acceptance starts nothing again and the plan is done after the last", () => {
+  const w = world();
+  const id = w.running(false, "쿠폰 발급");
+  const fe = w.kitPlans.shareNext(w.links.bFe, H);
+  w.kitPlans.report(w.links.bFe, H, fe.share.shareId, fe.leaseId, 1, { stage: "review", message: "리뷰", review: REVIEW_DOC });
+  w.kitPlans.review(w.pl, fe.share.shareId, 1, "accept", null);
+  w.kitPlans.report(w.links.bFe, H, fe.share.shareId, fe.leaseId, 2, { stage: "accepted", message: "수락", commit: SHA1 });
+  w.kitPlans.merged(w.links.bFe, H, fe.share.shareId, fe.leaseId, { kind: "conflict", files: ["web/button.tsx"], commits: [] });
+  assert.deepEqual(w.view(id).shares.map((s) => [s.stage, s.waitingOn]), [["building", "office"], ["starting", "office"]]);
+  assert.equal(w.kitPlans.myPlans(w.pl.id)[0].current.repoName, "app-fe", "the share fixing its conflict is what the card names");
+  // The next share keeps the commit the PL accepted as its earlier one.
+  const be = w.kitPlans.shareNext(w.links.cBe, H);
+  assert.deepEqual(be.share.earlier.map((e) => [e.repo.name, e.commit]), [["app-fe", SHA1]]);
+  w.kitPlans.report(w.links.bFe, H, fe.share.shareId, fe.leaseId, 3, { stage: "review", message: "맞췄습니다.", review: REVIEW_DOC });
+  w.kitPlans.review(w.pl, fe.share.shareId, 3, "accept", null);
+  w.kitPlans.report(w.links.bFe, H, fe.share.shareId, fe.leaseId, 4, { stage: "accepted", message: "수락", commit: SHA3 });
+  const v = w.view(id);
+  assert.deepEqual([v.state, v.shares[1].stage, v.shares[1].turn], ["running", "starting", 1], "app-be goes on where it was");
+  w.kitPlans.report(w.links.cBe, H, be.share.shareId, be.leaseId, 1, { stage: "review", message: "리뷰", review: REVIEW_DOC });
+  w.kitPlans.review(w.pl, be.share.shareId, 1, "accept", null);
+  w.kitPlans.report(w.links.cBe, H, be.share.shareId, be.leaseId, 2, { stage: "accepted", message: "수락", commit: SHA2 });
+  assert.equal(w.view(id).state, "done");
+});

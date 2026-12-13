@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { rmSync } from "node:fs";
 import { OfficeError, fail } from "../cli/project.ts";
 import { normalizeRemote } from "../hub/remote.ts";
-import { KIT_PLAN_LIMITS, KIT_REPORT_DOC_PATH } from "../hub/kit-plan-protocol.ts";
+import { KIT_PLAN_LIMITS, KIT_REPORT_DOC_PATH, kitWa } from "../hub/kit-plan-protocol.ts";
 import type { KitMergeResult, KitProgressStage, KitShareLease, KitShareRecord, KitShareReport } from "../hub/kit-plan-protocol.ts";
 import type { KitSessions, KitTurnResult } from "./kit-session.ts";
 import { planFailure, planStateOf } from "./plan-link.ts";
@@ -27,6 +27,13 @@ import type { PullRequest } from "./pr.ts";
  * a time across the whole Office: the oldest plan's share with Office work first (D13), a share whose last job got
  * nowhere after the others, so a failed or finished share never holds the rest up. Every heartbeat says whether that
  * share is the one running, so the plan page can name the turn the others wait behind (E5).
+ *
+ * share-pool-distribution S3b (E7, E8): when GitHub refuses an accepted share's merge, a trial merge with the base branch
+ * as it is now tells a conflict from any other refusal (which fails the merge as before). On a conflict the Office puts
+ * the base branch in the share's work copy and tells the Hub, which gives the share back to this Office as a turn of
+ * the same kit session: the kit merges it, resolves, rechecks and writes its final review again (kitConflictRequest),
+ * and the PL's 수락 then merges the new accepted commit. After a fix, the trial merge (and the conflict markers left in
+ * the files that conflicted) is looked at before GitHub too.
  */
 
 /** A ready repo of this Office with its plan link: the Hub gives a share through the link of the share's repo. */
@@ -43,6 +50,13 @@ export type KitPublish = {
   push(share: KitShareRecord, lane: KitLaneRepo, commit: string, signal: AbortSignal): Promise<{ branch: string; commit: string }>;
   /** Opens (or finds) the PR of that branch into the base branch and merges it. */
   merge(share: KitShareRecord, lane: KitLaneRepo, pushed: { branch: string; commit: string }, signal: AbortSignal): Promise<{ prUrl: string; mergeCommit: string }>;
+  /**
+   * share-pool-distribution S3b: whether the pushed commit conflicts with the base branch now (or, after a fix, still
+   * holds conflict markers in the files that conflicted). On a conflict, the base branch is put in the share's work copy
+   * first and the files and base commits that changed them are returned; null when it merges clean. Absent: no check
+   * (every refusal fails the merge, as before).
+   */
+  conflict?(share: KitShareRecord, lane: KitLaneRepo, pushed: { branch: string; commit: string }, signal: AbortSignal): Promise<{ files: string[]; commits: string[] } | null>;
 };
 export type KitLaneConfig = {
   /** The ready repos with a plan link, in registration order. */
@@ -109,6 +123,29 @@ export function kitNudge(share: KitShareRecord): string {
   const last = share.messages.filter((m) => m.author === "pl" && m.turn === share.turn - 1).at(-1);
   const head = "Office: 앞 차례가 끝나지 못해 이어서 합니다. 멈춘 곳부터 이어서 하세요.";
   return last ? `${head}\n\nPL이 앞 차례에 보낸 말:\n${last.text}` : head;
+}
+
+/** A base branch name with 을 or 를, read the way it is usually said. */
+const eul = (branch: string) => `${branch}${/[aeiouwyr]$/i.test(branch) ? "를" : "을"}`;
+/**
+ * share-pool-distribution S3b (E7): what the Office sends the kit when the accepted share's merge conflicted with its
+ * base branch (and again when that turn failed and the PL retried): merge the base the Office put in the work copy,
+ * resolve, recheck what the conflicting files touch, commit, and write the final review again for the PL's call.
+ */
+export function kitConflictRequest(share: KitShareRecord): string {
+  const c = share.conflict!;
+  const base = share.repo.baseBranch;
+  const other = c.with ? `먼저 머지된 「${c.with.title}」${kitWa(c.with.title)}` : `먼저 ${base}에 머지된 변경과`;
+  const files = c.files.slice(0, 50).join(", ") + (c.files.length > 50 ? ` 외 ${c.files.length - 50}개` : "");
+  return [
+    `Office: PL이 수락한 이 레포 몫을 ${base}에 머지하려 했는데 ${other} 충돌했습니다(${c.round}번째 맞추기). 충돌한 파일: ${files}`,
+    "",
+    `Office가 지금의 ${eul(base)} 작업 사본의 origin/${base}에 넣어 두었습니다. 이 세션에서는 원격 저장소를 받을 수 없으니 fetch나 pull은 하지 마세요.`,
+    `1. 지금 브랜치에 origin/${eul(base)} 합치세요(git merge origin/${base}). rebase하지 말고 merge하세요.`,
+    "2. 충돌을 푸세요. 충돌 표시(<<<<<<<, =======, >>>>>>>)가 남지 않게 하세요.",
+    "3. 충돌한 파일이 닿는 예시를 다시 확인하세요.",
+    "4. 커밋하고, 최종 리뷰를 다시 써서 PL의 판단(수락 / 고쳐서 수락 / 방향이 다름)을 받으세요.",
+  ].join("\n");
 }
 
 /**
@@ -300,22 +337,61 @@ export function createKitLane(c: KitLaneConfig): KitLane {
     }
   }
 
+  /**
+   * S3b: whether the pushed commit conflicts with the base branch now (the base then in the work copy); null when it
+   * merges clean, or when that could not be told (the merge then goes as it would have: a refusal is a failed merge).
+   */
+  async function conflictOf(lane: KitLaneRepo, share: KitShareRecord, at: { branch: string; commit: string }, signal: AbortSignal) {
+    if (!c.publish.conflict) return null;
+    try {
+      return await c.publish.conflict(share, lane, at, signal);
+    } catch (error) {
+      if (!signal.aborted) log(`team: ${name(share)}: whether its merge conflicts could not be told (${detailOf(error).slice(0, 300)})`);
+      return null;
+    }
+  }
+
   /** The merge of an accepted share (D7): its push (again: the same commit is nothing to do), its PR, its merge. */
   async function merge(lane: KitLaneRepo, leaseId: string, share: KitShareRecord, signal: AbortSignal, pushed?: { branch: string; commit: string }) {
     let result: KitMergeResult;
+    /** A failed merge's reason, for an older Hub that does not take a conflict. */
+    let refused: string | null = null;
     try {
       if (!share.commit) fail("KIT_COMMIT_MISSING", "허브가 이 레포 몫의 수락 커밋을 알려 주지 않았습니다.");
       const at = pushed ?? (await c.publish.push(share, lane, share.commit, signal));
       if (signal.aborted) return;
-      const m = await c.publish.merge(share, lane, at, signal);
-      result = { kind: "merged", prUrl: m.prUrl, mergeCommit: m.mergeCommit };
+      // S3b, E9: after the kit fixed a conflict, nothing that still conflicts goes to GitHub.
+      const before = share.conflict ? await conflictOf(lane, share, at, signal) : null;
+      if (signal.aborted) return;
+      if (before) result = { kind: "conflict", ...before };
+      else {
+        try {
+          const m = await c.publish.merge(share, lane, at, signal);
+          result = { kind: "merged", prUrl: m.prUrl, mergeCommit: m.mergeCommit };
+        } catch (error) {
+          if (signal.aborted) return;
+          // S3b: a refusal is a conflict only when a trial merge with the base branch now says so (E7, E8).
+          refused = reasonOf(MERGE_FAILED, detailOf(error));
+          const found = await conflictOf(lane, share, at, signal);
+          if (signal.aborted) return;
+          result = found ? { kind: "conflict", ...found } : { kind: "failed", reason: refused };
+        }
+      }
     } catch (error) {
       if (signal.aborted) return;
       result = { kind: "failed", reason: reasonOf(MERGE_FAILED, detailOf(error)) };
     }
     if (signal.aborted) return;
+    let fixing = false;
     try {
-      await lane.link.kitShareMerged(share.shareId, leaseId, result);
+      try {
+        fixing = (await lane.link.kitShareMerged(share.shareId, leaseId, result))?.fixing === true;
+      } catch (error) {
+        // An older Hub refuses a conflict (400): the merge failed, as it would have said before.
+        if (result.kind !== "conflict" || (error as { status?: unknown } | null)?.status !== 400) throw error;
+        result = { kind: "failed", reason: refused ?? reasonOf(MERGE_FAILED, `충돌: ${result.files.join(", ")}`) };
+        await lane.link.kitShareMerged(share.shareId, leaseId, result);
+      }
     } catch (error) {
       // Still `merge` work on the Hub: a later tick leases it again and the push, PR and merge find what is done.
       const h = heldBy(share.shareId, leaseId);
@@ -323,6 +399,19 @@ export function createKitLane(c: KitLaneConfig): KitLane {
       else {
         if (h) h.stalled = true;
         log(`team: ${name(share)}: its merge result could not be sent (${describe(error)}); the merge is looked at again on a later tick`);
+      }
+      return;
+    }
+    if (result.kind === "conflict") {
+      const h = heldBy(share.shareId, leaseId);
+      if (fixing && h) {
+        // The same lease: the kit's turn comes next on this Office (S1a: when it is free).
+        h.work = "turn";
+        h.stalled = false;
+        log(`team: ${name(share)}: its merge conflicts with ${share.repo.baseBranch} (${result.files.slice(0, 5).join(", ")}); the kit merges it in its next turn`);
+      } else {
+        if (h) held.delete(share.shareId);
+        log(`team: ${name(share)}: its merge still conflicts after the kit's fixes; it waits for the PL's retry`);
       }
       return;
     }
@@ -350,7 +439,8 @@ export function createKitLane(c: KitLaneConfig): KitLane {
     }
     if (signal.aborted) return;
     const fromPl = s.cause === "pl" && s.input !== null;
-    const nudge = fromPl ? null : kitNudge(s);
+    // S3b: the kit's fix of a merge conflict (or its retry) gets the conflict, not a plain "go on".
+    const nudge = fromPl ? null : s.conflict?.open ? kitConflictRequest(s) : kitNudge(s);
     log(`team: ${name(s)}: turn ${s.turn} starts (${s.cause ?? "?"})`);
     // Best effort: a Hub that did not take it still gets the turn's report, which sets the stage.
     let progressed: Promise<void> = Promise.resolve();
@@ -570,6 +660,12 @@ export type KitPublishGit = {
   fetchKitBundle(target: string, bundle: string): Promise<string>;
   isAncestor(dir: string, ancestor: string, descendant: string): Promise<boolean>;
   pushKitBranch(dir: string, url: string, sha: string, branch: string): Promise<void>;
+  /** share-pool-distribution S3b (branch.ts): the base branch's tip into that repo, a trial merge, the commits, the bundle. */
+  fetchKitBaseInto(dir: string, url: string, branch: string): Promise<string>;
+  mergeConflicts(dir: string, ours: string, theirs: string): Promise<string[]>;
+  markedFiles(dir: string, sha: string, files: readonly string[]): Promise<string[]>;
+  commitsTouching(dir: string, ours: string, base: string, files: readonly string[]): Promise<string[]>;
+  bundleKitBase(dir: string, ours: string, file: string): Promise<void>;
 };
 export type KitPublishPr = {
   ensure(remote: string, p: { base: string; head: string; headSha: string; title: string; body: string }): Promise<PullRequest>;
@@ -582,8 +678,38 @@ export type KitPublishPr = {
  * own beside it, and the accepted commit is pushed to the share's branch; then the PR of that branch into the base
  * branch is opened (or found) and merged with a merge commit at exactly that commit, as the Story finisher merges.
  */
-export function createKitPublish(d: { sessions: Pick<KitSessions, "exportHead">; git: KitPublishGit; pr: KitPublishPr }): KitPublish {
+export function createKitPublish(d: { sessions: Pick<KitSessions, "exportHead" | "importBase">; git: KitPublishGit; pr: KitPublishPr }): KitPublish {
   return {
+    /**
+     * share-pool-distribution S3b: in a repo of the Office's own beside the work copy (D25), the pushed commit and the
+     * base branch's tip, fetched with the person's git login; a trial merge (`git merge-tree`) names the files in
+     * conflict. After a fix (`share.conflict`), conflict markers left in the files that conflicted count too. On a
+     * conflict the base branch goes into the work copy (`importBase`) when it has commits the work copy lacks.
+     */
+    async conflict(share, lane, pushed, signal) {
+      const url = kitRepoUrl(lane.remote) ?? fail("KIT_REPO_UNKNOWN", `레포 ${share.repo.name}의 주소를 읽지 못했습니다.`);
+      const exported = await d.sessions.exportHead(share.shareId, signal);
+      const dir = join(exported.dir, "check");
+      try {
+        const tip = await d.git.fetchKitBundle(dir, exported.bundle);
+        if (!(await d.git.isAncestor(dir, pushed.commit, tip)))
+          fail("KIT_COMMIT_MISSING", `kit 작업 사본에 수락한 커밋 ${pushed.commit.slice(0, 7)}이 없습니다.`);
+        const base = await d.git.fetchKitBaseInto(dir, url, share.repo.baseBranch);
+        let files = await d.git.mergeConflicts(dir, pushed.commit, base);
+        if (!files.length && share.conflict?.files.length) files = await d.git.markedFiles(dir, pushed.commit, share.conflict.files);
+        if (!files.length || signal.aborted) return null;
+        const commits = await d.git.commitsTouching(dir, pushed.commit, base, files);
+        if (!(await d.git.isAncestor(dir, base, pushed.commit))) {
+          await d.git.bundleKitBase(dir, pushed.commit, join(exported.dir, "in", "base.bundle"));
+          await d.sessions.importBase(share.shareId, share.repo.baseBranch, signal);
+        }
+        return { files, commits };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+        rmSync(join(exported.dir, "out"), { recursive: true, force: true });
+        rmSync(join(exported.dir, "in"), { recursive: true, force: true });
+      }
+    },
     async push(share, lane, commit, signal) {
       if (!/^[0-9a-f]{40}$/.test(commit)) fail("KIT_COMMIT_MISSING", "수락한 커밋이 40자리 커밋이 아닙니다.");
       const url = kitRepoUrl(lane.remote) ?? fail("KIT_REPO_UNKNOWN", `레포 ${share.repo.name}의 주소를 읽지 못했습니다.`);
