@@ -64,11 +64,11 @@ flowchart TB
 |---|---|---|
 | 1. Start | Write what you want on the project's **새 Story** (New Story) page, or talk the work through with claude on your Mac and say "허브에 올려줘" (put it on the Hub): claude writes what the conversation settled as the request and starts the Story at once. With **직접 수행** (run it myself) every part runs on the PL's own Office. | PL |
 | 2. Repository split | The PL's Office proposes the repositories, one line of work for each and their order; the PL removes, adds or reorders them and starts. A Story started from the Mac starts as proposed, without this step. | PL's Office + PL |
-| 3. One kit session per repository | The repository owner's Office runs that part's `/story` session; the first request carries the whole Story and the earlier repositories' accepted results. | Owner's Office |
+| 3. One kit session per repository | When the part can start, it goes to one of the repository's owners whose Mac is on with the repository connected: the one holding the fewest unfinished parts of that repository (at most 3 each), in turn when they hold the same. That owner's Office runs the part's `/story` session, one kit turn at a time across its parts; the first request carries the whole Story and the earlier repositories' accepted results. | Owner's Office |
 | 4. Questions and plan | The PL answers the kit on the Hub web or in the claude conversation on their Mac. Medium and large work waits for the PL's **계획 승인** (plan approval) before any commit; small work goes straight on. | PL |
 | 5. Build and check | The kit builds, runs its QA and security review in the container and commits. | Kit session |
 | 6. Final review | The PL answers the kit's final review, on the Hub web or in the conversation: accept, accept with fixes, or wrong direction. | PL |
-| 7. Merge, next repository | On accept, the Office that ran the part pushes its branch, opens a PR into the repository's base branch and merges it with the person's Git login; the next repository's part starts. | Owner's Office |
+| 7. Merge, next repository | On accept, the Office that ran the part pushes its branch, opens a PR into the repository's base branch and merges it with the person's Git login; the next repository's part starts. If the merge conflicts with a Story merged first, the same kit session merges the base branch, rechecks and writes its final review again for the PL; after two such fixes it stops with the files. | Owner's Office |
 
 The PL's checkpoints are each part's plan (unless it is small) and its final review. Parts run one repository after another, so a later part sees the earlier parts' accepted code.
 

@@ -6,8 +6,11 @@
  *
  * 1. `splitting`: the PL's Office leases the plan (`kit-split-next`), proposes the repo split (D4) and posts it
  *    (`kit-split-result`): one line per repo, in order. A failed proposal is `failed` until the PL retries.
- * 2. `proposed`: the PL removes, adds and orders repos and confirms (이대로 시작). Each repo becomes a share with its
- *    executor: the repo's owner other than the PL, or the PL when 직접 수행 was on (E6) or the PL is its only owner.
+ * 2. `proposed`: the PL removes, adds and orders repos and confirms (이대로 시작). Each repo becomes a share. Its
+ *    executor is picked when the share can start (share-pool-distribution D1–D4): of the repo's owners other than the
+ *    PL (the PL when it is the only owner; only the PL when 직접 수행 was on, E6), those whose Office can take it now,
+ *    the one holding the fewest unfinished shares of the repo (under KIT_PLAN_LIMITS.ownerSharesMax), ties to the one
+ *    given a share of the repo longest ago. With no one able, the share waits unassigned and is picked again later.
  *    A plan the PL's claude started from a Mac (`kit-plan-start`, mac-upload-starts-kit-plan S1) does not wait here:
  *    the Hub starts the proposal as it came when it arrives, unless it names a repo the PL no longer owns.
  * 3. `running`: shares run one at a time in that order (E5). A share is one kit session in its repo, on the kit commit
@@ -21,8 +24,8 @@
  *    which passes the turn back to the Office. After the PL's
  *    수락 and the Office's `accepted` report, the next share starts; the executor's Office merges the accepted share
  *    and reports it (`kit-share-merged`, D7). A share under way whose executor no longer owns its repo starts over, at
- *    the next lease, on the repo's owner now by D14 (S6c, kit-flow-followups D8): a fresh kit session from the base
- *    branch, its earlier words kept on the page.
+ *    the next lease, on the owner the same pick names now (S6c, kit-flow-followups D8): a fresh kit session from the
+ *    base branch, its earlier words kept on the page.
  *    share-pool-distribution (D10, D11): an owner may hold up to KIT_PLAN_LIMITS.ownerSharesMax unfinished shares of a
  *    repo (S1a: held, not run at once). An Office that runs them lists the shares it holds on the link with every
  *    `kit-share-next` (`KitShareNextRequest.held`) and gets one more, each with its own lease and heartbeats, and says
