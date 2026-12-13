@@ -83,4 +83,28 @@ D9. A 직접 수행 share goes only to the PL; if the PL no longer owns the repo
 - To reverse: cheap
 - Kept true by: tests/hub-kit-plan-store.test.mjs "share-pool-distribution E9, D9"
 
+D10. The Office↔Hub contract for holding several shares: `kit-share-next` takes `held` (the share ids this Office instance holds on the link) and answers one more share, up to 3 live leases per Office instance and link, each with its own lease and heartbeat; without `held` the Hub keeps the old one-share-per-link answer, so an Office still on the previous version keeps working (one share at a time).   Status: proposed
+- Chosen: an opt-in `held` list on the existing route; null in that mode ends none of the held leases.
+- Instead of: a new route answering every held lease at once; changing the existing answer for every Office (an Office on the previous version would drop its share whenever a second one came back).
+- Because: S1a, E5 (held 3, run one); Operability (members' Offices follow the Hub version, so for a while some run the previous one).
+- You would notice it is wrong if: an owner's Office holds one share of a repo while the page shows its other shares of that repo as not taken, after the Office is on the new version.
+- To reverse: cheap
+- Kept true by: tests/hub-kit-plan-store.test.mjs "share-pool-distribution E5, E9, D10, D11, D12", "share-pool-distribution D10, D12: an Office of the previous version", "share-pool-distribution D10, D11: over a real Hub"
+
+D11. What the Office says runs now is stored on the share row (new column `running`: 1 its turn or merge runs, 0 held and not running, null no lease or an Office that never says), set by the heartbeat's `running`; true for one share sets the same Office instance's others to 0; it is cleared with the lease, set to 0 when a turn passes to the PL, and on the Hub start cleared on rows with no lease.   Status: proposed
+- Chosen: a nullable column beside the lease, added with ALTER TABLE.
+- Instead of: memory only (lost at every Hub restart until the next heartbeat); a separate "running" route.
+- Because: E5 needs the Hub to tell "taken, behind another plan's turn" from "waiting for the Office to take it"; a Hub rolled back ignores the column (H2).
+- You would notice it is wrong if: the E5 line names a plan whose turn has ended, or stays missing while the Office runs another plan's turn.
+- To reverse: cheap
+- Kept true by: tests/hub-kit-plan-store.test.mjs "share-pool-distribution E5, E9, D10, D11, D12"
+
+D12. `behind` on the share view (for T4's E5 line) names another plan only: with an Office that holds several shares, the share is taken (`leased`), has Office work (a turn, or an accepted share's merge), is not running, and the same Office instance runs another plan's share now, of any repo (the Office runs one at a time); with an Office of the previous version, the old S5a rule (not taken, same executor's Office holds another plan's share of the repo). A share behind another share of its own plan names nothing.   Status: proposed
+- Chosen: a running share of the same Office instance, any repo, another plan.
+- Instead of: only the same repo (misses a turn of another repo holding the Office); naming the own plan's share too (E5's line says 다른 기획).
+- Because: E5; S1a runs one kit turn or merge at a time across the Office.
+- You would notice it is wrong if: a taken share shows no wait line while the same Office runs another plan's turn, or shows one while it waits on the PL.
+- To reverse: cheap
+- Kept true by: tests/hub-kit-plan-store.test.mjs "share-pool-distribution E5, E9, D10, D11, D12"
+
 ## Flags

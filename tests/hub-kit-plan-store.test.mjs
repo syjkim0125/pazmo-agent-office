@@ -1568,3 +1568,125 @@ test("share-pool-distribution E6: over a real Hub, a Mac's heartbeat gives it th
   assert.equal(beat.status, 200);
   assert.deepEqual([share().assigned, share().executor.name], [true, "B"]);
 });
+
+test("share-pool-distribution E5, E9, D10, D11, D12: an Office listing what it holds takes up to 3 shares of its repo, each with its own lease; the share whose turn runs is named on the others", () => {
+  const w = poolWorld();
+  // C is off: B is given every share of app-be, three at most.
+  w.tick(MAC_OFF);
+  w.beat("b");
+  const plans = [1, 2, 3].map((i) => w.start(`차단 API ${i}`));
+  const p4 = w.start("차단 API 4");
+  assert.deepEqual([...plans.map(w.who), w.first(p4).pool.wait], ["B", "B", "B", "full"]);
+  const next = (held, link = w.links.bBe, h = H) => w.kitPlans.shareNext(link, h, held);
+  // One more share at each call, the oldest plan first.
+  const l1 = next([]);
+  assert.equal(l1.share.planId, plans[0]);
+  // Not taken yet, and the Office says what it holds: the second share waits for the Office to take it, behind nothing.
+  assert.deepEqual([w.first(plans[1]).leased, w.first(plans[1]).behind], [false, null]);
+  const l2 = next([l1.share.shareId]);
+  // A share the holder holds and did not list comes back, with its lease.
+  assert.deepEqual([next([l1.share.shareId]).leaseId, next([l1.share.shareId]).share.planId], [l2.leaseId, plans[1]]);
+  const l3 = next([l1.share.shareId, l2.share.shareId]);
+  assert.equal(l3.share.planId, plans[2]);
+  const ids = [l1, l2, l3].map((l) => l.share.shareId);
+  assert.equal(new Set([l1.leaseId, l2.leaseId, l3.leaseId]).size, 3, "one lease each");
+  // All three held: nothing more, and none of them is let go; the fourth stays nobody's (E9).
+  assert.equal(next(ids), null);
+  assert.deepEqual([...plans.map((p) => w.first(p).leased), w.first(p4).assigned, w.mostHeld()], [true, true, true, false, 3]);
+  // Another instance of B's Office gets none of them.
+  assert.equal(next([], w.links.bBe, H2), null);
+  // Each lease keeps its own heartbeat. Before the Office says what runs, no share is behind another.
+  const beat = (l, running) => w.kitPlans.shareHeartbeat(w.links.bBe, H, l.share.shareId, l.leaseId, running);
+  for (const l of [l1, l2, l3]) assert.deepEqual(beat(l, false), { ok: true, turn: 1, waitingOn: "office", work: "turn" });
+  assert.deepEqual(plans.map((p) => w.first(p).behind), [null, null, null]);
+  // E5: the first share's turn runs; the other two wait behind it, for every member.
+  beat(l1, true);
+  const behind = (p, who) => w.first(p, who).behind;
+  for (const who of [w.pl, w.b, w.c]) assert.deepEqual([behind(plans[0], who), behind(plans[1], who), behind(plans[2], who)], [null, { planId: plans[0], title: "차단 API 1" }, { planId: plans[0], title: "차단 API 1" }]);
+  // The second's turn runs next: one runs at a time, so the first waits behind it now.
+  beat(l2, true);
+  assert.deepEqual(plans.map((p) => behind(p)), [{ planId: plans[1], title: "차단 API 2" }, null, { planId: plans[1], title: "차단 API 2" }]);
+  // Its turn ends with the PL's turn: no share waits behind a share that waits on the PL, and that one waits on no Office.
+  w.kitPlans.report(w.links.bBe, H, l2.share.shareId, l2.leaseId, 1, { stage: "talking", message: "Q1?", request: "/story 차단" });
+  assert.deepEqual(plans.map((p) => behind(p)), [null, null, null]);
+  // Same Office, another repo: a share of app-fe it takes waits behind the share of app-be whose turn runs.
+  beat(l3, true);
+  const pf = w.start("차단 화면", { repos: [w.fe] });
+  const lf = next([], w.links.bFe);
+  assert.equal(lf.share.planId, pf);
+  assert.deepEqual([w.first(pf).leased, w.first(pf).behind, behind(plans[0])], [true, { planId: plans[2], title: "차단 API 3" }, { planId: plans[2], title: "차단 API 3" }]);
+  // A failed turn ends its lease and what the Office said of it; the share it held up runs next.
+  w.kitPlans.report(w.links.bBe, H, l3.share.shareId, l3.leaseId, 1, { stage: "failed", reason: "kit가 멈췄습니다." });
+  assert.equal(w.db.prepare("SELECT running FROM hub_kit_shares WHERE id=?").get(l3.share.shareId).running, null);
+  assert.deepEqual([behind(plans[0]), w.first(pf).behind], [null, null]);
+  // The failed share still holds its place (D6); the held list frees a place, so B's Office may take it back at 다시 하기.
+  w.kitPlans.retryShare(w.pl, l3.share.shareId, 1);
+  assert.equal(next([l1.share.shareId, l2.share.shareId]).share.shareId, l3.share.shareId);
+  assert.equal(w.mostHeld(), 3);
+  // Their forms are checked, never coerced.
+  assert.throws(() => next("all"), code("INVALID"));
+  assert.throws(() => next([7]), code("INVALID"));
+  assert.throws(() => next(Array.from({ length: 51 }, (_, i) => `s${i}`)), code("INVALID"));
+  assert.throws(() => beat(l1, "yes"), code("INVALID"));
+});
+
+test("share-pool-distribution D10, D12: an Office of the previous version still holds one share of a repo at a time, and the others wait behind it", () => {
+  const w = poolWorld();
+  w.tick(MAC_OFF);
+  w.beat("b");
+  const [p1, p2] = [1, 2].map((i) => w.start(`차단 API ${i}`));
+  const l1 = w.kitPlans.shareNext(w.links.bBe, H);
+  assert.equal(l1.share.planId, p1);
+  assert.equal(w.kitPlans.shareNext(w.links.bBe, H).leaseId, l1.leaseId, "its lease comes back; no second share");
+  // Its heartbeat says nothing of what runs, as before.
+  assert.deepEqual(w.kitPlans.shareHeartbeat(w.links.bBe, H, l1.share.shareId, l1.leaseId), { ok: true, turn: 1, waitingOn: "office", work: "turn" });
+  assert.deepEqual([w.first(p2).leased, w.first(p2).behind], [false, { planId: p1, title: "차단 API 1" }]);
+  // Once that share is merged the Office takes the next.
+  w.kitPlans.report(w.links.bBe, H, l1.share.shareId, l1.leaseId, 1, { stage: "review", message: "리뷰", review: REVIEW_DOC });
+  w.kitPlans.review(w.pl, l1.share.shareId, 1, "accept", null);
+  w.kitPlans.report(w.links.bBe, H, l1.share.shareId, l1.leaseId, 2, { stage: "accepted", message: "수락", commit: SHA1 });
+  assert.deepEqual(w.first(p2).behind, { planId: p1, title: "차단 API 1" }, "an accepted share's merge holds the link too");
+  w.kitPlans.merged(w.links.bBe, H, l1.share.shareId, l1.leaseId, { kind: "merged", prUrl: "https://github.example.com/team/app-be/pull/1", mergeCommit: SHA2 });
+  assert.equal(w.first(p2).behind, null);
+  assert.equal(w.kitPlans.shareNext(w.links.bBe, H).share.planId, p2);
+});
+
+test("share-pool-distribution D10, D11: over a real Hub, kit-share-next takes held and kit-share-heartbeat takes running", async (t) => {
+  let now = Date.now();
+  const kit = { current: () => K1 };
+  let kitPlans;
+  const hub = await startTestHub(t, { now: () => now, kitPlans: (db, board, clock) => (kitPlans = new KitPlanBoard(db, board, kit, clock)) });
+  const { store, board } = hub;
+  const admin = store.acceptInvite(store.bootstrapAdmin(), "mac").member;
+  const join = (name) => store.acceptInvite(store.createInvite(admin, name), name).member;
+  const pl = join("PL"), b = join("B");
+  const be = store.addRepo(admin, "app-be", "git@github.example.com:team/app-be.git");
+  for (const m of [pl, b]) store.addOwner(admin, be, m.id);
+  store.removeOwner(admin, be, admin.id);
+  const tokenOf = (m) => store.pair(store.createLinkCode(m, be), "https://github.example.com/team/app-be").token;
+  const plBe = store.link(tokenOf(pl));
+  const bToken = tokenOf(b);
+  const post = (route, body) => hub.api("POST", `/api/link/story/${route}`, { token: bToken, protocol: "3", body });
+  const { projectId } = board.createProject(plBe, "차단", [{ repoId: be, baseBranch: "main" }]);
+  const start = (title) => {
+    // Plans a moment apart: an Office takes its oldest share first.
+    now += 1;
+    const id = kitPlans.createPlan(pl, { projectId, title, intent: "차단", direct: false }).planId;
+    const lease = kitPlans.splitNext(plBe, H);
+    kitPlans.splitResult(plBe, H, id, lease.leaseId, lease.revision, { kind: "proposal", shares: [{ repoId: be, text: "차단" }] });
+    kitPlans.confirmSplit(pl, id, kitPlans.plan({ member: pl }, id).revision, [{ repoId: be, text: "차단" }]);
+    return id;
+  };
+  const p1 = start("차단 API 1");
+  const p2 = start("차단 API 2");
+  // B has no Mac: B's Office asking takes both (D8), one per call.
+  const l1 = (await post("kit-share-next", { holder: H, held: [] })).json.lease;
+  const l2 = (await post("kit-share-next", { holder: H, held: [l1.share.shareId] })).json.lease;
+  assert.deepEqual([l1.share.planId, l2.share.planId], [p1, p2]);
+  assert.deepEqual((await post("kit-share-next", { holder: H, held: [l1.share.shareId, l2.share.shareId] })).json, { lease: null });
+  const beat = await post("kit-share-heartbeat", { holder: H, shareId: l1.share.shareId, leaseId: l1.leaseId, running: true });
+  assert.deepEqual(beat.json, { ok: true, turn: 1, waitingOn: "office", work: "turn" });
+  assert.deepEqual(kitPlans.plan({ member: pl }, p2).shares[0].behind, { planId: p1, title: "차단 API 1" });
+  assert.equal((await post("kit-share-next", { holder: H, held: "x" })).status, 400);
+  assert.equal((await post("kit-share-heartbeat", { holder: H, shareId: l1.share.shareId, leaseId: l1.leaseId, running: 1 })).status, 400);
+});

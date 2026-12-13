@@ -23,6 +23,11 @@
  *    and reports it (`kit-share-merged`, D7). A share under way whose executor no longer owns its repo starts over, at
  *    the next lease, on the repo's owner now by D14 (S6c, kit-flow-followups D8): a fresh kit session from the base
  *    branch, its earlier words kept on the page.
+ *    share-pool-distribution (D10, D11): an owner may hold up to KIT_PLAN_LIMITS.ownerSharesMax unfinished shares of a
+ *    repo (S1a: held, not run at once). An Office that runs them lists the shares it holds on the link with every
+ *    `kit-share-next` (`KitShareNextRequest.held`) and gets one more, each with its own lease and heartbeats, and says
+ *    in each heartbeat whether that share's turn or merge runs now (`KitShareHeartbeatRequest.running`). An Office that
+ *    sends neither gets one share per link at a time, as before.
  * 4. `done` when every share is accepted; `cancelled` when the PL or a hub admin stops it.
  */
 
@@ -167,6 +172,22 @@ export type KitShareRecord = {
   restarts?: number;
 };
 export type KitShareLease = { leaseId: string; share: KitShareRecord };
+/**
+ * `kit-share-next` answers `{ lease: KitShareLease | null }`. share-pool-distribution D10: `held`, the ids of the shares
+ * this Office instance holds on this link now, asks for one more: a share the holder holds and did not list comes back
+ * first; otherwise the oldest share with Office work not held by a live lease, while the holder has fewer than
+ * KIT_PLAN_LIMITS.ownerSharesMax live leases on the link. Null then ends none of the held leases. Without `held` (an
+ * Office of the previous version) the link holds one share at a time: the holder's live lease comes back, else a new
+ * one, and null means the Office holds none.
+ */
+export type KitShareNextRequest = { holder: string; held?: string[] };
+/**
+ * `kit-share-heartbeat` answers `{ ok, turn, waitingOn, work }`. share-pool-distribution D11: `running` says whether
+ * this share's turn or merge runs on this Office now (true for one share ends it for the holder's others); the plan
+ * page names the running share's plan on the holder's other shares that wait for a turn (E5). Absent: the Office says
+ * nothing (the previous version).
+ */
+export type KitShareHeartbeatRequest = { holder: string; shareId: string; leaseId: string; running?: boolean };
 
 // ---- The PL's claude, through the Office's link on the PL's current Mac (mac-upload-starts-kit-plan H3 (가)).
 

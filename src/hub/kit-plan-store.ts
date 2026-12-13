@@ -94,10 +94,13 @@ export type KitShareView = {
    */
   pool: KitPool | null;
   /**
-   * S5a: the other plan whose share of the same repo the same executor's Office holds now. An Office runs one share
-   * of a repo at a time (`shareNext`), so this one waits for that share to end. Set only while this share waits on the
-   * Office without a lease. Every member may see every kit plan (the board lists every project's plans to everyone
-   * and `/plans/<id>` opens for every member), so the other plan's title is not kept from any viewer.
+   * S5a, share-pool-distribution E5 (D12): the other plan whose share the same executor's Office runs, or holds, while
+   * this one has Office work and waits for it. Set when this share is taken (`leased`) by an Office that holds several
+   * shares and runs another plan's turn or merge now (D10, D11), or not taken while an Office of the previous version
+   * (one share of a repo at a time) holds another plan's share of the repo. A share leased and not behind anything is
+   * the Office's to run; one not leased and not behind anything waits for the Office to take it. Every member may see
+   * every kit plan (the board lists every project's plans to everyone and `/plans/<id>` opens for every member), so the
+   * other plan's title is not kept from any viewer.
    */
   behind: { planId: string; title: string } | null;
   /**
@@ -243,6 +246,12 @@ type ShareRow = {
   started_at: number | null;
   /** D5: 1 once the share has its executor; 0 while it waits for one; null on a row a previous Hub wrote (H1). */
   assigned: number | null;
+  /**
+   * share-pool-distribution D11: what the holding Office says of this share under its lease. 1: its turn or merge runs
+   * now; 0: held, not running (an Office that holds several shares, D10); null: no lease, or an Office that never says
+   * (one share per link, as before).
+   */
+  running: number | null;
   created_at: number;
   updated_at: number;
 };
@@ -295,6 +304,10 @@ const PROGRESS_FROM: readonly KitShareStage[] = ["starting", "talking", "plan"];
 const VERDICTS: readonly string[] = ["accept", "fix", "redirect"];
 const SHA = /^[0-9a-f]{40}$/;
 const LEASE_CLEARED = { lease_id: null, leased_at: null, heartbeat_at: null, holder: null } as const;
+/** A share's lease ends, and with it what its Office said of it (D11). */
+const SHARE_LEASE_CLEARED = { ...LEASE_CLEARED, running: null } as const;
+/** D10: the most share ids an Office may list as held in one `kit-share-next`. */
+const HELD_LIST_MAX = 50;
 const MY_PLANS_MAX = 20;
 const PLAN_SELECT = `SELECT p.*,j.name project_name,m.name pl_name,k.mac_name FROM hub_kit_plans p
   JOIN hub_projects j ON j.id=p.project_id JOIN hub_members m ON m.id=p.pl_member_id LEFT JOIN hub_kit_plan_macs k ON k.plan_id=p.id`;
@@ -366,6 +379,12 @@ const sha256 = (text: string) => createHash("sha256").update(text, "utf8").diges
 function holderOf(value: unknown): string {
   return typeof value === "string" && KIT_HOLDER.test(value) ? value : invalid(MESSAGES.holder);
 }
+/** D10: the share ids an Office lists as held on a link, as a set; anything else is refused, never coerced. */
+function heldOf(value: unknown): Set<string> {
+  if (!Array.isArray(value) || value.length > HELD_LIST_MAX || !value.every((v) => typeof v === "string" && v.length > 0 && v.length <= 100))
+    invalid(`held는 이 Office가 맡은 레포 몫 id ${HELD_LIST_MAX}개 이하의 배열이어야 합니다.`);
+  return new Set(value as string[]);
+}
 /** The PL's words: CRLF to LF, trimmed, 1..max characters. */
 function plText(value: unknown, max: number, message: string): string {
   const clean = typeof value === "string" ? lf(value).trim() : "";
@@ -416,6 +435,7 @@ export class KitPlanBoard {
     db.exec(SCHEMA);
     const shareColumns = new Set(db.prepare("PRAGMA table_info(hub_kit_shares)").all().map((c) => (c as { name: string }).name));
     if (!shareColumns.has("assigned")) db.exec("ALTER TABLE hub_kit_shares ADD COLUMN assigned INTEGER");
+    if (!shareColumns.has("running")) db.exec("ALTER TABLE hub_kit_shares ADD COLUMN running INTEGER");
     // D4's tie-break reads the latest `share_assigned` of a member.
     db.exec("CREATE INDEX IF NOT EXISTS hub_kit_plan_events_member ON hub_kit_plan_events(kind,member_id)");
     transaction(db, () => {
@@ -423,6 +443,9 @@ export class KitPlanBoard {
       // previous Hub fixed at 이대로 시작 that no Office has taken is picked again by the new rule, now or when its turn comes.
       this.#run("UPDATE hub_kit_shares SET assigned=1 WHERE started_at IS NOT NULL AND (assigned IS NULL OR assigned=0)");
       this.#run("UPDATE hub_kit_shares SET assigned=0 WHERE assigned IS NULL");
+      // D11: what an Office said of a share lasts only with its lease (a Hub rolled back to the previous version ends
+      // leases without clearing it).
+      this.#run("UPDATE hub_kit_shares SET running=NULL WHERE lease_id IS NULL AND running IS NOT NULL");
       this.#settle(null);
     });
   }
@@ -649,7 +672,7 @@ export class KitPlanBoard {
     this.#setShare(s, {
       executor_member_id: to.id, stage: "starting", turn, cause: "start", waiting_on: "office",
       plan_doc: null, review_doc: null, approval: null, verdict: null, failure: null, commit_sha: null, started_at: null,
-      ...LEASE_CLEARED,
+      ...SHARE_LEASE_CLEARED,
     });
     // Success after launch: a share started over on a new owner (its repo, the previous and the new executor).
     this.#event(s.plan_id, s.id, to.id, "restarted", JSON.stringify({ repo: s.repo_name, from, to: to.id }));
@@ -875,8 +898,8 @@ export class KitPlanBoard {
       if (FINISHED.includes(row.state)) wrongState();
       for (const share of this.#shares(row.id)) {
         if (share.stage === "accepted") {
-          if (share.lease_id !== null) this.#setShare(share, { ...LEASE_CLEARED });
-        } else this.#setShare(share, { stage: "cancelled", waiting_on: null, ...LEASE_CLEARED });
+          if (share.lease_id !== null) this.#setShare(share, { ...SHARE_LEASE_CLEARED });
+        } else this.#setShare(share, { stage: "cancelled", waiting_on: null, ...SHARE_LEASE_CLEARED });
       }
       this.#advancePlan(row, a.member.id, "cancelled", { state: "cancelled", ...LEASE_CLEARED }, row.state);
       // Its owners hold fewer shares now (E4).
@@ -1096,24 +1119,39 @@ export class KitPlanBoard {
       heartbeatAt: s.lease_id === null ? null : s.heartbeat_at,
       assigned: s.assigned === 1,
       pool,
-      behind: handover ? null : this.#behind(s),
+      behind: handover ? null : this.#behind(s, plan),
       // A share no Office has started only shows its new executor: nothing starts over.
       handover: handover && ACTIVE.includes(s.stage) && (s.started_at !== null || !handover.to) ? handover : null,
       actions: this.#shareActions(member, plan, s, handover !== null),
     };
   }
   /**
-   * S5a: the other plan's share that keeps this one waiting: this share waits on the Office with no live lease, and
-   * the same executor's Office holds a live lease on a share of the same repo with work (the repo's link leases one
-   * share at a time). A repo is in a plan once, so that share is always another plan's.
+   * S5a, share-pool-distribution E5, D12: the other plan whose share keeps this one waiting on the same Office. This
+   * share has Office work now (a turn, or an accepted share's merge) and is not running. An Office of this version
+   * (D10, D11): this share is leased to it, and the same Office instance runs another plan's share now (of any repo:
+   * it runs one turn or merge at a time, S1a). An Office of the previous version (one share per link): this share is
+   * not leased, and the same executor's Office holds a live lease with work on another plan's share of the same repo,
+   * which never said what runs. Another share of the same plan is never named: E5 names another plan.
    */
-  #behind(s: ShareRow): KitShareView["behind"] {
-    if (s.assigned !== 1 || !ACTIVE.includes(s.stage) || s.waiting_on !== "office" || this.#live(s)) return null;
-    const held = this.#all<ShareRow & { plan_state: KitPlanState; plan_title: string }>(
+  #behind(s: ShareRow, plan: PlanRow): KitShareView["behind"] {
+    if (s.assigned !== 1 || !this.#hasWork(s, plan) || (s.stage !== "accepted" && s.waiting_on !== "office")) return null;
+    type Other = ShareRow & { plan_state: KitPlanState; plan_title: string };
+    const busy = (t: Other) => this.#live(t) && this.#hasWork(t, { state: t.plan_state } as PlanRow);
+    if (this.#live(s)) {
+      if (s.running !== 0) return null;
+      const running = this.#all<Other>(
+        `SELECT s.*,p.state plan_state,p.title plan_title FROM hub_kit_shares s JOIN hub_kit_plans p ON p.id=s.plan_id
+         WHERE s.holder=? AND s.running=1 AND s.plan_id<>? ORDER BY s.leased_at,s.id`,
+        s.holder, s.plan_id,
+      ).find((t) => busy(t) && (t.stage === "accepted" || t.waiting_on === "office"));
+      return running ? { planId: running.plan_id, title: running.plan_title } : null;
+    }
+    if (s.stage === "accepted") return null;
+    const held = this.#all<Other>(
       `SELECT s.*,p.state plan_state,p.title plan_title FROM hub_kit_shares s JOIN hub_kit_plans p ON p.id=s.plan_id
-       WHERE s.executor_member_id=? AND s.repo_id=? AND s.plan_id<>? AND s.lease_id IS NOT NULL ORDER BY s.leased_at,s.id`,
+       WHERE s.executor_member_id=? AND s.repo_id=? AND s.plan_id<>? AND s.lease_id IS NOT NULL AND s.running IS NULL ORDER BY s.leased_at,s.id`,
       s.executor_member_id, s.repo_id, s.plan_id,
-    ).find((t) => this.#live(t) && this.#hasWork(t, { state: t.plan_state } as PlanRow));
+    ).find(busy);
     return held ? { planId: held.plan_id, title: held.plan_title } : null;
   }
   /** Whether `planId` is a kit plan: `/plans/<id>` serves both kinds. */
@@ -1403,15 +1441,21 @@ export class KitPlanBoard {
 
   /**
    * The Office instance `holder`'s share for this link: the link's member executes it and the link is for its repo.
-   * A live lease the holder has comes back (a heartbeat); a share another Office holds is not offered; otherwise the
-   * oldest share with Office work is leased. The lease lasts the whole session (the Office waits on the PL under it)
+   * A share another Office holds is not offered. The lease lasts the whole session (the Office waits on the PL under it)
    * and ends with a failure, the merge report, a cancel or `leaseMs` without a heartbeat. The first lease of a share
    * is its session's start (an event naming the repo, the executor and the kit version). First the shares waiting for
    * an owner are given out, this Office counting as on for its repo (share-pool-distribution D8); a share not given to
    * the link's member is never leased to it.
+   *
+   * share-pool-distribution D10: `held` absent (an Office of the previous version), one share per link: a live lease the
+   * holder has comes back (a heartbeat); otherwise the oldest share with Office work is leased. `held` given (the share
+   * ids this Office holds on this link now), one more share: a live lease the holder has and did not list comes back
+   * (a heartbeat); otherwise, while the holder has fewer than L.ownerSharesMax live leases on this link, the oldest share
+   * with Office work is leased; null when there is none or the holder is at the cap, which ends none of its leases.
    */
-  shareNext(l: Link, holder: string): KitShareLease | null {
+  shareNext(l: Link, holder: string, held?: unknown): KitShareLease | null {
     const h = holderOf(holder);
+    const listed = held === undefined ? null : heldOf(held);
     return transaction(this.#db, () => {
       this.#settle({ memberId: l.member.id, repoId: l.repoId });
       const now = this.#now();
@@ -1421,17 +1465,21 @@ export class KitPlanBoard {
          ORDER BY p.created_at,p.id,s.position`,
         l.member.id, l.repoId,
       ).filter((s) => this.#hasWork(s, { state: s.plan_state } as PlanRow));
-      const held = candidates.find((s) => s.holder === h && this.#live(s));
-      if (held) {
-        this.#run("UPDATE hub_kit_shares SET heartbeat_at=? WHERE id=?", now, held.id);
-        return { leaseId: held.lease_id as string, share: this.#record(held) };
+      const mine = candidates.filter((s) => s.holder === h && this.#live(s));
+      // D11: the shares an Office of this version holds are never read as an older Office's.
+      if (listed) for (const s of mine) if (s.running === null) this.#run("UPDATE hub_kit_shares SET running=0 WHERE id=?", s.id);
+      const back = listed ? mine.find((s) => !listed.has(s.id)) : mine[0];
+      if (back) {
+        this.#run("UPDATE hub_kit_shares SET heartbeat_at=? WHERE id=?", now, back.id);
+        return { leaseId: back.lease_id as string, share: this.#record(back) };
       }
+      if (listed && mine.length >= L.ownerSharesMax) return null;
       const free = candidates.find((s) => !this.#live(s));
       if (!free) return null;
       const leaseId = randomUUID();
       this.#run(
-        "UPDATE hub_kit_shares SET lease_id=?,leased_at=?,heartbeat_at=?,holder=?,started_at=COALESCE(started_at,?) WHERE id=?",
-        leaseId, now, now, h, now, free.id,
+        "UPDATE hub_kit_shares SET lease_id=?,leased_at=?,heartbeat_at=?,holder=?,running=?,started_at=COALESCE(started_at,?) WHERE id=?",
+        leaseId, now, now, h, listed ? 0 : null, now, free.id,
       );
       if (free.started_at === null) {
         const plan = this.#plan(free.plan_id)!;
@@ -1452,13 +1500,22 @@ export class KitPlanBoard {
     if (share.holder !== h) notYours();
     return { share, plan };
   }
-  /** Keeps the lease alive and says whose turn it is, so the Office can poll cheaply for the PL's word. */
-  shareHeartbeat(l: Link, holder: string, shareId: string, leaseId: string): { ok: true; turn: number; waitingOn: KitWaitingOn | null; work: KitShareRecord["work"] } {
+  /**
+   * Keeps the lease alive and says whose turn it is, so the Office can poll cheaply for the PL's word.
+   * share-pool-distribution D11: `running` (an Office of this version) says whether this share's turn or merge runs on
+   * that Office now; true for one share ends it for the holder's others (the Office runs one at a time, S1a). Absent:
+   * an Office of the previous version, which says nothing.
+   */
+  shareHeartbeat(l: Link, holder: string, shareId: string, leaseId: string, running?: unknown): { ok: true; turn: number; waitingOn: KitWaitingOn | null; work: KitShareRecord["work"] } {
+    if (running !== undefined && typeof running !== "boolean") invalid("running은 true/false여야 합니다.");
     return transaction(this.#db, () => {
       const { share } = this.#heldShare(l, holder, shareId, leaseId);
       // Not only `shareNext`: an Office whose lease waits on the PL only beats, and a share it may take would never move.
       this.#settle({ memberId: l.member.id, repoId: l.repoId });
       this.#run("UPDATE hub_kit_shares SET heartbeat_at=? WHERE id=?", this.#now(), share.id);
+      if (running === true)
+        this.#run("UPDATE hub_kit_shares SET running=CASE WHEN id=? THEN 1 ELSE 0 END WHERE holder=? AND (id=? OR running=1)", share.id, share.holder, share.id);
+      else if (running === false) this.#run("UPDATE hub_kit_shares SET running=0 WHERE id=?", share.id);
       const work = share.stage === "accepted" ? "merge" : share.waiting_on === "office" ? "turn" : "wait";
       return { ok: true as const, turn: share.turn, waitingOn: share.waiting_on, work };
     });
@@ -1499,7 +1556,7 @@ export class KitPlanBoard {
       }
       if (stage === "failed") {
         const reason = plText(r.reason, L.failureMax, `실패 이유는 1~${L.failureMax}자여야 합니다.`);
-        this.#setShare(share, { ...set, stage: "failed", failure: JSON.stringify({ reason, from: share.stage }), waiting_on: null, ...LEASE_CLEARED });
+        this.#setShare(share, { ...set, stage: "failed", failure: JSON.stringify({ reason, from: share.stage }), waiting_on: null, ...SHARE_LEASE_CLEARED });
         this.#event(plan.id, share.id, l.member.id, "failed", share.stage);
         return { ok: true as const };
       }
@@ -1514,6 +1571,8 @@ export class KitPlanBoard {
         this.#settle({ memberId: l.member.id, repoId: l.repoId });
         return { ok: true as const };
       }
+      // D11: the turn has ended; the Office holds the share while the PL answers.
+      if (share.running !== null) set.running = 0;
       this.#setShare(share, { ...set, stage, waiting_on: "pl" });
       this.#event(plan.id, share.id, l.member.id, "waiting", stage);
       return { ok: true as const };
@@ -1561,7 +1620,7 @@ export class KitPlanBoard {
       } else if (isObject(r) && r.kind === "failed") {
         merge = { state: "failed", reason: plText(r.reason, L.failureMax, `실패 이유는 1~${L.failureMax}자여야 합니다.`), at: this.#now() };
       } else return invalid("결과 종류는 merged 또는 failed여야 합니다.");
-      this.#setShare(share, { merge: JSON.stringify(merge), ...LEASE_CLEARED });
+      this.#setShare(share, { merge: JSON.stringify(merge), ...SHARE_LEASE_CLEARED });
       this.#event(plan.id, share.id, l.member.id, merge.state === "merged" ? "merged" : "merge_failed", merge.state === "merged" ? merge.prUrl : merge.reason);
       // A merged share no longer counts for its executor (D2, E4).
       if (merge.state === "merged") this.#settle({ memberId: l.member.id, repoId: l.repoId });
