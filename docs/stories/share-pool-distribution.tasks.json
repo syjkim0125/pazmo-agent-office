@@ -1,0 +1,23 @@
+{
+  "story": "docs/stories/share-pool-distribution.md",
+  "base": "6382c15ba8f57b97f06906527f3382f00b714497",
+  "examples": {
+    "E1": { "status": "todo", "rounds": 0 },
+    "E2": { "status": "todo", "rounds": 0 },
+    "E3": { "status": "todo", "rounds": 0 },
+    "E4": { "status": "todo", "rounds": 0 },
+    "E5": { "status": "todo", "rounds": 0 },
+    "E6": { "status": "todo", "rounds": 0 },
+    "E7": { "status": "todo", "rounds": 0 },
+    "E8": { "status": "todo", "rounds": 0 },
+    "E9": { "status": "todo", "rounds": 0 }
+  },
+  "tasks": [
+    { "id": "T1", "title": "Hub store: a share's executor is picked when the share can start (D1): the repo's owners who may run it (D3), fewest unfinished shares of that repo, under 3 (D2), ties to the owner who got one of this repo longest ago (D4); with no one able, the share waits unassigned with its reason and is picked again when an owner's Office asks, a Mac comes back or a share of that repo ends; storage keeps the old rule's executor for a rollback (H2, D5); on the Hub start, shares not started are picked again (H1); handover and successor use the same pick; events share_assigned and share_unassigned_wait", "serves": ["E2", "E3", "E4", "E6", "E9", "Unchanged"], "status": "todo", "commits": [], "note": null },
+    { "id": "T2", "title": "Hub leases: one Office link may hold up to 3 shares of its repo at once (one lease each, heartbeats for each); the Office reports which share's turn runs now, and a share waiting behind another share of the same Office is told apart from a share waiting for the Office to take it", "serves": ["E2", "E5", "E9"], "status": "todo", "commits": [], "note": null },
+    { "id": "T3", "title": "Office kit lane: hold several shares per repo link (keyed by share), still run one kit turn or merge at a time across the Office (S1a), oldest plan first, and report the running share in the heartbeat", "serves": ["E5", "Unchanged"], "status": "todo", "commits": [], "note": null },
+    { "id": "T4", "title": "Plan page: 실행 Office line before a share is assigned ('담당자 중 먼저 비는 사람(지금이면 담당 <이름>)'), after ('담당 <이름>'), the unassigned waits ('담당자 모두 이 레포 몫을 3개씩 맡고 있습니다. 하나가 끝나면 시작합니다.' and '담당자 Mac이 모두 꺼져 있습니다. 먼저 켜지는 담당자가 맡습니다.'), the turn wait ('담당 <이름>의 Office가 다른 기획 「<제목>」의 차례를 마치면 이어서 합니다.'), and the split preview's Mac line for the pool", "serves": ["E1", "E4", "E5", "E6"], "status": "todo", "commits": [], "note": null },
+    { "id": "T5", "title": "Merge conflict fix (S3b): when GitHub refuses the merge because of a conflict, the Office brings the base branch into the share's work copy and starts a kit turn in the same session asking it to merge the base, resolve, recheck what changed and write the final review again; the Hub moves the share back to the PL's review with the line '먼저 머지된 「<제목>」과 충돌해 kit가 main을 합치고 다시 확인하고 있습니다.'; after two such rounds the merge fails with '두 번 맞춰도 먼저 머지된 Story와 충돌이 남았습니다(<파일들>). 손으로 풀고 다시 하기를 누르세요.'; other refusals stay as today; events merge_conflict_fix and merge_conflict_gave_up", "serves": ["E7", "E8", "E9", "Unchanged"], "status": "todo", "commits": [], "note": null },
+    { "id": "T6", "title": "Docs that describe how a share's executor is chosen today (git grep the old rule: 이름순, 첫 담당자, executor fixed at 이대로 시작) say the new rule; STATUS entry is left for acceptance", "serves": ["Unchanged"], "status": "todo", "commits": [], "note": null }
+  ]
+}
