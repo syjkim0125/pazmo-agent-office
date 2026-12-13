@@ -123,4 +123,20 @@ D14. The Office asks each repo link for one more share at every claim tick, also
 - To reverse: cheap
 - Kept true by: tests/team-kit-lane.test.mjs "share-pool-distribution E5, S1a"; tests/team-office.test.mjs "hub-story-runs-on-kit E3 (T7)"
 
+D15. The plan page's lines the plan does not give: a share no one can take now reads "실행 Office: 담당자 중 먼저 비는 사람" (no "지금이면"); a 직접 수행 share keeps "실행 Office: PL Office" and waits with its own lines: the PL holds 3 → "PL이 이 레포 몫을 3개 맡고 있습니다. 하나가 끝나면 시작합니다.", the PL no longer owns the repo (D9, also on a share the PL's Office held) → "직접 수행 기획은 PL Office만 실행하는데 PL이 이 레포 담당이 아닙니다. 관리자가 PL을 이 레포 담당으로 정하면 이어집니다."; with the PL's Mac off it keeps the PL's Mac lines as before.   Status: proposed
+- Chosen: those lines.
+- Instead of: E4's "담당자 모두 …" and the Unchanged "이 레포를 맡은 사람이 없습니다" for 직접 수행 too (wrong there: C may own the repo, and only the PL may run it); naming the old rule's executor while no one can take it (D5 keeps it only for a rollback).
+- Because: E1, E4, E6, E9 (직접 수행 never goes to another owner); Unchanged (직접 수행: every box PL Office).
+- You would notice it is wrong if: a 직접 수행 plan's box says the repo has no owner while it has one, or a box waiting for an owner names someone who is not taking it.
+- To reverse: cheap
+- Kept true by: tests/hub-kit-plan-pages.test.mjs "share-pool-distribution E1, E4, E6" and "share-pool-distribution D9, D15"
+
+D16. Before 이대로 시작 a repo that is not 직접 수행 shows the pool's wait (E4's or E6's line, or "이 레포를 맡은 사람이 없습니다") instead of the named executor's Mac line (executor-mac-state E1: "담당 <이름>의 Mac이 꺼져 있습니다 … 시작하면 켜질 때까지 이 레포 몫은 기다립니다"); an accepted share whose merge waits behind another plan's turn shows E5's line instead of "실행 Office가 머지하고 있습니다."; with the PL's Office as executor E5's line reads "PL의 Office가 …".   Status: proposed
+- Chosen: the pool's lines in the split, E5's line for a waiting merge too.
+- Instead of: keep the executor-mac-state lines for the owner the old rule names (the share no longer waits for that owner, S2); "머지하고 있습니다" while it does not.
+- Because: E6 (the first owner on takes it); E5 and D12 (an accepted share's merge waits behind another plan's turn like a kit turn).
+- You would notice it is wrong if: before 이대로 시작 a repo says one owner's Mac is off while another owner could take it, or an accepted share says it is merging while its Office runs another plan's turn.
+- To reverse: cheap
+- Kept true by: tests/hub-kit-plan-pages.test.mjs "executor-mac-state E1, E2", "share-pool-distribution E5"
+
 ## Flags
