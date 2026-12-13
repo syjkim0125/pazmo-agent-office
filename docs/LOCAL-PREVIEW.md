@@ -130,7 +130,7 @@ security add-trusted-cert -r trustRoot -p ssl -k ~/Library/Keychains/login.keych
 curl -fsSL https://<허브 주소>/install.sh | sh
 ```
 
-설치기는 단계마다 이름을 보이고, 이미 된 것은 건너뛴다. 멈출 때 나오는 말은 이렇다. Apple Silicon Mac이 아니면 그 사실만 말하고 멈춘다(단계 이름도 다시 실행할 명령도 없다). 허브가 Office 버전(커밋)을 알리지 않으면 그 사실을 말하고 멈춘다. Homebrew가 없으면 Homebrew 설치 명령과 다시 실행할 명령을 보이고 멈춘다(단계 이름은 없다). 그 밖의 단계에서 멈추면 그 단계 이름과 다시 실행할 같은 명령이 나온다. Office와 claude·git·gh는 Mac이 아니라 Office 전용 VM의 Office 컨테이너 안에서 돈다([Story](stories/office-in-container.md)). 하는 일은 이 순서다.
+설치기는 단계마다 이름을 보이고, 이미 된 것은 건너뛴다. 멈출 때 나오는 말은 이렇다. Apple Silicon Mac이 아니면 그 사실만 말하고 멈춘다(단계 이름도 다시 실행할 명령도 없다). 허브가 Office 버전(커밋)을 알리지 않으면 그 사실을 말하고 멈춘다. Homebrew가 없으면 Homebrew 설치 명령과 다시 실행할 명령을 보이고 멈춘다(단계 이름은 없다). 그 밖의 단계에서 멈추면 그 단계 이름과 다시 실행할 같은 명령이 나온다. 터미널에 나오는 말과 별도로 설치기는 진행을 `~/.pazmo/install-status`(600)에 남긴다([Story](stories/claude-plugin-installs-office.md) T2, D4·D7): `hub=`, `time=`(UTC), `state=running|done|stopped`, `step=`(지금 단계 또는 멈춘 단계. 첫 단계 전과 끝난 뒤는 빈 값), 지난 단계마다 `passed=`, 멈췄으면 `reason=`(이유)와 `fix=`(고치는 법) 한 줄씩. 값은 모두 설치기가 정해 둔 말뿐이고 프로그램이 출력한 것(로그인 코드, 토큰, Mac 허용 주소)은 넣지 않는다. 창이 닫히는 등 단계 중간에 끝나면 그 단계에서 `stopped`로 남는다. Claude Code 플러그인이 터미널 창 대신 이것을 읽는다. Office와 claude·git·gh는 Mac이 아니라 Office 전용 VM의 Office 컨테이너 안에서 돈다([Story](stories/office-in-container.md)). 하는 일은 이 순서다.
 
 1. Apple Silicon Mac인지, Homebrew가 있는지 본다. Rosetta로 연 터미널도 Apple Silicon Mac이면 받는다(Homebrew는 `arch -arm64`로 부른다). Intel Mac은 거절한다.
 2. **필요한 프로그램 설치**: `colima`와 `docker` 중 없는 것만 `brew install`로 설치한다. node·git·gh·Claude Code는 Mac에 깔지 않는다.
