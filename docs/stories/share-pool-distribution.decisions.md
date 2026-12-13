@@ -180,3 +180,7 @@ D21. Rounds count per share and are not reset: the third conflict fails the merg
 - Kept true by: tests/hub-kit-plan-store.test.mjs "share-pool-distribution E8, E9"
 
 ## Flags
+
+F1. (T5) E8 tells the person "손으로 풀고 다시 하기를 누르세요", but 다시 하기 merges only at the accepted commit (`mergeKitPr`, `--match-head-commit <accepted>`), and the conflict rounds are not reset (D21). If the person fixes the conflict on the share branch or merges the PR on GitHub by hand, the next 다시 하기 still fails, so the hand-recovery path cannot finish.
+- Options: (a) on 다시 하기 after the give-up, record a PR the person merged by hand, if its head contains the accepted commit, as merged; (b) merge the PR at its current head if that head descends from the accepted commit, so the person's fix lands without a new PL review in the Hub; (c) let 다시 하기 reset the rounds and give the kit two more tries; (d) keep what is built.
+- Blocks: only the completion of E8's hand-recovery path; E8's message and the 다시 하기 button are built. Parks no task: answered at the final review.

@@ -108,9 +108,11 @@
         "E9",
         "Unchanged"
       ],
-      "status": "todo",
-      "commits": [],
-      "note": null
+      "status": "built",
+      "commits": [
+        "85f5100"
+      ],
+      "note": "F1 (hand recovery after E8) open for the final review"
     },
     {
       "id": "T6",
