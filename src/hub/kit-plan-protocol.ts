@@ -46,6 +46,8 @@ export const KIT_PLAN_LIMITS = {
   urlMax: 500,
   /** A lease without a heartbeat for this long has ended. */
   leaseMs: 600_000,
+  /** share-pool-distribution D2: the most unfinished shares of one repo one member holds (S1a: held, not running). */
+  ownerSharesMax: 3,
 } as const;
 
 /** `splitting` is Office work; `proposed` waits for the PL; `running` has shares; `done` and `cancelled` are finished. */

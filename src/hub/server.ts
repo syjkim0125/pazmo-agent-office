@@ -173,7 +173,14 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
     "unknown";
   // One limiter per hub: two hubs in a process never share a client's count.
   const officeCommit = c.officeCommit !== undefined ? c.officeCommit : (c.installer?.officeCommit ?? null);
-  const mac = macApi(c.store, { base: () => base, clientKey, startLimit: createRateLimit(START_LIMIT, START_WINDOW_MS), officeCommit });
+  const kitBoard = c.kitPlans;
+  const mac = macApi(c.store, {
+    base: () => base,
+    clientKey,
+    startLimit: createRateLimit(START_LIMIT, START_WINDOW_MS),
+    officeCommit,
+    ...(kitBoard ? { beat: () => kitBoard.assignWaiting() } : {}),
+  });
   const decideLimit = createRateLimit(DECIDE_LIMIT, DECIDE_WINDOW_MS);
   const loginMailLimit = createRateLimit(LOGIN_MAIL_LIMIT, LOGIN_WINDOW_MS);
   const loginClientLimit = createRateLimit(LOGIN_CLIENT_LIMIT, LOGIN_WINDOW_MS);

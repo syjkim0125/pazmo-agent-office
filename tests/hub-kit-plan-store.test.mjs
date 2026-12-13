@@ -548,7 +548,7 @@ test("S6c, E7: no one owns the repo: the share says so; an owner set later takes
   s = w.view(id).shares[0];
   assert.deepEqual([s.executor.id, s.handover, s.messages.at(-1).text], [w.c.id, null, "담당이 바뀌어 C Office에서 처음부터 다시 시작합니다."]);
 
-  // A share no Office has started (a new plan's first) whose executor left: shown with its new executor, nothing restarts.
+  // A share no one has taken yet (a new plan's first; C's Mac is not on): shown with who would take it, nothing restarts.
   w.store.addOwner(w.admin, w.fe, w.pl.id);
   const other = w.running(false, "쿠폰 회수");
   assert.equal(w.view(other).shares[0].executor.id, w.c.id);
@@ -560,8 +560,11 @@ test("S6c, E7: no one owns the repo: the share says so; an owner set later takes
   // The PL's Office also took over the first plan's app-fe (C left it), then holds one share of the repo at a time.
   assert.equal(w.view(id).shares[0].executor.id, w.pl.id);
   assert.deepEqual([o().executor.id, o().turn, o().messages.length], [w.pl.id, 1, 0]);
-  assert.ok(w.events(other).some((e) => e.kind === "executor_changed" && JSON.parse(e.detail).to === w.pl.id));
-  assert.ok(!w.events(other).some((e) => e.kind === "restarted"));
+  // share-pool-distribution D1: it was never C's; the PL's Office asking for app-fe is given it (D8).
+  assert.deepEqual(w.events(other).filter((e) => e.kind === "share_assigned").map((e) => JSON.parse(e.detail)), [
+    { repo: "app-fe", executor: w.pl.id, held: 1, reason: "least", cause: "start" },
+  ]);
+  assert.ok(!w.events(other).some((e) => e.kind === "restarted" || e.kind === "executor_changed"));
 });
 
 test("직접 수행: the PL's Office runs every share on the PL's links (E6)", () => {
@@ -814,9 +817,11 @@ test("S1, E7: a Mac plan starts its first share as soon as the PL Office's split
     [[1, "app-be", "발급 API", "starting", 1, "office", "C"], [2, "app-fe", "발급 버튼", "waiting", 0, null, "B"]],
   );
   assert.deepEqual(v.actions, { confirm: false, retry: false, cancel: true });
-  // Nobody pressed 이대로 시작: the Hub started it, with no member on the event.
+  // Nobody pressed 이대로 시작: the Hub started it, with no member on the event. C's Mac is not on, so app-be waits for
+  // an owner (share-pool-distribution E6) until C's Office asks for it.
   assert.deepEqual(w.events(id).map((e) => [e.kind, e.member_id, e.detail]).slice(1), [
     ["split_leased", w.pl.id, H], ["proposal", w.pl.id, null], ["split_started", null, "app-be,app-fe"],
+    ["share_unassigned_wait", null, JSON.stringify({ repo: "app-be", reason: "off" })],
   ]);
   assert.throws(() => w.kitPlans.confirmSplit(w.pl, id, v.revision, [{ repoId: w.fe, text: "x" }]), code("STATE"));
   // The first share's executor's Office takes it.
@@ -1294,4 +1299,272 @@ test("link API: the kit plan routes over a real Hub, with STATE naming the stage
   const token = bare.store.pair(bare.store.createLinkCode(m, r), "https://github.example.com/team/app-x").token;
   const none = await bare.api("POST", "/api/link/story/kit-share-next", { token, protocol: "3", body: { holder: H } });
   assert.equal(none.status, 404);
+});
+
+// ---- share-pool-distribution: a share goes to the repo's owner with the fewest shares of it, when it can start.
+
+const MAC_OFF = 180_001;
+/** A Mac paired for `member` (the way `mac connect` does), its heartbeat and the repo links it mints. */
+function macOf(store, member, name) {
+  const { deviceCode, userCode } = store.startMac(name);
+  store.approveMac(member, userCode);
+  const auth = store.mac(store.pollMac(deviceCode).macToken);
+  return { beat: () => store.macHeartbeat(auth, "idle", null), link: (repo) => store.link(store.macLink(auth, repo).token) };
+}
+/**
+ * app-be owned by the PL, B and C (B and C on, each with app-be connected from their Mac); app-fe by the PL and B. The
+ * PL's Office splits on a connection-string link and has no Mac. `start` runs a plan through 이대로 시작 with the repos
+ * given, in order.
+ */
+function poolWorld() {
+  const ctx = setup();
+  const kit = { now: K1, current: () => kit.now };
+  const clock = () => ctx.tick(0);
+  const kitPlans = new KitPlanBoard(ctx.db, ctx.board, kit, clock);
+  for (const r of [ctx.be, ctx.fe]) ctx.store.removeOwner(ctx.admin, r, ctx.admin.id);
+  ctx.store.addOwner(ctx.admin, ctx.be, ctx.b.id);
+  const plBe = ctx.linkOf(ctx.pl, ctx.be);
+  const { projectId } = ctx.board.createProject(plBe, "차단 API", [{ repoId: ctx.be, baseBranch: "main" }, { repoId: ctx.fe, baseBranch: "develop" }]);
+  const macs = { b: macOf(ctx.store, ctx.b, "B의 Mac"), c: macOf(ctx.store, ctx.c, "C의 Mac") };
+  const links = { bBe: macs.b.link(ctx.be), bFe: macs.b.link(ctx.fe), cBe: macs.c.link(ctx.be), plBe };
+  const beat = (...who) => who.forEach((k) => macs[k].beat());
+  beat("b", "c");
+  const view = (id, who = ctx.pl) => kitPlans.plan({ member: who }, id);
+  const create = (title, direct = false) => kitPlans.createPlan(ctx.pl, { projectId, title, intent: "차단 API를 만들고 싶어요.", direct }).planId;
+  const propose = (id, repos) => {
+    const lease = kitPlans.splitNext(plBe, H);
+    kitPlans.splitResult(plBe, H, id, lease.leaseId, lease.revision, { kind: "proposal", shares: repos.map((r) => ({ repoId: r, text: "차단" })) });
+  };
+  const start = (title, { repos = [ctx.be], direct = false } = {}) => {
+    // Plans a moment apart: an Office runs its oldest share first.
+    ctx.tick(1);
+    const id = create(title, direct);
+    propose(id, repos);
+    kitPlans.confirmSplit(ctx.pl, id, view(id).revision, repos.map((r) => ({ repoId: r, text: "차단" })));
+    return id;
+  };
+  const first = (id, who) => view(id, who).shares[0];
+  const who = (id) => first(id).executor.name;
+  const assigned = (id) => ctx.db.prepare("SELECT kind,detail FROM hub_kit_plan_events WHERE plan_id=? AND kind IN ('share_assigned','share_unassigned_wait') ORDER BY id").all(id).map((e) => [e.kind, JSON.parse(e.detail)]);
+  /** E9: the most unfinished shares of one repo any member holds (D2, D6). */
+  const mostHeld = () =>
+    ctx.db.prepare(
+      `SELECT COALESCE(MAX(n),0) n FROM (SELECT COUNT(*) n FROM hub_kit_shares s JOIN hub_kit_plans p ON p.id=s.plan_id
+       WHERE s.assigned=1 AND ((p.state='running' AND s.stage IN ('starting','talking','plan','building','review','failed'))
+         OR (p.state IN ('running','done') AND s.stage='accepted' AND (s.merge IS NULL OR json_extract(s.merge,'$.state')='failed')))
+       GROUP BY s.executor_member_id,s.repo_id)`,
+    ).get().n;
+  /** The share the link's Office leases now, through the PL's 수락 to `accepted`; `merge`: then merged. */
+  const accept = (link, { merge = false } = {}) => {
+    const l = kitPlans.shareNext(link, H);
+    const id = l.share.shareId;
+    kitPlans.report(link, H, id, l.leaseId, l.share.turn, { stage: "review", message: "리뷰", review: REVIEW_DOC });
+    kitPlans.review(ctx.pl, id, l.share.turn, "accept", null);
+    kitPlans.report(link, H, id, l.leaseId, l.share.turn + 1, { stage: "accepted", message: "수락", commit: SHA1 });
+    if (merge) kitPlans.merged(link, H, id, l.leaseId, { kind: "merged", prUrl: "https://github.example.com/team/app-be/pull/1", mergeCommit: SHA2 });
+    return l.share;
+  };
+  return { ...ctx, kit, clock, kitPlans, projectId, macs, links, beat, view, create, propose, start, first, who, assigned, mostHeld, accept };
+}
+const B_ = (w) => ({ id: w.b.id, name: "B", pl: false });
+const C_ = (w) => ({ id: w.c.id, name: "C", pl: false });
+
+test("share-pool-distribution E1, E2, E3: each share goes to the owner holding the fewest shares of the repo; a tie goes to the one given one longest ago", () => {
+  const w = poolWorld();
+  // E1: before 이대로 시작, the repo shows who would take it now.
+  const p1 = w.create("차단 API 1");
+  w.propose(p1, [w.be]);
+  const choice = w.view(p1).choices.find((c) => c.repo.id === w.be);
+  assert.deepEqual([choice.executor, choice.pool], [B_(w), { next: B_(w), wait: null }]);
+  w.kitPlans.confirmSplit(w.pl, p1, w.view(p1).revision, [{ repoId: w.be, text: "차단" }]);
+  let s = w.first(p1);
+  assert.deepEqual([s.assigned, s.pool, s.executor], [true, null, B_(w)]);
+  // E2: the next plan of the same repo goes to C, and both Offices take theirs now; neither waits behind the other.
+  const p2 = w.start("차단 API 2");
+  assert.equal(w.who(p2), "C");
+  assert.equal(w.kitPlans.shareNext(w.links.bBe, H).share.planId, p1);
+  assert.equal(w.kitPlans.shareNext(w.links.cBe, H2).share.planId, p2);
+  assert.deepEqual([w.first(p1).behind, w.first(p2).behind, w.first(p1).leased, w.first(p2).leased], [null, null, true, true]);
+  // E3: B and C hold one each: the tie goes to B, given one of app-be longer ago. Then B holds 2 and C 1: C.
+  const p3 = w.start("차단 API 3");
+  const p4 = w.start("차단 API 4");
+  assert.deepEqual([w.who(p3), w.who(p4)], ["B", "C"]);
+  assert.deepEqual(w.assigned(p1), [["share_assigned", { repo: "app-be", executor: w.b.id, held: 0, reason: "rotation", cause: "start" }]]);
+  assert.deepEqual(w.assigned(p2), [["share_assigned", { repo: "app-be", executor: w.c.id, held: 0, reason: "least", cause: "start" }]]);
+  assert.deepEqual(w.assigned(p3), [["share_assigned", { repo: "app-be", executor: w.b.id, held: 1, reason: "rotation", cause: "start" }]]);
+  assert.deepEqual(w.assigned(p4), [["share_assigned", { repo: "app-be", executor: w.c.id, held: 1, reason: "least", cause: "start" }]]);
+  // A share given out keeps its owner: B's second share waits on B's Office, behind B's first (S1a).
+  s = w.first(p3);
+  assert.deepEqual([s.executor.name, s.leased, s.behind], ["B", false, { planId: p1, title: "차단 API 1" }]);
+});
+
+test("share-pool-distribution E4, E9, D2, D6: no one holds more than 3 shares of a repo; the share waits unassigned and goes out when one ends", () => {
+  const w = poolWorld();
+  const plans = Array.from({ length: 6 }, (_, i) => w.start(`차단 API ${i + 1}`));
+  assert.deepEqual(plans.map(w.who), ["B", "C", "B", "C", "B", "C"]);
+  assert.equal(w.mostHeld(), 3);
+  // E4: both hold 3: the share waits, nobody's, and says why.
+  const p7 = w.start("차단 API 7");
+  let s = w.first(p7);
+  assert.deepEqual([s.assigned, s.pool, s.stage, s.waitingOn], [false, { next: null, wait: "full" }, "starting", "office"]);
+  assert.equal(s.executor.name, "B", "no one can: the page names the old rule's executor (D5)");
+  assert.deepEqual(w.assigned(p7), [["share_unassigned_wait", { repo: "app-be", reason: "full" }]]);
+  // An Office asking finds no share that is not its own (S1a: B's Office runs its oldest).
+  assert.equal(w.kitPlans.shareNext(w.links.bBe, H).share.planId, plans[0]);
+  assert.equal(w.first(p7).assigned, false);
+  assert.equal(w.mostHeld(), 3);
+  // A failed turn still holds its place (D6): the share comes back to B at 다시 하기.
+  const lease = w.kitPlans.shareNext(w.links.bBe, H);
+  w.kitPlans.report(w.links.bBe, H, lease.share.shareId, lease.leaseId, 1, { stage: "failed", reason: "kit가 멈췄습니다." });
+  w.beat("b", "c");
+  w.kitPlans.assignWaiting();
+  assert.equal(w.first(p7).assigned, false);
+  w.kitPlans.retryShare(w.pl, lease.share.shareId, 1);
+  // C's plan cancelled: C holds 2, and C's Office need not ask for it (E4: 몇 분 안에).
+  w.kitPlans.cancel({ member: w.pl }, plans[1], w.view(plans[1]).revision);
+  s = w.first(p7);
+  assert.deepEqual([s.assigned, s.pool, s.executor], [true, null, C_(w)]);
+  assert.deepEqual(w.assigned(p7).at(-1), ["share_assigned", { repo: "app-be", executor: w.c.id, held: 2, reason: "least", cause: "start" }]);
+  // Full again; B's first share accepted still holds its place until its merge is done (D2), then B takes the next.
+  const p8 = w.start("차단 API 8");
+  assert.equal(w.first(p8).pool.wait, "full");
+  w.accept(w.links.bBe);
+  assert.equal(w.first(p8).assigned, false, "accepted with the merge to do still counts");
+  w.kitPlans.merged(w.links.bBe, H, w.first(plans[0]).id, w.kitPlans.shareNext(w.links.bBe, H).leaseId, {
+    kind: "merged", prUrl: "https://github.example.com/team/app-be/pull/1", mergeCommit: SHA2,
+  });
+  assert.equal(w.who(p8), "B");
+  assert.equal(w.first(p8).assigned, true);
+  assert.equal(w.mostHeld(), 3);
+});
+
+test("share-pool-distribution E6, S2, D3, D7: an owner whose Mac is off, or whose Office lacks the repo, is skipped; with no one on the share waits and the first Mac back takes it", () => {
+  const w = poolWorld();
+  w.start("차단 API 1");
+  // C holds 0 and B 1, but C's Mac is off: B takes it, only owners who were on.
+  w.tick(MAC_OFF);
+  w.beat("b");
+  const p2 = w.start("차단 API 2");
+  assert.equal(w.who(p2), "B");
+  assert.deepEqual(w.assigned(p2), [["share_assigned", { repo: "app-be", executor: w.b.id, held: 1, reason: "on_only", cause: "start" }]]);
+  // Every owner off: the share waits, nobody's (E6).
+  w.tick(MAC_OFF);
+  const p3 = w.start("차단 API 3");
+  assert.deepEqual([w.first(p3).assigned, w.first(p3).pool], [false, { next: null, wait: "off" }]);
+  assert.deepEqual(w.assigned(p3), [["share_unassigned_wait", { repo: "app-be", reason: "off" }]]);
+  // B's shares stay B's while B's Mac is off (E9; Unchanged: it waits for B).
+  assert.equal(w.who(p2), "B");
+  // C's Mac comes back first: its heartbeat gives C the share, though C's Office has not asked yet.
+  w.beat("c");
+  w.kitPlans.assignWaiting();
+  assert.deepEqual([w.first(p3).assigned, w.first(p3).executor], [true, C_(w)]);
+  assert.equal(w.who(p2), "B");
+  // D3: an owner on, but whose Office has no app-be connected, is skipped like one that is off.
+  const d = w.store.acceptInvite(w.store.createInvite(w.admin, "A"), "A").member;
+  w.store.addOwner(w.admin, w.be, d.id);
+  const dMac = macOf(w.store, d, "A의 Mac");
+  dMac.beat();
+  const p4 = w.start("차단 API 4");
+  assert.equal(w.who(p4), "C", "A holds none but cannot run app-be");
+  dMac.link(w.be);
+  const p5 = w.start("차단 API 5");
+  assert.equal(w.who(p5), "A");
+  // A holds 1 and C 2 (B is off): A. Then a tie at 2: C, given one longer ago.
+  const p6 = w.start("차단 API 6");
+  const p7 = w.start("차단 API 7");
+  assert.deepEqual([w.who(p6), w.who(p7)], ["A", "C"]);
+  assert.equal(w.mostHeld(), 3);
+  // D7: only A is on; once A holds 3 the share waits for a share to end, though B and C are off.
+  w.tick(MAC_OFF);
+  dMac.beat();
+  assert.equal(w.who(w.start("차단 API 8")), "A");
+  const p9 = w.start("차단 API 9");
+  assert.deepEqual([w.first(p9).assigned, w.first(p9).pool], [false, { next: null, wait: "full" }]);
+  assert.equal(w.mostHeld(), 3);
+});
+
+test("share-pool-distribution D1: a later share is given out when the share before it is accepted, by the loads then", () => {
+  const w = poolWorld();
+  const p = w.start("차단 화면과 API", { repos: [w.fe, w.be] });
+  let [fe, be] = w.view(p).shares;
+  assert.deepEqual([fe.executor.name, fe.assigned], ["B", true]);
+  // Not given out yet: the box names who would take it now.
+  assert.deepEqual([be.stage, be.assigned, be.pool, be.executor], ["waiting", false, { next: B_(w), wait: null }, B_(w)]);
+  // Meanwhile B is given app-be shares of two other plans.
+  w.start("차단 API 1");
+  w.start("차단 API 2");
+  w.start("차단 API 3");
+  assert.deepEqual(w.view(p).shares[1].pool, { next: C_(w), wait: null });
+  w.accept(w.links.bFe);
+  [fe, be] = w.view(p).shares;
+  assert.deepEqual([be.stage, be.assigned, be.executor.name], ["starting", true, "C"]);
+  assert.deepEqual(w.assigned(p).map(([kind, d]) => [kind, d.repo, d.executor]), [["share_assigned", "app-fe", w.b.id], ["share_assigned", "app-be", w.c.id]]);
+});
+
+test("share-pool-distribution E9, D9: a 직접 수행 share goes to the PL alone, when the PL's Office asks; never to another owner", () => {
+  const w = poolWorld();
+  const p = w.start("직접 차단", { direct: true });
+  // The PL has no Mac on: nobody's until the PL's Office asks, though B and C are on and hold none.
+  assert.deepEqual([w.first(p).assigned, w.first(p).pool, w.first(p).executor.pl], [false, { next: null, wait: "off" }, true]);
+  assert.equal(w.kitPlans.shareNext(w.links.bBe, H), null);
+  assert.equal(w.kitPlans.shareNext(w.links.plBe, H).share.planId, p);
+  assert.deepEqual([w.first(p).assigned, w.first(p).executor], [true, { id: w.pl.id, name: "PL", pl: true }]);
+  // A 직접 수행 share no one has, of a repo the PL left: no one may take it.
+  const q = w.start("직접 차단 2", { direct: true });
+  w.store.removeOwner(w.admin, w.be, w.pl.id);
+  w.kitPlans.assignWaiting();
+  assert.deepEqual([w.first(q).assigned, w.first(q).pool], [false, { next: null, wait: "no_owner" }]);
+});
+
+test("share-pool-distribution H1, H2, D5: on the Hub start a share a previous Hub fixed and no Office took is picked again; one taken stays; a share not given out keeps the old rule's executor", () => {
+  const w = poolWorld();
+  const taken = w.start("차단 API 1");
+  w.kitPlans.shareNext(w.links.bBe, H);
+  // Every Mac off: shares wait unassigned, each row naming the old rule's executor (B, first by name) for a rolled-back Hub.
+  w.tick(MAC_OFF);
+  const waiting = w.start("차단 API 2");
+  const later = w.start("차단 화면과 API", { repos: [w.fe, w.be] });
+  const row = (id, pos = 1) => ({ ...w.db.prepare("SELECT executor_member_id,assigned,started_at FROM hub_kit_shares WHERE plan_id=? AND position=?").get(id, pos) });
+  assert.deepEqual([row(waiting).executor_member_id, row(waiting).assigned], [w.b.id, 0]);
+  assert.deepEqual([row(later, 2).executor_member_id, row(later, 2).assigned], [w.b.id, 0]);
+  // As a previous Hub would have left them: no column value; the waiting share fixed on B at 이대로 시작. A share a
+  // rolled-back Hub gave out (started, flag 0) counts as taken too.
+  w.db.exec("UPDATE hub_kit_shares SET assigned=NULL");
+  w.db.prepare("UPDATE hub_kit_shares SET assigned=0 WHERE plan_id=?").run(taken);
+  w.beat("b", "c");
+  const restarted = new KitPlanBoard(w.db, w.board, w.kit, w.clock);
+  const view = (id) => restarted.plan({ member: w.pl }, id).shares;
+  assert.deepEqual([view(taken)[0].assigned, view(taken)[0].executor.name], [true, "B"]);
+  // B holds one: by the new rule the share not taken goes to C.
+  assert.deepEqual([view(waiting)[0].assigned, view(waiting)[0].executor.name], [true, "C"]);
+  assert.deepEqual([view(later)[0].assigned, view(later)[1].assigned, view(later)[1].stage], [true, false, "waiting"]);
+  assert.deepEqual(row(later, 2).assigned, 0);
+});
+
+test("share-pool-distribution E6: over a real Hub, a Mac's heartbeat gives it the share that waited with every owner's Mac off", async (t) => {
+  const kit = { current: () => K1 };
+  let kitPlans;
+  const hub = await startTestHub(t, { kitPlans: (db, board, clock) => (kitPlans = new KitPlanBoard(db, board, kit, clock)) });
+  const { store, board } = hub;
+  const admin = store.acceptInvite(store.bootstrapAdmin(), "mac").member;
+  const join = (name) => store.acceptInvite(store.createInvite(admin, name), name).member;
+  const pl = join("PL"), b = join("B");
+  const be = store.addRepo(admin, "app-be", "git@github.example.com:team/app-be.git");
+  for (const m of [pl, b]) store.addOwner(admin, be, m.id);
+  store.removeOwner(admin, be, admin.id);
+  const plBe = store.link(store.pair(store.createLinkCode(pl, be), "https://github.example.com/team/app-be").token);
+  const started = store.startMac("B의 Mac");
+  store.approveMac(b, started.userCode);
+  const { macToken } = store.pollMac(started.deviceCode);
+  store.macLink(store.mac(macToken), be);
+  const { projectId } = board.createProject(plBe, "차단", [{ repoId: be, baseBranch: "main" }]);
+  const id = kitPlans.createPlan(pl, { projectId, title: "차단 API", intent: "차단", direct: false }).planId;
+  const lease = kitPlans.splitNext(plBe, H);
+  kitPlans.splitResult(plBe, H, id, lease.leaseId, lease.revision, { kind: "proposal", shares: [{ repoId: be, text: "차단" }] });
+  kitPlans.confirmSplit(pl, id, kitPlans.plan({ member: pl }, id).revision, [{ repoId: be, text: "차단" }]);
+  const share = () => kitPlans.plan({ member: pl }, id).shares[0];
+  assert.deepEqual([share().assigned, share().pool], [false, { next: null, wait: "off" }]);
+  const beat = await hub.api("POST", "/api/mac/heartbeat", { token: macToken, protocol: "4", body: { state: "idle" } });
+  assert.equal(beat.status, 200);
+  assert.deepEqual([share().assigned, share().executor.name], [true, "B"]);
 });

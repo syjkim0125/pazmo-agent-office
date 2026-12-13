@@ -28,7 +28,7 @@ import {
   type KitVerdict,
   type KitWaitingOn,
 } from "./kit-plan-protocol.ts";
-import { HubError, type Link, type Member } from "./store.ts";
+import { HubError, MAC_OFFLINE_MS, type Link, type Member } from "./store.ts";
 import { DONE_SHOWN_MS, NOT_YOUR_MAC_MESSAGE, type Actor, type StoryBoard } from "./story-store.ts";
 import { isObject } from "./story-protocol.ts";
 
@@ -38,6 +38,17 @@ export type KitRepo = { id: string; name: string; baseBranch: string };
 /** Who runs a share's kit session. `pl`: the PL's own Office (직접 수행, or the PL is the repo's only owner). */
 export type KitExecutor = { id: string; name: string; pl: boolean };
 export type KitPlanActions = { confirm: boolean; retry: boolean; cancel: boolean };
+/**
+ * share-pool-distribution: why no owner can take a share now. `full`: every owner whose Mac is on with the repo connected
+ * holds L.ownerSharesMax unfinished shares of the repo (E4; D7 for a mix with owners who are off). `off`: no owner's Mac
+ * is on with the repo connected (E6, D3). `no_owner`: no one on the team may run it (Unchanged: 이 레포를 맡은 사람이 없습니다).
+ */
+export type KitPoolWait = "full" | "off" | "no_owner";
+/**
+ * A share not given to anyone yet (D1): `next` is who would take it if it were picked now (D2–D4), or null with `wait`
+ * saying why no one can (then `wait` is set and `next` is null, and the other way round).
+ */
+export type KitPool = { next: KitExecutor | null; wait: KitPoolWait | null };
 /**
  * The PL's buttons on a share, by the same rules the actions check: `send` the answer box (보내기), `approve` 계획 승인,
  * `review` 수락 / 고쳐서 수락 / 방향이 다름, `retry` 다시 하기 on a failed turn or a failed merge.
@@ -71,6 +82,18 @@ export type KitShareView = {
   leased: boolean;
   heartbeatAt: number | null;
   /**
+   * share-pool-distribution D1, D5: whether the share has its executor. A share is given to an owner when it can start
+   * (the first at 이대로 시작, a later one when the share before it is accepted) and keeps that owner until it ends;
+   * one that no one could take yet waits unassigned.
+   */
+  assigned: boolean;
+  /**
+   * While the share is not assigned in a running plan (stages `waiting` and `starting`): who would take it now, or why
+   * no one can (E1, E4, E6). `executor` is then `pool.next`, or the old rule's executor (D5) when no one can. Null once
+   * assigned.
+   */
+  pool: KitPool | null;
+  /**
    * S5a: the other plan whose share of the same repo the same executor's Office holds now. An Office runs one share
    * of a repo at a time (`shareNext`), so this one waits for that share to end. Set only while this share waits on the
    * Office without a lease. Every member may see every kit plan (the board lists every project's plans to everyone
@@ -79,9 +102,9 @@ export type KitShareView = {
   behind: { planId: string; title: string } | null;
   /**
    * S6c: an Office has started the share, it is under way and its executor no longer owns its repo (or left the team);
-   * or no one owns the repo. `to` is who takes it at
-   * the next lease (D14 over the repo's owners now, kit-flow-followups D11), and is the view's `executor` already;
-   * null when no one owns the repo (E7). The PL's answers wait until it has started over.
+   * or no one owns the repo. `to` is who takes it once one can (the same pick as a new share, share-pool-distribution
+   * D2–D4; kit-flow-followups D11), and is the view's `executor` already; null when no one owns the repo (E7). The PL's
+   * answers wait until it has started over.
    */
   handover: { to: KitExecutor | null } | null;
   actions: KitShareActions;
@@ -95,8 +118,11 @@ export type KitShownMessage = KitMessage & { mac: string | null };
 type Mac = { id: string; name: string };
 /** E10: one of the PL's plans as the PL's claude reads it: its card (as the board shows it) and what waits on the PL. */
 export type KitMacPlan = KitPlanCard & { direct: boolean; waiting: KitPlanWait[] };
-/** A repo the PL may put in the split, with the executor it would get. */
-export type KitChoice = { repo: KitRepo; executor: KitExecutor };
+/**
+ * A repo the PL may put in the split, with the executor it would get if its share started now (E1): `pool.next`, or the
+ * old rule's executor (D5) when no one can take it now (`pool.wait` says why).
+ */
+export type KitChoice = { repo: KitRepo; executor: KitExecutor; pool: KitPool };
 export type KitPlanView = {
   id: string;
   kind: "kit";
@@ -215,16 +241,26 @@ type ShareRow = {
   heartbeat_at: number | null;
   holder: string | null;
   started_at: number | null;
+  /** D5: 1 once the share has its executor; 0 while it waits for one; null on a row a previous Hub wrote (H1). */
+  assigned: number | null;
   created_at: number;
   updated_at: number;
 };
 type ShareColumn = Exclude<keyof ShareRow, "id" | "plan_id" | "created_at" | "updated_at">;
+/** D8: the member whose Office asks the Hub for this repo's work now (its lease call or heartbeat on that repo's link). */
+type Asking = { memberId: string; repoId: string } | null;
+/** Why the pick named its owner (`share_assigned`): the fewest, a tie gone round (D4), or only owners who were on (S2). */
+type PickReason = "least" | "rotation" | "on_only";
+/** `#pick`'s answer: the pool as the page shows it, why, and how many shares of the repo the one named holds now. */
+type PoolPick = { pool: KitPool; reason: PickReason | null; held: number };
 type PlanColumn = Exclude<keyof PlanRow, "id" | "revision" | "created_at" | "updated_at">;
 
 /**
  * hub-story-runs-on-kit D13: a kit plan is its own records, beside the old engine's `hub_plans` (kept for reading).
  * A plan holds the kit commit it started on; its shares are rows in the order the PL confirmed (`position` from 1),
- * each with its repo, base branch and executor as they were at 이대로 시작. Messages are every word of a share's kit
+ * each with its repo and base branch as they were at 이대로 시작 and its executor from when it could start
+ * (share-pool-distribution D1; `assigned` 0 until then, with the old rule's executor kept for a rollback, D5). Messages
+ * are every word of a share's kit
  * session (the kit's, the Office's own requests, the PL's), in `seq` order. The split step's lease lives on the plan
  * row, a share's on the share row; both are held by one Office instance (`holder`) and end after `leaseMs` without a
  * heartbeat. Events are what the success metrics count (created, with where it started; split confirmed, session
@@ -378,6 +414,24 @@ export class KitPlanBoard {
     this.#kit = kit;
     this.#now = now;
     db.exec(SCHEMA);
+    const shareColumns = new Set(db.prepare("PRAGMA table_info(hub_kit_shares)").all().map((c) => (c as { name: string }).name));
+    if (!shareColumns.has("assigned")) db.exec("ALTER TABLE hub_kit_shares ADD COLUMN assigned INTEGER");
+    // D4's tie-break reads the latest `share_assigned` of a member.
+    db.exec("CREATE INDEX IF NOT EXISTS hub_kit_plan_events_member ON hub_kit_plan_events(kind,member_id)");
+    transaction(db, () => {
+      // H1, D5: a share an Office has taken stays with its executor (also one a rolled-back Hub gave out, H2); a share a
+      // previous Hub fixed at 이대로 시작 that no Office has taken is picked again by the new rule, now or when its turn comes.
+      this.#run("UPDATE hub_kit_shares SET assigned=1 WHERE started_at IS NOT NULL AND (assigned IS NULL OR assigned=0)");
+      this.#run("UPDATE hub_kit_shares SET assigned=0 WHERE assigned IS NULL");
+      this.#settle(null);
+    });
+  }
+  /**
+   * share-pool-distribution E6, D8: a Mac reported (`HubStore.macHeartbeat`): a share waiting for an owner may go to its
+   * member now, and a share whose turn has come may have an owner with room again.
+   */
+  assignWaiting(): void {
+    transaction(this.#db, () => this.#settle(null));
   }
   #get<T>(sql: string, ...args: Arg[]) {
     const row = this.#db.prepare(sql).get(...args);
@@ -462,10 +516,12 @@ export class KitPlanBoard {
     return !!this.#get("SELECT 1 FROM hub_repo_owners WHERE repo_id=? AND member_id=?", repoId, memberId);
   }
   /**
-   * D14: who runs the repo's share. 직접 수행: the PL. Otherwise the repo's owner other than the PL, the first by
-   * name when there are several, and the PL when no one else owns it.
+   * D14, the old rule: the repo's owner other than the PL, the first by name when there are several, and the PL when
+   * no one else owns it; 직접 수행: the PL. share-pool-distribution D5 (H2): a share not assigned yet keeps this one in
+   * `executor_member_id`, so a Hub rolled back to the previous version runs it the old way; the plan page shows it when
+   * no one can take the share now.
    */
-  #executor(plan: Pick<PlanRow, "pl_member_id" | "direct">, repoId: string): KitExecutor {
+  #nameFirst(plan: Pick<PlanRow, "pl_member_id" | "direct">, repoId: string): KitExecutor {
     const pl = this.#member(plan.pl_member_id);
     if (plan.direct === 1) return { ...pl, pl: true };
     const owner = this.#get<{ id: string; name: string }>(
@@ -483,30 +539,97 @@ export class KitPlanBoard {
     );
   }
   /**
-   * S6c (kit-flow-followups D11): who runs a share whose executor left, by D14 over the repo's owners now. 직접
-   * 수행: the PL while the PL owns the repo. Otherwise the repo's owner other than the PL, the first by name, then the
-   * PL if the PL owns it; null when no one on the team owns it (E7).
+   * D3: the owners a share of the repo may go to, by name. 직접 수행: the PL alone, while the PL owns the repo (E9: never
+   * anyone else, D9). Otherwise the repo's owners on the team other than the PL, and the PL when no one else owns it.
    */
-  #successor(plan: Pick<PlanRow, "pl_member_id" | "direct">, repoId: string): KitExecutor | null {
-    const pl = this.#member(plan.pl_member_id);
-    const plRuns = this.#runs(pl.id, repoId);
-    if (plan.direct === 1 && plRuns) return { ...pl, pl: true };
-    const owner = this.#get<{ id: string; name: string }>(
+  #owners(plan: Pick<PlanRow, "pl_member_id" | "direct">, repoId: string): { id: string; name: string }[] {
+    const owners = this.#all<{ id: string; name: string }>(
       `SELECT m.id,m.name FROM hub_repo_owners o JOIN hub_members m ON m.id=o.member_id
-       WHERE o.repo_id=? AND m.id<>? AND m.revoked_at IS NULL ORDER BY m.name,m.id LIMIT 1`,
-      repoId, plan.pl_member_id,
+       WHERE o.repo_id=? AND m.revoked_at IS NULL ORDER BY m.name,m.id`,
+      repoId,
     );
-    return owner ? { ...owner, pl: false } : plRuns ? { ...pl, pl: true } : null;
+    const pl = owners.filter((o) => o.id === plan.pl_member_id);
+    if (plan.direct === 1) return pl;
+    const others = owners.filter((o) => o.id !== plan.pl_member_id);
+    return others.length > 0 ? others : pl;
+  }
+  /** S2, D3: the member's newest Mac (the one its header shows) reported within MAC_OFFLINE_MS. */
+  #macOn(memberId: string): boolean {
+    const mac = this.#get<{ last_seen: number | null }>(
+      "SELECT last_seen FROM hub_macs WHERE member_id=? AND revoked_at IS NULL ORDER BY created_at DESC,rowid DESC LIMIT 1",
+      memberId,
+    );
+    return !!mac && mac.last_seen !== null && this.#now() - mac.last_seen <= MAC_OFFLINE_MS;
+  }
+  /** D3: the member's Office has the repo connected: a link that `HubStore.link` would accept now. */
+  #connected(memberId: string, repoId: string): boolean {
+    return !!this.#get(
+      `SELECT 1 FROM hub_links l JOIN hub_members m ON m.id=l.member_id
+       JOIN hub_repo_owners o ON o.repo_id=l.repo_id AND o.member_id=l.member_id
+       LEFT JOIN hub_macs k ON k.id=l.mac_id
+       WHERE l.member_id=? AND l.repo_id=? AND l.revoked_at IS NULL AND m.revoked_at IS NULL
+         AND (l.mac_id IS NULL OR (k.id IS NOT NULL AND k.revoked_at IS NULL))`,
+      memberId, repoId,
+    );
   }
   /**
-   * S6c: the executor the share will have, when its executor no longer runs its repo and the share still has a
-   * session ahead (waiting, under way, or failed until the PL's 다시 하기) in a running plan; null when it keeps its
-   * executor. `to` null: no one owns the repo (E7). An accepted share keeps its executor for its merge.
+   * D2, D6: the member's unfinished shares of the repo, across every plan: assigned, with a session under way or a turn
+   * failed until the PL's 다시 하기 in a running plan, or accepted with its merge not done (none yet, or failed until
+   * 다시 하기) in a running or done plan.
+   */
+  #held(memberId: string, repoId: string): number {
+    return this.#get<{ n: number }>(
+      `SELECT COUNT(*) n FROM hub_kit_shares s JOIN hub_kit_plans p ON p.id=s.plan_id
+       WHERE s.executor_member_id=? AND s.repo_id=? AND s.assigned=1 AND (
+         (p.state='running' AND s.stage IN ('starting','talking','plan','building','review','failed'))
+         OR (p.state IN ('running','done') AND s.stage='accepted' AND (s.merge IS NULL OR json_extract(s.merge,'$.state')='failed')))`,
+      memberId, repoId,
+    )!.n;
+  }
+  /** D4: when the member was last given a share of the repo (its `share_assigned` event's id), 0 if never. */
+  #lastAssigned(memberId: string, repoId: string): number {
+    return this.#get<{ n: number }>(
+      `SELECT COALESCE(MAX(e.id),0) n FROM hub_kit_plan_events e JOIN hub_kit_shares s ON s.id=e.share_id
+       WHERE e.kind='share_assigned' AND e.member_id=? AND s.repo_id=?`,
+      memberId, repoId,
+    )!.n;
+  }
+  /**
+   * share-pool-distribution D2–D4, D8: who a share of the repo goes to now. Of the owners it may go to (D3), those whose
+   * Mac is on with the repo connected, holding fewer than L.ownerSharesMax unfinished shares of it; the fewest first, then
+   * the one given a share of this repo longest ago (never counts as longest), then by name. `asking`: that member's
+   * Office is asking the Hub for that repo's work now, so it counts as on (D8). With no one: why (D7).
+   */
+  #pick(plan: Pick<PlanRow, "pl_member_id" | "direct">, repoId: string, asking: Asking): PoolPick {
+    const owners = this.#owners(plan, repoId);
+    if (owners.length === 0) return { pool: { next: null, wait: "no_owner" }, reason: null, held: 0 };
+    const looked = owners.map((o) => {
+      const here = asking !== null && asking.memberId === o.id && asking.repoId === repoId;
+      const on = here || (this.#macOn(o.id) && this.#connected(o.id, repoId));
+      return { ...o, on, held: on ? this.#held(o.id, repoId) : 0 };
+    });
+    const free = looked
+      .filter((o) => o.on && o.held < L.ownerSharesMax)
+      .map((o) => ({ ...o, last: this.#lastAssigned(o.id, repoId) }))
+      .sort((a, b) => a.held - b.held || a.last - b.last || (a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : 1));
+    const first = free[0];
+    if (!first) return { pool: { next: null, wait: looked.some((o) => o.on) ? "full" : "off" }, reason: null, held: 0 };
+    const reason: PickReason = looked.some((o) => !o.on) ? "on_only" : free[1]?.held === first.held ? "rotation" : "least";
+    return { pool: { next: { id: first.id, name: first.name, pl: first.id === plan.pl_member_id }, wait: null }, reason, held: first.held };
+  }
+  /**
+   * S6c: an assigned share whose executor no longer runs its repo, while the share still has a session ahead (under way,
+   * or failed until the PL's 다시 하기) in a running plan; null when it keeps its executor. `to` is who would take it now by
+   * the same pick as a new share (D2–D4), else the first of its owners by name until one can; null when no one on the
+   * team may run it (E7). An accepted share keeps its executor for its merge; a share not assigned yet is picked instead.
    */
   #handover(s: ShareRow, plan: Pick<PlanRow, "pl_member_id" | "direct" | "state">): { to: KitExecutor | null } | null {
-    if (plan.state !== "running" || !(s.stage === "waiting" || s.stage === "failed" || ACTIVE.includes(s.stage))) return null;
+    if (s.assigned !== 1 || plan.state !== "running" || !(s.stage === "failed" || ACTIVE.includes(s.stage))) return null;
     if (this.#runs(s.executor_member_id, s.repo_id)) return null;
-    return { to: this.#successor(plan, s.repo_id) };
+    const { pool } = this.#pick(plan, s.repo_id, null);
+    if (pool.next) return { to: pool.next };
+    const [first] = this.#owners(plan, s.repo_id);
+    return { to: first ? { ...first, pl: first.id === plan.pl_member_id } : null };
   }
   /**
    * S6c, E6: the share goes to `to`, the repo's owner now. A share whose session had started (an Office leased it)
@@ -530,6 +653,56 @@ export class KitPlanBoard {
     });
     // Success after launch: a share started over on a new owner (its repo, the previous and the new executor).
     this.#event(s.plan_id, s.id, to.id, "restarted", JSON.stringify({ repo: s.repo_name, from, to: to.id }));
+  }
+  /** Success after launch: `share_assigned` (the repo, the executor, how many it held then, why it was the one). */
+  #assigned(s: ShareRow, pick: PoolPick, cause: "start" | "handover") {
+    const to = pick.pool.next!;
+    this.#event(s.plan_id, s.id, to.id, "share_assigned", JSON.stringify({ repo: s.repo_name, executor: to.id, held: pick.held, reason: pick.reason, cause }));
+  }
+  /** Success after launch: `share_unassigned_wait` when a share starts waiting for an owner, or waits for another reason. */
+  #waits(s: ShareRow, wait: KitPoolWait) {
+    const last = this.#get<{ detail: string }>(
+      "SELECT detail FROM hub_kit_plan_events WHERE share_id=? AND kind='share_unassigned_wait' ORDER BY id DESC LIMIT 1",
+      s.id,
+    );
+    if (last && parsed<{ reason: string }>(last.detail)?.reason === wait) return;
+    this.#event(s.plan_id, s.id, null, "share_unassigned_wait", JSON.stringify({ repo: s.repo_name, reason: wait }));
+  }
+  /**
+   * share-pool-distribution D1, D8: gives every share that waits for an owner to the one the pick names now. First the
+   * shares under way whose executor left their repo (S6c: they start over on the new owner), then the shares whose turn
+   * has come and that no one has yet, the oldest plan first. Run where who may take a share can change: an Office asking
+   * for its repo's work (`asking`) or keeping a lease, a Mac's heartbeat, a share accepted, merged or cancelled, a split
+   * started, and the Hub's start (H1).
+   */
+  #settle(asking: Asking) {
+    const moving = this.#all<ShareRow & { plan_state: KitPlanState; pl_member_id: string; direct: number }>(
+      `SELECT s.*,p.state plan_state,p.pl_member_id,p.direct FROM hub_kit_shares s JOIN hub_kit_plans p ON p.id=s.plan_id
+       WHERE p.state='running' AND s.assigned=1 AND s.stage IN ('starting','talking','plan','building','review')
+         AND NOT EXISTS(SELECT 1 FROM hub_repo_owners o JOIN hub_members m ON m.id=o.member_id
+                        WHERE o.repo_id=s.repo_id AND o.member_id=s.executor_member_id AND m.revoked_at IS NULL)
+       ORDER BY p.created_at,p.id,s.position`,
+    );
+    for (const s of moving) {
+      const pick = this.#pick(s, s.repo_id, asking);
+      if (!pick.pool.next) continue;
+      this.#restart(s, pick.pool.next);
+      this.#assigned(s, pick, "handover");
+    }
+    const ready = this.#all<ShareRow & { pl_member_id: string; direct: number }>(
+      `SELECT s.*,p.pl_member_id,p.direct FROM hub_kit_shares s JOIN hub_kit_plans p ON p.id=s.plan_id
+       WHERE p.state='running' AND s.assigned=0 AND s.stage='starting' ORDER BY p.created_at,p.id,s.position`,
+    );
+    for (const s of ready) {
+      const pick = this.#pick(s, s.repo_id, asking);
+      const to = pick.pool.next;
+      if (!to) {
+        this.#waits(s, pick.pool.wait!);
+        continue;
+      }
+      this.#setShare(s, { executor_member_id: to.id, assigned: 1 });
+      this.#assigned(s, pick, "start");
+    }
   }
   /** How many times the share started over on a new executor (`KitShareRecord.restarts`). */
   #restarts(shareId: string): number {
@@ -627,7 +800,8 @@ export class KitPlanBoard {
 
   /**
    * 이대로 시작 (E2): the PL's split, in order: the proposal as it came or with repos removed, added and moved. Each
-   * repo must be the project's and the PL's; its base branch and executor are fixed here. The first share starts.
+   * repo must be the project's and the PL's; its base branch is fixed here. The first share starts, and goes to an
+   * owner now if one can take it (share-pool-distribution D1).
    */
   confirmSplit(member: Member, planId: string, revision: number, shares: KitSplitShare[]): { ok: true } {
     return transaction(this.#db, () => {
@@ -641,23 +815,27 @@ export class KitPlanBoard {
     });
   }
   /**
-   * A split becomes the plan's shares in its order, each with its repo's base branch and executor fixed now; the first
-   * starts and the plan runs. `kind` is the event: `split_confirmed` for the PL's 이대로 시작, `split_started` (no
-   * member) where the Hub started a Mac plan's proposal itself (S1, E7). Answers the plan's new revision.
+   * A split becomes the plan's shares in its order, each with its repo's base branch; the first starts and the plan
+   * runs. A share gets its executor when it can start (D1): the first now, the others when the share before is accepted;
+   * until then it keeps the old rule's executor, unassigned (D5). `kind` is the event: `split_confirmed` for the PL's
+   * 이대로 시작, `split_started` (no member) where the Hub started a Mac plan's proposal itself (S1, E7). Answers the
+   * plan's new revision.
    */
   #startShares(row: PlanRow, split: { repo: KitRepo; text: string }[], memberId: string | null, kind: "split_confirmed" | "split_started"): number {
     const now = this.#now();
     split.forEach((s, i) => {
-      const executor = this.#executor(row, s.repo.id);
+      const executor = this.#nameFirst(row, s.repo.id);
       const first = i === 0;
       this.#run(
-        `INSERT INTO hub_kit_shares(id,plan_id,position,repo_id,repo_name,base_branch,text,executor_member_id,stage,turn,cause,waiting_on,created_at,updated_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO hub_kit_shares(id,plan_id,position,repo_id,repo_name,base_branch,text,executor_member_id,stage,turn,cause,waiting_on,assigned,created_at,updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?)`,
         randomUUID(), row.id, i + 1, s.repo.id, s.repo.name, s.repo.baseBranch, s.text, executor.id,
         first ? "starting" : "waiting", first ? 1 : 0, first ? "start" : null, first ? "office" : null, now, now,
       );
     });
-    return this.#advancePlan(row, memberId, kind, { state: "running" }, split.map((s) => s.repo.name).join(","));
+    const revision = this.#advancePlan(row, memberId, kind, { state: "running" }, split.map((s) => s.repo.name).join(","));
+    this.#settle(null);
+    return revision;
   }
   /** A split as the project has it now: 1..sharesMax distinct repos of the project, each with one line. */
   #splitOf(projectId: string, shares: unknown): { repo: KitRepo; text: string }[] {
@@ -701,6 +879,8 @@ export class KitPlanBoard {
         } else this.#setShare(share, { stage: "cancelled", waiting_on: null, ...LEASE_CLEARED });
       }
       this.#advancePlan(row, a.member.id, "cancelled", { state: "cancelled", ...LEASE_CLEARED }, row.state);
+      // Its owners hold fewer shares now (E4).
+      this.#settle(null);
       return { ok: true as const };
     });
   }
@@ -891,7 +1071,8 @@ export class KitPlanBoard {
       return d ? { ...d, hash: sha256(d.text) } : null;
     };
     const handover = this.#handover(s, plan);
-    const executor = handover?.to ?? this.#member(s.executor_member_id);
+    const pool = s.assigned !== 1 && plan.state === "running" && (s.stage === "waiting" || s.stage === "starting") ? this.#pick(plan, s.repo_id, null).pool : null;
+    const executor = handover?.to ?? (pool ? (pool.next ?? this.#nameFirst(plan, s.repo_id)) : this.#member(s.executor_member_id));
     return {
       id: s.id,
       position: s.position,
@@ -913,6 +1094,8 @@ export class KitPlanBoard {
       failure: parsed(s.failure),
       leased: this.#live(s),
       heartbeatAt: s.lease_id === null ? null : s.heartbeat_at,
+      assigned: s.assigned === 1,
+      pool,
       behind: handover ? null : this.#behind(s),
       // A share no Office has started only shows its new executor: nothing starts over.
       handover: handover && ACTIVE.includes(s.stage) && (s.started_at !== null || !handover.to) ? handover : null,
@@ -925,7 +1108,7 @@ export class KitPlanBoard {
    * share at a time). A repo is in a plan once, so that share is always another plan's.
    */
   #behind(s: ShareRow): KitShareView["behind"] {
-    if (!ACTIVE.includes(s.stage) || s.waiting_on !== "office" || this.#live(s)) return null;
+    if (s.assigned !== 1 || !ACTIVE.includes(s.stage) || s.waiting_on !== "office" || this.#live(s)) return null;
     const held = this.#all<ShareRow & { plan_state: KitPlanState; plan_title: string }>(
       `SELECT s.*,p.state plan_state,p.title plan_title FROM hub_kit_shares s JOIN hub_kit_plans p ON p.id=s.plan_id
        WHERE s.executor_member_id=? AND s.repo_id=? AND s.plan_id<>? AND s.lease_id IS NOT NULL ORDER BY s.leased_at,s.id`,
@@ -958,7 +1141,10 @@ export class KitPlanBoard {
       state: row.state,
       revision: row.revision,
       proposal: parsed<KitSplitShare[]>(row.proposal),
-      choices: this.#projectRepos(row.project_id).map((repo) => ({ repo, executor: this.#executor(row, repo.id) })),
+      choices: this.#projectRepos(row.project_id).map((repo) => {
+        const { pool } = this.#pick(row, repo.id, null);
+        return { repo, executor: pool.next ?? this.#nameFirst(row, repo.id), pool };
+      }),
       shares: this.#shares(row.id).map((s) => this.#shareView(a.member, row, s)),
       failure: parsed<{ reason: string }>(row.failure),
       leased: this.#live(row),
@@ -1220,16 +1406,18 @@ export class KitPlanBoard {
    * A live lease the holder has comes back (a heartbeat); a share another Office holds is not offered; otherwise the
    * oldest share with Office work is leased. The lease lasts the whole session (the Office waits on the PL under it)
    * and ends with a failure, the merge report, a cancel or `leaseMs` without a heartbeat. The first lease of a share
-   * is its session's start (an event naming the repo, the executor and the kit version).
+   * is its session's start (an event naming the repo, the executor and the kit version). First the shares waiting for
+   * an owner are given out, this Office counting as on for its repo (share-pool-distribution D8); a share not given to
+   * the link's member is never leased to it.
    */
   shareNext(l: Link, holder: string): KitShareLease | null {
     const h = holderOf(holder);
     return transaction(this.#db, () => {
-      this.#adopt(l);
+      this.#settle({ memberId: l.member.id, repoId: l.repoId });
       const now = this.#now();
       const candidates = this.#all<ShareRow & { plan_state: KitPlanState; plan_created: number }>(
         `SELECT s.*,p.state plan_state,p.created_at plan_created FROM hub_kit_shares s JOIN hub_kit_plans p ON p.id=s.plan_id
-         WHERE s.executor_member_id=? AND s.repo_id=? AND s.stage IN ('starting','talking','plan','building','review','accepted')
+         WHERE s.executor_member_id=? AND s.repo_id=? AND s.assigned=1 AND s.stage IN ('starting','talking','plan','building','review','accepted')
          ORDER BY p.created_at,p.id,s.position`,
         l.member.id, l.repoId,
       ).filter((s) => this.#hasWork(s, { state: s.plan_state } as PlanRow));
@@ -1252,24 +1440,6 @@ export class KitPlanBoard {
       return { leaseId, share: this.#record(this.#share(free.id)!) };
     });
   }
-  /**
-   * S6c, E6, E7 (kit-flow-followups D8): the next lease call of the link's member (`shareNext`, or the heartbeat of a
-   * lease it keeps, which may wait on its PL for days) takes every share of the link's repo under way whose executor no
-   * longer runs the repo and whose successor (D14 over the owners now) is this member. A share still waiting for an
-   * earlier repo moves when its turn comes; a failed one after the PL's 다시 하기.
-   */
-  #adopt(l: Link) {
-    const moving = this.#all<ShareRow & { plan_state: KitPlanState; pl_member_id: string; direct: number }>(
-      `SELECT s.*,p.state plan_state,p.pl_member_id,p.direct FROM hub_kit_shares s JOIN hub_kit_plans p ON p.id=s.plan_id
-       WHERE s.repo_id=? AND s.executor_member_id<>? AND p.state='running' AND s.stage IN ('starting','talking','plan','building','review')
-       ORDER BY p.created_at,p.id`,
-      l.repoId, l.member.id,
-    );
-    for (const s of moving) {
-      const handover = this.#handover(s, { state: s.plan_state, pl_member_id: s.pl_member_id, direct: s.direct });
-      if (handover?.to?.id === l.member.id) this.#restart(s, handover.to);
-    }
-  }
   /** The share's lease, held by `holder` and alive, with Office work; else STATE (carrying the stage), gone or NOT_YOURS. */
   #heldShare(l: Link, holder: string, shareId: string, leaseId: string): { share: ShareRow; plan: PlanRow } {
     const h = holderOf(holder);
@@ -1286,8 +1456,8 @@ export class KitPlanBoard {
   shareHeartbeat(l: Link, holder: string, shareId: string, leaseId: string): { ok: true; turn: number; waitingOn: KitWaitingOn | null; work: KitShareRecord["work"] } {
     return transaction(this.#db, () => {
       const { share } = this.#heldShare(l, holder, shareId, leaseId);
-      // Not only `shareNext`: an Office whose lease waits on the PL only beats, and a share it took over would never move.
-      this.#adopt(l);
+      // Not only `shareNext`: an Office whose lease waits on the PL only beats, and a share it may take would never move.
+      this.#settle({ memberId: l.member.id, repoId: l.repoId });
       this.#run("UPDATE hub_kit_shares SET heartbeat_at=? WHERE id=?", this.#now(), share.id);
       const work = share.stage === "accepted" ? "merge" : share.waiting_on === "office" ? "turn" : "wait";
       return { ok: true as const, turn: share.turn, waitingOn: share.waiting_on, work };
@@ -1341,6 +1511,7 @@ export class KitPlanBoard {
         this.#setShare(share, { ...set, stage: "accepted", commit_sha: r.commit as string, waiting_on: null });
         this.#event(plan.id, share.id, l.member.id, "accepted", r.commit as string);
         this.#startNext(plan, share);
+        this.#settle({ memberId: l.member.id, repoId: l.repoId });
         return { ok: true as const };
       }
       this.#setShare(share, { ...set, stage, waiting_on: "pl" });
@@ -1392,6 +1563,8 @@ export class KitPlanBoard {
       } else return invalid("결과 종류는 merged 또는 failed여야 합니다.");
       this.#setShare(share, { merge: JSON.stringify(merge), ...LEASE_CLEARED });
       this.#event(plan.id, share.id, l.member.id, merge.state === "merged" ? "merged" : "merge_failed", merge.state === "merged" ? merge.prUrl : merge.reason);
+      // A merged share no longer counts for its executor (D2, E4).
+      if (merge.state === "merged") this.#settle({ memberId: l.member.id, repoId: l.repoId });
       return { ok: true as const };
     });
   }

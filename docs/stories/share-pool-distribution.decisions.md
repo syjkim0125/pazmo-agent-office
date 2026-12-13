@@ -51,4 +51,36 @@ D5. A share that no one has taken yet keeps the old rule's executor in `executor
 - To reverse: cheap
 - Kept true by: tests to come (T1)
 
+D6. The load of D2 also counts a share whose turn failed (waiting for the PL's 다시 하기) and an accepted share whose merge failed (waiting for 다시 하기): both keep their executor and come back to them.   Status: proposed
+- Chosen: failed turns and failed merges hold their place in the 3.
+- Instead of: only the stages D2 lists (a failed share frees its place while it waits for 다시 하기).
+- Because: E9: after 다시 하기 the share is that owner's again, so not counting it would let the owner reach 4.
+- You would notice it is wrong if: an owner whose only shares of a repo all stopped on a failure gets no new share while another owner with more running shares does.
+- To reverse: cheap
+- Kept true by: tests/hub-kit-plan-store.test.mjs "share-pool-distribution E4, E9, D2, D6"
+
+D7. When no owner can take a share, the reason is `full` if some owner is on with the repo connected (they all hold 3), and `off` only if no owner is on with the repo connected (an owner without the repo connected counts as off, D3).   Status: proposed
+- Chosen: `full` wins over `off` when the owners are a mix of full and off.
+- Instead of: `off` wins; a third reason for the mix.
+- Because: E4 and E6 name the two pure cases only; with an owner on and full, a share ending there starts it as surely as a Mac coming back.
+- You would notice it is wrong if: the page says every owner holds 3 shares while an owner who holds fewer is off (or the other way round).
+- To reverse: cheap
+- Kept true by: tests/hub-kit-plan-store.test.mjs "share-pool-distribution E6, S2, D3, D7"
+
+D8. An owner's Office asking the Hub for a repo's work (its lease call or a lease heartbeat on that repo's link) counts as that owner being on for that repo, besides its Mac's heartbeat; shares waiting for an owner are given out at every Office lease call and heartbeat, every Mac heartbeat, a share accepted, merged or cancelled, a split started, and the Hub's start.   Status: proposed
+- Chosen: the asking Office counts as on; every one of those moments re-picks.
+- Instead of: the Mac's heartbeat alone (S2 as worded); a timer on the Hub.
+- Because: an Office linked with a connection string has no Mac to report, yet runs shares today (Unchanged); E4 and E6 ask for the pick within minutes of a share ending or a Mac coming back.
+- You would notice it is wrong if: a share waits with "Mac이 모두 꺼져 있습니다" while an owner's Office is taking another share of that repo.
+- To reverse: cheap
+- Kept true by: tests/hub-kit-plan-store.test.mjs "share-pool-distribution E6: over a real Hub" and "S6c" tests
+
+D9. A 직접 수행 share goes only to the PL; if the PL no longer owns the repo it waits with no one able to take it (`no_owner`), instead of moving to another owner as the earlier handover rule did.   Status: proposed
+- Chosen: the PL or no one.
+- Instead of: the earlier rule (the repo's other owner when the PL left the repo).
+- Because: E9 (직접 수행 Story의 몫이 PL 아닌 사람에게 가는 일 must not happen).
+- You would notice it is wrong if: a 직접 수행 plan's repo box names an owner other than the PL.
+- To reverse: cheap
+- Kept true by: tests/hub-kit-plan-store.test.mjs "share-pool-distribution E9, D9"
+
 ## Flags
