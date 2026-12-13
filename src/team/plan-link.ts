@@ -45,10 +45,16 @@ export type PlanLink = {
   /** The split, or why it failed, for the revision it was leased at; the lease ends with it. */
   kitSplitResult(planId: string, leaseId: string, revision: number, r: KitSplitResult): Promise<void>;
   /** hub-story-runs-on-kit T7: this Office's leased kit share on this link's repo, or null when none has Office work for
-   * it. Asking again while leased returns the same lease with the share as it is now. */
-  kitShareNext(): Promise<KitShareLease | null>;
-  /** Keeps the share's lease and says whose turn it is. */
-  kitShareHeartbeat(shareId: string, leaseId: string): Promise<{ turn: number; waitingOn: KitWaitingOn | null; work: KitShareRecord["work"] }>;
+   * it. Asking again while leased returns the same lease with the share as it is now. share-pool-distribution D10:
+   * with `held` (the share ids this Office holds on the link), one more share, or one it holds and did not list; null
+   * then ends none of the held leases. */
+  kitShareNext(held?: readonly string[]): Promise<KitShareLease | null>;
+  /** Keeps the share's lease and says whose turn it is; `running` (D11): whether this share's turn or merge runs now. */
+  kitShareHeartbeat(
+    shareId: string,
+    leaseId: string,
+    running?: boolean,
+  ): Promise<{ turn: number; waitingOn: KitWaitingOn | null; work: KitShareRecord["work"] }>;
   /** One kit turn's outcome, for the turn it ran. */
   kitShareReport(shareId: string, leaseId: string, turn: number, r: KitShareReport): Promise<void>;
   /** While the turn runs: the kit's files show it building (E4). The turn stays with this Office. */
@@ -181,13 +187,13 @@ export function planLink(
       const result = r.kind === "failed" ? { ...r, reason: withOfficeLine(r.reason, office, KIT_PLAN_LIMITS.failureMax) } : r;
       await send("POST", "kit-split-result", { planId, leaseId, revision, result, holder });
     },
-    async kitShareNext() {
-      const reply = await send("POST", "kit-share-next", { holder }, KIT_SHARE_MAX_BYTES);
+    async kitShareNext(held) {
+      const reply = await send("POST", "kit-share-next", { holder, ...(held ? { held: [...held] } : {}) }, KIT_SHARE_MAX_BYTES);
       if (isObject(reply) && reply.lease === null) return null;
       return shareLeaseOf(isObject(reply) ? reply.lease : undefined) ?? badResponse();
     },
-    async kitShareHeartbeat(shareId, leaseId) {
-      const reply = await send("POST", "kit-share-heartbeat", { shareId, leaseId, holder });
+    async kitShareHeartbeat(shareId, leaseId, running) {
+      const reply = await send("POST", "kit-share-heartbeat", { shareId, leaseId, holder, ...(typeof running === "boolean" ? { running } : {}) });
       return isObject(reply) && typeof reply.turn === "number" && WORKS.includes(reply.work as string)
         ? { turn: reply.turn, waitingOn: (reply.waitingOn ?? null) as KitWaitingOn | null, work: reply.work as KitShareRecord["work"] }
         : badResponse();

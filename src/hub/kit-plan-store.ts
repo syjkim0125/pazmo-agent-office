@@ -1422,7 +1422,7 @@ export class KitPlanBoard {
       position: share.position,
       repo: { id: share.repo_id, name: share.repo_name, baseBranch: share.base_branch },
       text: share.text,
-      plan: { title: plan.title, intent: plan.intent, direct: plan.direct === 1, pl },
+      plan: { title: plan.title, intent: plan.intent, direct: plan.direct === 1, pl, createdAt: plan.created_at },
       kit: { version: plan.kit_version, commit: plan.kit_commit },
       stage: share.stage,
       turn: share.turn,

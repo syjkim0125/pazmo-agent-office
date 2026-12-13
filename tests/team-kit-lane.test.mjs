@@ -57,14 +57,14 @@ function world({ turns = [], canStart = () => true, mergeFails = null } = {}) {
   const hubCalls = [];
   /** The plan link of B's Office for app-fe, straight onto the board (errors are the Hub's: status, code, state). */
   const link = {
-    async kitShareNext() {
+    async kitShareNext(held) {
       hubCalls.push("next");
-      return kitPlans.shareNext(bFe, H);
+      return kitPlans.shareNext(bFe, H, held);
     },
-    async kitShareHeartbeat(shareId, leaseId) {
+    async kitShareHeartbeat(shareId, leaseId, running) {
       hubCalls.push("heartbeat");
       if (w.linkDead) throw dead();
-      return kitPlans.shareHeartbeat(bFe, H, shareId, leaseId);
+      return kitPlans.shareHeartbeat(bFe, H, shareId, leaseId, running);
     },
     async kitShareReport(shareId, leaseId, turn, r) {
       hubCalls.push(`report:${r.stage}`);
@@ -88,6 +88,17 @@ function world({ turns = [], canStart = () => true, mergeFails = null } = {}) {
     ...ctx,
     kitPlans,
     planId,
+    /** Another running plan with app-fe alone (B runs it), made `later` ms after the plans before it. */
+    another(title, later = 1000) {
+      ctx.tick(later);
+      const id = kitPlans.createPlan(ctx.pl, { projectId, title, intent: `${title}을 하고 싶어요.`, direct: false }).planId;
+      const lease = kitPlans.splitNext(plBe, H);
+      kitPlans.splitResult(plBe, H, id, lease.leaseId, lease.revision, { kind: "proposal", shares: [{ repoId: ctx.fe, text: title }] });
+      kitPlans.confirmSplit(ctx.pl, id, kitPlans.plan({ member: ctx.pl }, id).revision, [{ repoId: ctx.fe, text: title }]);
+      return id;
+    },
+    shareOf: (id) => kitPlans.plan({ member: ctx.pl }, id).shares[0],
+    runningOf: (shareId) => ctx.db.prepare("SELECT running FROM hub_kit_shares WHERE id=?").get(shareId).running,
     hubCalls,
     refuseReports: 0,
     logs: [],
@@ -103,7 +114,8 @@ function world({ turns = [], canStart = () => true, mergeFails = null } = {}) {
   const sessions = {
     async prepare(share) {
       w.prepared.push(share.shareId);
-      if (w.prepareError) throw w.prepareError;
+      const error = typeof w.prepareError === "function" ? w.prepareError(share) : w.prepareError;
+      if (error) throw error;
       return {};
     },
     async runTurn(share, message, signal, onProgress) {
@@ -164,10 +176,11 @@ test("E3/E4: a tick leases the share and starts its turn in the background; the 
     ["kit", "kit", "크기: 중간. Q1. 쿠폰은 몇 번 쓰나요?"],
   ]);
 
-  // While the PL has the turn, a tick only beats; the PL's answer passes it back and the next tick runs it.
+  // While the PL has the turn, a tick beats it and asks for one more share (share-pool-distribution D10: none here,
+  // and the held one is not fetched again); the PL's answer passes it back and the next tick runs it.
   w.hubCalls.length = 0;
   assert.deepEqual(await w.lane.tick(), { ran: false });
-  assert.deepEqual(w.hubCalls, ["heartbeat"], "no share record fetched while the PL has the turn");
+  assert.deepEqual(w.hubCalls, ["heartbeat", "next"], "no share record fetched while the PL has the turn");
   w.kitPlans.send(w.pl, s.id, 1, "한 번만 씁니다.");
   assert.deepEqual(await w.lane.tick(), { ran: true });
   await until(() => !w.lane.active() && w.fe().stage === "plan", "the plan");
@@ -277,6 +290,68 @@ test("F6: small work's final review is the kit's report; 수락 on it is accepte
   await until(() => w.fe().merge !== null && !w.lane.active(), "the merge");
   assert.equal(w.fe().stage, "accepted");
   assert.equal(w.fe().review.text, report, "the review the PL accepted is kept");
+});
+
+test("share-pool-distribution E5, S1a: the Office holds a second plan's share behind the turn that runs, runs one at a time, the oldest plan first", async () => {
+  const second = deferred();
+  const third = deferred();
+  const order = [];
+  const w = world({
+    turns: [
+      // The first plan's first turn stops: a failed share waits for the PL's 다시 하기 and holds nothing up.
+      (share) => (order.push(share.planId), { ...ended("failed", ""), ended: false, code: "TIMEOUT", reason: "kit가 멈췄습니다." }),
+      (share) => (order.push(share.planId), second.promise),
+      (share) => (order.push(share.planId), third.promise),
+    ],
+  });
+  const p2 = w.another("쿠폰 회수");
+  assert.deepEqual([w.shareOf(w.planId).executor.id, w.shareOf(p2).executor.id], [w.b.id, w.b.id], "B runs app-fe for both plans");
+  assert.deepEqual(await w.lane.tick(), { ran: true });
+  await until(() => !w.lane.active() && w.shareOf(w.planId).stage === "failed", "the first plan's failed turn");
+  // The second plan's share runs next; the first one's failure does not hold it up.
+  assert.deepEqual(await w.lane.tick(), { ran: true });
+  await until(() => order.length === 2, "the second plan's turn");
+  const s2 = w.shareOf(p2).id;
+  assert.equal(w.runningOf(s2), 1, "the Hub hears at once which share runs (D11)");
+  // 다시 하기 on the first plan: the Office takes its share again while the second plan's turn runs, and runs nothing more.
+  w.kitPlans.retryShare(w.pl, w.shareOf(w.planId).id, w.shareOf(w.planId).turn);
+  assert.deepEqual(await w.lane.tick(), { ran: false });
+  const s1 = w.shareOf(w.planId);
+  assert.deepEqual([s1.leased, s1.behind], [true, { planId: p2, title: "쿠폰 회수" }], "E5: taken, behind the other plan's turn");
+  assert.equal(w.shareOf(p2).behind, null);
+  assert.equal(order.length, 2, "one kit turn at a time across the Office");
+  // Every held lease is kept, each saying whether its turn runs.
+  w.hubCalls.length = 0;
+  await w.lane.beat();
+  assert.deepEqual(w.hubCalls, ["heartbeat", "heartbeat"]);
+  assert.deepEqual([w.runningOf(s1.id), w.runningOf(s2)], [0, 1]);
+  // The second plan's turn passes to the PL, who answers at once: both shares have Office work, the older plan's goes first.
+  second.resolve(ended("talking", "Q1?"));
+  await until(() => !w.lane.active() && w.shareOf(p2).stage === "talking", "the second plan's question");
+  w.kitPlans.send(w.pl, s2, w.shareOf(p2).turn, "한 번만 씁니다.");
+  assert.deepEqual(await w.lane.tick(), { ran: true });
+  await until(() => order.length === 3, "the next turn");
+  assert.deepEqual(order, [w.planId, p2, w.planId], "the older plan's share, though the Office took it again last");
+  assert.deepEqual([w.shareOf(p2).leased, w.shareOf(p2).behind], [true, { planId: w.planId, title: "쿠폰 발급" }]);
+  third.resolve(ended("talking", "이어서 합니다."));
+  await until(() => !w.lane.active() && w.shareOf(w.planId).stage === "talking", "the first plan's turn");
+});
+
+test("share-pool-distribution S1a: a share whose job gets nowhere goes after the Office's other shares, so it never holds them up", async () => {
+  const w = world({ turns: [ended("talking", "회수 질문입니다."), ended("talking", "발급 질문입니다.")] });
+  const p2 = w.another("쿠폰 회수");
+  // The older plan's session cannot be made ready yet (the Hub not answering): not a failure, tried again later.
+  w.prepareError = (share) => (share.planId === w.planId ? Object.assign(new Error("HUB_TIMEOUT"), { code: "HUB_TIMEOUT" }) : null);
+  await w.lane.tick();
+  await until(() => !w.lane.active(), "the first attempt");
+  assert.equal(w.ran.length, 0);
+  await w.lane.tick();
+  await until(() => !w.lane.active() && w.ran.length === 1, "the other plan's turn");
+  assert.equal(w.shareOf(p2).stage, "talking", "the newer plan's share ran while the older one could not start");
+  assert.equal(w.shareOf(w.planId).stage, "starting");
+  w.prepareError = null;
+  await w.lane.tick();
+  await until(() => !w.lane.active() && w.shareOf(w.planId).stage === "talking", "the older plan's turn, once it can start");
 });
 
 test("kitReport: the kit's own Accepted outside the PL's 수락 is a review; a silent or cut turn is a failure the PL can read", () => {

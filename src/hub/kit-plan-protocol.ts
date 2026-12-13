@@ -152,7 +152,11 @@ export type KitShareRecord = {
   position: number;
   repo: { id: string; name: string; baseBranch: string };
   text: string;
-  plan: { title: string; intent: string; direct: boolean; pl: { id: string; name: string } };
+  /**
+   * `createdAt` (ms) is when the PL made the plan: an Office holding several shares runs the oldest plan's first
+   * (share-pool-distribution D13). Absent from an older Hub.
+   */
+  plan: { title: string; intent: string; direct: boolean; pl: { id: string; name: string }; createdAt?: number };
   kit: { version: string; commit: string };
   stage: KitShareStage;
   turn: number;

@@ -107,4 +107,20 @@ D12. `behind` on the share view (for T4's E5 line) names another plan only: with
 - To reverse: cheap
 - Kept true by: tests/hub-kit-plan-store.test.mjs "share-pool-distribution E5, E9, D10, D11, D12"
 
+D13. When several held shares have Office work, the Office runs the one of the oldest plan first, by the plan's creation time the Hub now sends on the share (`plan.createdAt`, optional on the wire), then plan id and the share's place, as the Hub orders its leases; a share whose last job ended with no outcome the Hub heard (its session not ready yet, a report or merge result not sent) goes after the others until one is heard.   Status: proposed
+- Chosen: oldest plan by the Hub's creation time, a stalled share last.
+- Instead of: the order the Office took its leases (a share taken again after 다시 하기 would go behind newer plans); strict oldest plan first (a share that keeps failing to start holds every other share of the Office).
+- Because: the task's "oldest plan first" and "a failed or finished share must not block the others" (S1a: one job at a time across the Office); E5's wait line names the plan that runs.
+- You would notice it is wrong if: with two plans' shares on one Office both waiting on the Office, the newer plan's turn runs first while the older one could start, or a share that cannot start keeps the other plans' boxes on "다른 기획 … 차례를 마치면" for longer than a tick.
+- To reverse: cheap
+- Kept true by: tests/team-kit-lane.test.mjs "share-pool-distribution E5, S1a" and "share-pool-distribution S1a: a share whose job gets nowhere"
+
+D14. The Office asks each repo link for one more share at every claim tick, also while a job runs, listing what it holds; it tells the Hub at once (a heartbeat with `running: true`) when a job starts, and `running: false` at once when a job ends with no outcome; a held share waiting on the PL is polled by heartbeat only while nothing runs.   Status: proposed
+- Chosen: one more share per link and tick, the running share told at job start.
+- Instead of: take shares only when idle (a share behind another's turn would not be taken, so E5's line could not show); take up to 3 in one tick (more Hub calls each tick for an Office of the previous Hub version, which hands the same share back).
+- Because: D12 names the wait only for a taken share, and E5 asks for the line while the other turn runs; D11's running is read from heartbeats.
+- You would notice it is wrong if: a plan's box says it waits for the Office to take it while that Office runs another plan's turn for more than a claim tick or two.
+- To reverse: cheap
+- Kept true by: tests/team-kit-lane.test.mjs "share-pool-distribution E5, S1a"; tests/team-office.test.mjs "hub-story-runs-on-kit E3 (T7)"
+
 ## Flags

@@ -18,9 +18,15 @@ import type { PullRequest } from "./pr.ts";
  * building (E4), so the share's box says 만들고 확인 before the turn ends.
  *
  * A kit turn may take two hours (D28), so it never runs inside the claim tick: `tick` only asks the Hub (cheap calls)
- * and starts at most one job (a turn, or a merge) in the background; the next ticks see it running and return at once,
- * while the other lanes of the claim tick go on. `beat` keeps every held lease alive on its own timer, and stops the
- * job of a share the Hub no longer gives this Office (a cancel drops the share's session folder).
+ * and starts at most one job (a turn, or a merge) in the background, while the other lanes of the claim tick go on.
+ * `beat` keeps every held lease alive on its own timer, and stops the job of a share the Hub no longer gives this
+ * Office (a cancel drops the share's session folder).
+ *
+ * share-pool-distribution (S1a, D10, D11): the Office may hold up to KIT_PLAN_LIMITS.ownerSharesMax shares on each repo
+ * link, each with its own lease, and takes one more per link and tick (also while a job runs). It still runs one job at
+ * a time across the whole Office: the oldest plan's share with Office work first (D13), a share whose last job got
+ * nowhere after the others, so a failed or finished share never holds the rest up. Every heartbeat says whether that
+ * share is the one running, so the plan page can name the turn the others wait behind (E5).
  */
 
 /** A ready repo of this Office with its plan link: the Hub gives a share through the link of the share's repo. */
@@ -149,8 +155,33 @@ export function kitReport(share: KitShareRecord, r: KitTurnResult, nudge: string
   return { stage: r.stage === "accepted" ? "review" : r.stage, ...said(r.message), ...plan, ...(r.review ? { review: r.review } : {}), ...asked };
 }
 
-type Held = { lane: KitLaneRepo; shareId: string; leaseId: string; turn: number; work: KitShareRecord["work"] };
+type Held = {
+  lane: KitLaneRepo;
+  shareId: string;
+  leaseId: string;
+  turn: number;
+  work: KitShareRecord["work"];
+  /** Oldest plan first (share-pool-distribution D13): when its plan was made (null from an older Hub), the plan, its place. */
+  planCreated: number | null;
+  planId: string;
+  position: number;
+  /** The order this Office took its shares in: the last tie, and the only order an older Hub leaves. */
+  seq: number;
+  /** Its last job ended with no outcome the Hub heard: the Office's other shares go first, so it never holds them up. */
+  stalled: boolean;
+};
 type Job = { shareId: string; abort: AbortController; done: Promise<void> };
+type Pending = { leaseId: string; turn: number; report: KitShareReport; sends: number };
+
+const byNumber = (a: number | null, b: number | null): number => (a === b ? 0 : a === null ? 1 : b === null ? -1 : a - b);
+const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+/** The next job's share (S1a): one that did not just fail to get anywhere, then the oldest plan, then its earlier share. */
+const order = (a: Held, b: Held): number =>
+  Number(a.stalled) - Number(b.stalled) ||
+  byNumber(a.planCreated, b.planCreated) ||
+  byText(a.planId, b.planId) ||
+  a.position - b.position ||
+  a.seq - b.seq;
 
 export function createKitLane(c: KitLaneConfig): KitLane {
   const now = c.now ?? Date.now;
@@ -162,16 +193,24 @@ export function createKitLane(c: KitLaneConfig): KitLane {
       // nowhere left to say it
     }
   };
-  /** The leases this Office instance holds, by repo id (the Hub gives one share per link at a time). */
+  /**
+   * The leases this Office instance holds, by share: up to KIT_PLAN_LIMITS.ownerSharesMax on each repo link
+   * (share-pool-distribution D10, S1a: held, not run at once). Every one is kept alive by `beat`.
+   */
   const held = new Map<string, Held>();
+  /** The one kit turn or merge that runs, across the whole Office (S1a). */
   let job: Job | null = null;
+  let taken = 0;
   let ticking = false;
   let stopped = false;
   let quietUntil: number | null = null;
   let hubTooOldSaid = false;
-  /** A turn's report that could not be sent: sent again, with no second turn, for the same lease and turn. */
-  let pending: { shareId: string; leaseId: string; turn: number; report: KitShareReport; sends: number } | null = null;
+  /** A turn's report that could not be sent, by share: sent again, with no second turn, for the same lease and turn. */
+  const pending = new Map<string, Pending>();
   const name = (s: { shareId: string; repo?: { name: string } }) => `kit share ${s.shareId}${s.repo ? ` (${s.repo.name})` : ""}`;
+  /** The shares this Office holds on a repo link: what it lists with `kit-share-next` (D10). */
+  const heldOn = (repoId: string, but?: string): string[] =>
+    [...held.values()].filter((h) => h.lane.repoId === repoId && h.shareId !== but).map((h) => h.shareId);
 
   function hubTooOld(): void {
     quietUntil = now() + recheckMs;
@@ -179,10 +218,36 @@ export function createKitLane(c: KitLaneConfig): KitLane {
     hubTooOldSaid = true;
   }
 
+  /** A lease the Hub gave (a new one, or one it handed back with the share as it is now), held from now on. */
+  function hold(lane: KitLaneRepo, lease: KitShareLease): Held {
+    const s = lease.share;
+    const was = held.get(s.shareId);
+    if (!was || was.leaseId !== lease.leaseId) log(`team: ${name(s)}: leased (${s.work}, turn ${s.turn})`);
+    const h: Held = {
+      lane,
+      shareId: s.shareId,
+      leaseId: lease.leaseId,
+      turn: s.turn,
+      work: s.work,
+      planCreated: typeof s.plan.createdAt === "number" ? s.plan.createdAt : null,
+      planId: s.planId,
+      position: s.position,
+      seq: was?.seq ?? taken++,
+      stalled: was?.stalled ?? false,
+    };
+    held.set(s.shareId, h);
+    return h;
+  }
+  /** The held share of this lease, if the Office still holds it under that lease. */
+  const heldBy = (shareId: string, leaseId: string): Held | null => {
+    const h = held.get(shareId);
+    return h && h.leaseId === leaseId ? h : null;
+  };
+
   /** Drops a share this Office no longer holds; a cancelled plan's session folder goes once its job has stopped. */
   function letGo(h: Held, error: unknown): void {
-    if (held.get(h.lane.repoId)?.shareId === h.shareId) held.delete(h.lane.repoId);
-    if (pending?.shareId === h.shareId) pending = null;
+    if (held.get(h.shareId)?.leaseId === h.leaseId) held.delete(h.shareId);
+    pending.delete(h.shareId);
     const running = job?.shareId === h.shareId ? job : null;
     running?.abort.abort();
     const state = planStateOf(error);
@@ -198,36 +263,38 @@ export function createKitLane(c: KitLaneConfig): KitLane {
     const s = lease.share;
     try {
       await lane.link.kitShareReport(s.shareId, lease.leaseId, s.turn, report);
-      pending = null;
-      const h = held.get(lane.repoId);
+      pending.delete(s.shareId);
+      const h = heldBy(s.shareId, lease.leaseId);
+      if (h) h.stalled = false;
       if (report.stage === "failed") {
-        if (h?.shareId === s.shareId) held.delete(lane.repoId);
-      } else if (h?.shareId === s.shareId) h.work = report.stage === "accepted" ? "merge" : "wait";
+        // A failed share waits for the PL's 다시 하기 with no lease: the Office's other shares go on (S1a).
+        if (h) held.delete(s.shareId);
+      } else if (h) h.work = report.stage === "accepted" ? "merge" : "wait";
       log(`team: ${name(s)}: turn ${s.turn} reported ${report.stage}${report.stage === "failed" ? ` (${String(report.reason).split("\n")[0]})` : ""}`);
       return true;
     } catch (error) {
       const { status } = (typeof error === "object" && error !== null ? error : {}) as Record<string, unknown>;
       if (status === 400) {
-        pending = null;
+        pending.delete(s.shareId);
         if (report.stage !== "failed") return post(lane, lease, { stage: "failed", reason: reasonOf(HUB_REFUSED, detailOf(error)) });
         log(`team: ${name(s)}: the Hub refused its failed report too (${describe(error)}); dropped`);
         return false;
       }
       const kind = planFailure(error);
       if (lost(error) || kind === "hub-too-old") {
-        pending = null;
-        const h = held.get(lane.repoId);
-        if (h?.shareId === s.shareId) letGo(h, error);
+        pending.delete(s.shareId);
+        const h = heldBy(s.shareId, lease.leaseId);
+        if (h) letGo(h, error);
         if (kind === "hub-too-old") hubTooOld();
         return false;
       }
       if (sends > MAX_RESENDS) {
-        pending = null;
+        pending.delete(s.shareId);
         log(`team: ${name(s)}: its ${report.stage} report could not be sent ${sends} times (${describe(error)}); dropped, and its lease is left to run out`);
-        held.delete(lane.repoId);
+        if (heldBy(s.shareId, lease.leaseId)) held.delete(s.shareId);
         return false;
       }
-      pending = { shareId: s.shareId, leaseId: lease.leaseId, turn: s.turn, report, sends };
+      pending.set(s.shareId, { leaseId: lease.leaseId, turn: s.turn, report, sends });
       log(`team: ${name(s)}: its ${report.stage} report could not be sent (${describe(error)}); sending it again on a later tick`);
       return false;
     }
@@ -250,13 +317,16 @@ export function createKitLane(c: KitLaneConfig): KitLane {
     try {
       await lane.link.kitShareMerged(share.shareId, leaseId, result);
     } catch (error) {
-      // Still `merge` work on the Hub: the next tick leases it again and the push, PR and merge find what is done.
-      const h = held.get(lane.repoId);
-      if (lost(error) && h?.shareId === share.shareId) letGo(h, error);
-      else log(`team: ${name(share)}: its merge result could not be sent (${describe(error)}); the merge is looked at again on a later tick`);
+      // Still `merge` work on the Hub: a later tick leases it again and the push, PR and merge find what is done.
+      const h = heldBy(share.shareId, leaseId);
+      if (lost(error) && h) letGo(h, error);
+      else {
+        if (h) h.stalled = true;
+        log(`team: ${name(share)}: its merge result could not be sent (${describe(error)}); the merge is looked at again on a later tick`);
+      }
       return;
     }
-    if (held.get(lane.repoId)?.shareId === share.shareId) held.delete(lane.repoId);
+    if (heldBy(share.shareId, leaseId)) held.delete(share.shareId);
     if (result.kind === "merged") {
       log(`team: ${name(share)}: merged into ${share.repo.baseBranch} (${result.prUrl})`);
       await c.sessions.drop(share.shareId).catch((e) => log(`team: ${name(share)}: its folder could not be removed (${describe(e)})`));
@@ -307,11 +377,11 @@ export function createKitLane(c: KitLaneConfig): KitLane {
       // S6c: the share may have gone to the repo's owner now while the turn ran; a branch pushed from here then would
       // be the old session's. A Hub that only did not answer is not that: the push goes on.
       try {
-        await lane.link.kitShareHeartbeat(s.shareId, lease.leaseId);
+        await lane.link.kitShareHeartbeat(s.shareId, lease.leaseId, true);
       } catch (error) {
         if (lost(error)) {
-          const h = held.get(lane.repoId);
-          if (h?.shareId === s.shareId) letGo(h, error);
+          const h = heldBy(s.shareId, lease.leaseId);
+          if (h) letGo(h, error);
           else log(`team: ${name(s)}: the Hub no longer gives it to this Office (${describe(error)}); its accepted branch is not pushed`);
           return;
         }
@@ -329,22 +399,11 @@ export function createKitLane(c: KitLaneConfig): KitLane {
     await merge(lane, lease.leaseId, { ...s, stage: "accepted", commit: report.commit! }, signal, pushed);
   }
 
-  function start(lane: KitLaneRepo, lease: KitShareLease): void {
-    const abort = new AbortController();
-    const s = lease.share;
-    const run = s.work === "merge" ? merge(lane, lease.leaseId, s, abort.signal) : turn(lane, lease, abort.signal);
-    const done = run
-      .catch((error) => log(`team: ${name(s)}: its ${s.work} stopped (${describe(error)}); trying again on a later tick`))
-      .finally(() => {
-        if (job?.abort === abort) job = null;
-      });
-    job = { shareId: s.shareId, abort, done };
-  }
-
   /** The share's lease, kept; whether it has Office work now. A lease the Hub no longer gives this Office is let go. */
   async function keep(h: Held): Promise<boolean> {
     try {
-      const r = await h.lane.link.kitShareHeartbeat(h.shareId, h.leaseId);
+      // D11: whether its turn or merge runs now, so the Office's other shares say whose turn they wait behind (E5).
+      const r = await h.lane.link.kitShareHeartbeat(h.shareId, h.leaseId, job?.shareId === h.shareId);
       h.turn = r.turn;
       h.work = r.work;
       return r.work !== "wait";
@@ -355,20 +414,60 @@ export function createKitLane(c: KitLaneConfig): KitLane {
     }
   }
 
+  function start(h: Held, lease: KitShareLease): void {
+    const abort = new AbortController();
+    const s = lease.share;
+    // Until the Hub hears an outcome: a job that gets nowhere puts the Office's other shares first.
+    h.stalled = true;
+    const run = s.work === "merge" ? merge(h.lane, lease.leaseId, s, abort.signal) : turn(h.lane, lease, abort.signal);
+    const done = run
+      .catch((error) => log(`team: ${name(s)}: its ${s.work} stopped (${describe(error)}); trying again on a later tick`))
+      .finally(() => {
+        if (job?.abort !== abort) return;
+        job = null;
+        // It no longer runs: the Hub hears so now, not at the next beat (D11).
+        const still = heldBy(s.shareId, lease.leaseId);
+        if (still?.stalled && !stopped) void keep(still);
+      });
+    job = { shareId: s.shareId, abort, done };
+    void keep(h);
+  }
+
+  /**
+   * The held share as the Hub has it now, for its job: left out of the held list, the Hub hands its lease back (D10).
+   * Not handed back, its heartbeat says whether it is still this Office's.
+   */
+  async function refresh(h: Held): Promise<KitShareLease | null> {
+    let lease: KitShareLease | null;
+    try {
+      lease = await h.lane.link.kitShareNext(heldOn(h.lane.repoId, h.shareId));
+    } catch (error) {
+      log(`team: ${name(h)}: asking the Hub for it failed (${describe(error)}); trying again on a later tick`);
+      return null;
+    }
+    if (lease) hold(h.lane, lease);
+    if (lease?.share.shareId === h.shareId) return lease;
+    await keep(h);
+    return null;
+  }
+
   async function tick(): Promise<{ ran: boolean }> {
-    if (stopped || ticking || job) return { ran: false };
+    if (stopped || ticking) return { ran: false };
     if (quietUntil !== null && now() < quietUntil) return { ran: false };
     if (!c.canStart()) return { ran: false };
     ticking = true;
     try {
-      for (const lane of c.lanes()) {
+      const lanes = c.lanes();
+      // The PL has the turn on these: the heartbeat says when it comes back (asked only while nothing runs).
+      if (!job) for (const h of [...held.values()]) if (!stopped && h.work === "wait") await keep(h);
+      // One more share per repo link and tick, up to the Hub's cap (D10), also while a job runs: a share behind
+      // another's turn is this Office's, its wait shown on the plan page (E5), and taken up when the Office is free.
+      const fresh = new Map<string, KitShareLease>();
+      for (const lane of lanes) {
         if (stopped) return { ran: false };
-        const h = held.get(lane.repoId);
-        // The PL has the turn: the heartbeat says when it comes back.
-        if (h && h.work === "wait" && !(await keep(h))) continue;
         let lease: KitShareLease | null;
         try {
-          lease = await lane.link.kitShareNext();
+          lease = await lane.link.kitShareNext(heldOn(lane.repoId));
         } catch (error) {
           const kind = planFailure(error);
           if (kind === "hub-too-old") {
@@ -381,22 +480,32 @@ export function createKitLane(c: KitLaneConfig): KitLane {
         quietUntil = null;
         hubTooOldSaid = false;
         if (stopped) return { ran: false };
-        if (!lease) {
-          if (h) held.delete(lane.repoId);
-          continue;
-        }
+        // Null ends none of the held leases (D10): each one's heartbeat says when it ends.
+        if (!lease) continue;
+        hold(lane, lease);
+        fresh.set(lease.share.shareId, lease);
+      }
+      if (job || stopped) return { ran: false };
+      // One kit turn or merge at a time across the Office (S1a), the oldest plan's first.
+      const at = new Map(lanes.map((l) => [l.repoId, l]));
+      const ready = [...held.values()].filter((h) => h.work !== "wait" && at.has(h.lane.repoId)).sort(order);
+      for (const h of ready) {
+        if (stopped) return { ran: false };
+        h.lane = at.get(h.lane.repoId)!;
+        const lease = fresh.get(h.shareId) ?? (await refresh(h));
+        if (stopped) return { ran: false };
+        const mine = lease ? heldBy(lease.share.shareId, lease.leaseId) : null;
+        if (!lease || !mine || lease.share.work === "wait") continue;
         const s = lease.share;
-        if (!h || h.shareId !== s.shareId || h.leaseId !== lease.leaseId) log(`team: ${name(s)}: leased (${s.work}, turn ${s.turn})`);
-        held.set(lane.repoId, { lane, shareId: s.shareId, leaseId: lease.leaseId, turn: s.turn, work: s.work });
-        if (s.work === "wait") continue;
-        if (pending?.shareId === s.shareId) {
-          if (pending.leaseId === lease.leaseId && pending.turn === s.turn && s.work === "turn") {
-            await post(lane, lease, pending.report, pending.sends + 1);
+        const p = pending.get(s.shareId);
+        if (p) {
+          if (p.leaseId === lease.leaseId && p.turn === s.turn && s.work === "turn") {
+            await post(mine.lane, lease, p.report, p.sends + 1);
             return { ran: true };
           }
-          pending = null;
+          pending.delete(s.shareId);
         }
-        start(lane, lease);
+        start(mine, lease);
         return { ran: true };
       }
       return { ran: false };
@@ -422,7 +531,7 @@ export function createKitLane(c: KitLaneConfig): KitLane {
     active: () => job !== null || ticking,
     stop() {
       stopped = true;
-      pending = null;
+      pending.clear();
       job?.abort.abort();
     },
   };
