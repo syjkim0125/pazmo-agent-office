@@ -1,0 +1,26 @@
+{
+  "story": "docs/stories/tracker-records-kit-plans.md",
+  "base": "d74c37f632b53d9197a6ddaa90d5db11d3d93144",
+  "examples": {
+    "E1": { "status": "todo", "rounds": 0 },
+    "E2": { "status": "todo", "rounds": 0 },
+    "E3": { "status": "todo", "rounds": 0 },
+    "E4": { "status": "todo", "rounds": 0 },
+    "E5": { "status": "todo", "rounds": 0 },
+    "E6": { "status": "todo", "rounds": 0 },
+    "E7": { "status": "todo", "rounds": 0 },
+    "E8": { "status": "todo", "rounds": 0 },
+    "E9": { "status": "todo", "rounds": 0 }
+  },
+  "tasks": [
+    { "id": "T1", "title": "Hub: tracker team settings (MCP server, server settings, token name; admin only), per-project 기록 안내 글, per-person 작업 기록 switch (default off), and the 작업 기록 연동 page with placeholders; read-only for non-admins", "serves": ["E1", "E9", "Unchanged"], "status": "todo", "commits": [], "note": null },
+    { "id": "T2", "title": "Fake tracker MCP server for tests and QA: a small stdio MCP server (issues create/update/get, work log, status, whoami) that accepts only a test token, records every call to a file, and runs as a container image built from the repo; a switch to make it refuse (unreachable)", "serves": ["E3", "E4", "E5", "E6", "E7", "E8"], "status": "todo", "commits": [], "note": null },
+    { "id": "T3", "title": "Office: recording run — start the hub's tracker MCP server beside the Office (pinned image over docker with the server settings and the person's token under the token name, or a URL with an Authorization header), run a short claude with only that MCP (strict config, outside any kit session) on an event plus the project's 기록 안내 글, and return a structured result (issue key, done or failed with a reason)", "serves": ["E3", "E4", "E5", "E9"], "status": "todo", "commits": [], "note": null },
+    { "id": "T4", "title": "Hub record queue and Office lane: records for plan start (Story and one Task per share, or Tasks under an existing issue), share assigned and taken (assign, start date, estimate, in progress), share merged (end date, work time, done) and plan done (Story done); which Office records which (PL for plan events, executor for share events); no duplicates across retries and restarts; skipped with a reason when that person is off or has no token (H4); failed with a reason and retried later while the work goes on (H5); plan page shows tracker keys as links (S1) and each share's record line", "serves": ["E3", "E4", "E5", "E7", "E8", "E9"], "status": "todo", "commits": [], "note": null },
+    { "id": "T5", "title": "Token: Mac command `~/.pazmo/bin/pazmo-office tracker login` (hidden input in the terminal, into the Office data volume only), token check through the recording run (whoami) reported to the Hub as tracker user and state, /mac setup row 작업 기록 연결됨 with its pass and failure texts, and mac disconnect / uninstall remove the token", "serves": ["E2", "E9"], "status": "todo", "commits": [], "note": null },
+    { "id": "T6", "title": "Estimate: the repo split proposes an estimate per share, the split confirm form shows it per repo line for the PL to change, and it is stored with the share for the records", "serves": ["E3"], "status": "todo", "commits": [], "note": null },
+    { "id": "T7", "title": "Work time: the executor Office sums the run time of the share's kit turns (including merge conflict fix turns) and reports it for the merged record", "serves": ["E5"], "status": "todo", "commits": [], "note": null },
+    { "id": "T8", "title": "Existing issue (S3): 기존 트래커 이슈 field on the web new Story form and the Mac `team plan` option, so the records attach Tasks under that issue", "serves": ["E6"], "status": "todo", "commits": [], "note": null },
+    { "id": "T9", "title": "Mac claude by voice (S7): Mac commands to turn 작업 기록 on and off and show the project's 기록 안내 글, and the claude guide in the pazmo-office plugin that uses them and sends the person to the terminal for the token; the hub upload guide says records are the Office's, not to post them separately", "serves": ["E2", "E9"], "status": "todo", "commits": [], "note": null }
+  ]
+}
