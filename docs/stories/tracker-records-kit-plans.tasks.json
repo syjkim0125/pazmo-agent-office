@@ -3,7 +3,7 @@
   "base": "d74c37f632b53d9197a6ddaa90d5db11d3d93144",
   "examples": {
     "E1": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E2": {
