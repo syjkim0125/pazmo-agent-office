@@ -130,7 +130,7 @@ security add-trusted-cert -r trustRoot -p ssl -k ~/Library/Keychains/login.keych
 curl -fsSL https://<허브 주소>/install.sh | sh
 ```
 
-설치기는 단계마다 이름을 보이고, 이미 된 것은 건너뛴다. 멈출 때 나오는 말은 이렇다. Apple Silicon Mac이 아니면 그 사실만 말하고 멈춘다(단계 이름도 다시 실행할 명령도 없다). 허브가 Office 버전(커밋)을 알리지 않으면 그 사실을 말하고 멈춘다. Homebrew가 없으면 Homebrew 설치 명령과 다시 실행할 명령을 보이고 멈춘다(단계 이름은 없다). 그 밖의 단계에서 멈추면 그 단계 이름과 다시 실행할 같은 명령이 나온다. Office와 claude·git·gh는 Mac이 아니라 Office 전용 VM의 Office 컨테이너 안에서 돈다([Story](stories/office-in-container.md)). 하는 일은 이 순서다.
+설치기는 단계마다 이름을 보이고, 이미 된 것은 건너뛴다. 멈출 때 나오는 말은 이렇다. Apple Silicon Mac이 아니면 그 사실만 말하고 멈춘다(단계 이름도 다시 실행할 명령도 없다). 허브가 Office 버전(커밋)을 알리지 않으면 그 사실을 말하고 멈춘다. Homebrew가 없으면 Homebrew 설치 명령과 다시 실행할 명령을 보이고 멈춘다(단계 이름은 없다). 그 밖의 단계에서 멈추면 그 단계 이름과 다시 실행할 같은 명령이 나온다. 터미널에 나오는 말과 별도로 설치기는 진행을 `~/.pazmo/install-status`(600)에 남긴다([Story](stories/claude-plugin-installs-office.md) T2, D4·D7): `hub=`, `time=`(UTC), `state=running|done|stopped`, `step=`(지금 단계 또는 멈춘 단계. 첫 단계 전과 끝난 뒤는 빈 값), 지난 단계마다 `passed=`, 멈췄으면 `reason=`(이유)와 `fix=`(고치는 법) 한 줄씩. 값은 모두 설치기가 정해 둔 말뿐이고 프로그램이 출력한 것(로그인 코드, 토큰, Mac 허용 주소)은 넣지 않는다. 창이 닫히는 등 단계 중간에 끝나면 그 단계에서 `stopped`로 남는다. Claude Code 플러그인이 터미널 창 대신 이것을 읽는다. Office와 claude·git·gh는 Mac이 아니라 Office 전용 VM의 Office 컨테이너 안에서 돈다([Story](stories/office-in-container.md)). 하는 일은 이 순서다.
 
 1. Apple Silicon Mac인지, Homebrew가 있는지 본다. Rosetta로 연 터미널도 Apple Silicon Mac이면 받는다(Homebrew는 `arch -arm64`로 부른다). Intel Mac은 거절한다.
 2. **필요한 프로그램 설치**: `colima`와 `docker` 중 없는 것만 `brew install`로 설치한다. node·git·gh·Claude Code는 Mac에 깔지 않는다.
@@ -138,6 +138,23 @@ curl -fsSL https://<허브 주소>/install.sh | sh
 4. **Claude 로그인**: 컨테이너 안에서 한다. 토큰이 있으면 가장 작은 모델로 짧게 한 번 물어 확인하고, 없거나 만료·해지됐으면 `claude setup-token`을 띄운다. 터미널에 나온 주소를 브라우저에서 열어 승인하고, 브라우저에 나온 코드를 붙여넣는다. 토큰은 화면에 나오지 않고 데이터 볼륨(`~/.pazmo-office/claude-oauth-token`, 600)에만 남는다.
 5. **GitHub 로그인**: 허브에 등록된 레포의 Git 호스트마다 컨테이너 안의 gh로 로그인한다(브라우저 코드, https). 이미 로그인돼 있으면 건너뛴다. 허브에 레포가 아직 없으면 이 단계는 이름만 보이고 넘어간다.
 6. **내 Mac 연결**: 컨테이너 안에서 `mac connect --hub <허브 주소> --name <이 Mac의 이름>`을 실행한다.
+
+**Claude Code로 설치하기**
+
+같은 한 줄을 Mac의 Claude Code 대화로 시작할 수도 있다([Story](stories/claude-plugin-installs-office.md) T3, D3·D8·D9). 플러그인은 이 레포의 마켓플레이스 `pazmo-agent-office`(`.claude-plugin/marketplace.json`)에 있는 `pazmo-office`(`plugins/pazmo-office`)이고, 설치 스킬(`office-install`)과 그 실행기 `scripts/office-install.sh`, 허브 올리기·결과 승인 안내 스킬(`pazmo-hub-upload`·`pazmo-hub-finish`, T6), 그리고 Office 관리 스킬(`office-manage`)과 그 실행기 `scripts/office-manage.sh`(T7)가 있다. 버전 문자열이 없어 플러그인 폴더의 커밋이 곧 버전이다.
+
+```sh
+claude plugin marketplace add syjkim0125/pazmo-agent-office
+claude plugin install pazmo-office@pazmo-agent-office
+```
+
+그 뒤 어느 폴더에서든 `https://<허브 주소> 허브에 Office 설치해줘`라고 하면 Claude가 `sh <플러그인>/scripts/office-install.sh launch <주소>`를 돌린다. 실행기는 Apple Silicon Mac인지, 그 주소가 허브의 설치 한 줄을 주는지(이 Mac이 믿는 인증서로 https `/install.sh`를 받아 `HUB='https://…'`가 있는 sh 스크립트인지 본다. 받기만 하고 돌리지 않는다), Homebrew가 있는지를 설치 한 줄과 같은 순서로 보고, 하나라도 아니면 창을 열지 않고 그 이유를 말한다(종료 코드 3. 사내 인증서 허브와 `/install.sh`가 없는 허브는 "이 주소에서 설치 한 줄을 받지 못했습니다"). 모두 되면 `$TMPDIR` 아래 이 사용자만 읽는 폴더에 `.command` 파일을 두고 `open -a Terminal`로 새 터미널 창을 연다. 그 창은 파일과 폴더를 지운 뒤 `/mac`과 같은 `curl -fsSL '<허브>/install.sh' | sh`를 돌리므로, 창에 나오는 것은 한 줄을 붙여 넣었을 때와 같다. 로그인 코드와 Mac 허용 주소는 그 창에만 나오고 대화로 돌아오지 않는다. 사람이 끝났다거나 멈췄다고 하면 `status`가 `~/.pazmo/install-status`를 읽어 말한다: 아직 도는 단계, 또는 멈춘 단계와 그 이유·고치는 법과 "다시 시작할까요?", 끝났으면 `~/.pazmo/bin/pazmo-office mac status`의 네 칸 그대로(모두 통과면 "허브의 /mac에서 [허브로 가기]를 누르세요."). `launch`가 마지막 줄로 준 `since=<UTC 시각>`을 `status --since`에 넘기면 그 전의 기록은 이번 설치의 것으로 읽지 않는다. 다시 시작은 사람이 그렇다고 할 때만 한다. 실행기 자신은 아무것도 설치하지 않고 `~/.pazmo`와 `~/.claude`를 바꾸지 않는다.
+
+플러그인의 허브 올리기·결과 승인 안내([Story](stories/claude-plugin-installs-office.md) T6, D2·D12–D14)는 언제 쓰는지만 적고, 할 일은 이 Mac의 Office가 주는 안내(`~/.pazmo/bin/pazmo-office team upload --guide`·`team finish --guide`)를 읽어 그대로 따른다. Office는 허브의 버전을 따르므로 안내도 허브의 버전이다. Office가 꺼져 있으면 그 명령의 거절 문장을 말하고 멈춘다. 이 Mac의 Claude Code에 이 플러그인이 있으면 설치 한 줄의 `내 Mac 연결`과 로그인 때 다시 놓기(아래 "로그인 때 다시 놓이는 것")는 `~/.claude/skills`에 안내를 두지 않고, 전에 둔 안내 중 고치지 않은 것(`.pazmo-managed`의 sha256과 같은 것)은 `.pazmo-managed`와 함께 지운다(폴더에 다른 것이 없으면 폴더도). 고친 안내, `.pazmo-managed`가 없는 안내, 링크로 닿는 안내는 그대로 두고 "고친 안내가 ~/.claude/skills에 있어 두 안내가 함께 보입니다: ~/.claude/skills/pazmo-hub-<upload|finish>/SKILL.md"라고 한다. 실행기 `status`도 설치가 끝났을 때 그런 안내마다 같은 줄을 말한다. 플러그인이 있는지는 Claude Code가 이 Mac에 남긴 것으로 본다: `~/.claude/plugins/installed_plugins.json`에 `pazmo-office@pazmo-agent-office`가 이 사용자의 것(`scope: user`, `~/.claude/settings.json`의 `enabledPlugins`에서 켜짐)이나 조직이 켠 것(`scope: managed`)으로 있고, 그 설치본에 그 안내가 있으며, 조직 설정(`~/.claude/remote-settings.json`, `/Library/Application Support/ClaudeCode/managed-settings.json`)이 끄지 않았을 때다. 한 프로젝트에만 설치한 플러그인은 세지 않는다. Mac에는 node가 없어 `osascript`의 JavaScript로 읽고, 읽지 못하면 플러그인이 없는 것으로 보아 지금처럼 둔다. 플러그인을 끄거나 지운 뒤 설치 한 줄을 다시 실행하면 안내가 다시 `~/.claude/skills`에 놓인다. Office가 Mac에서 도는 경우의 `mac connect`도 같은 규칙이다.
+
+설치된 Office는 같은 플러그인의 `office-manage`로 대화에서 다룬다([Story](stories/claude-plugin-installs-office.md) T7, E9, D15·D16). "Office 상태 봐줘"는 `sh <플러그인>/scripts/office-manage.sh status`(= `~/.pazmo/bin/pazmo-office mac status`: 설치 확인 네 칸과 Office 버전 줄), "Office 다시 켜줘"는 `restart`(= `mac restart`, 아래), "이 Mac 연결 해제해줘"는 Claude가 "이 Mac의 허브 연결과 토큰을 지웁니다. 진행할까요?"를 한 번 묻고 그렇다는 답에만 `disconnect`(= `mac disconnect`)를 돌린다. 실행기는 Mac 명령이 표준 출력에 쓴 줄을 그대로, 거절이면 그 문장(`{"code":…,"error":…}`의 `error`, JSON이 아니면 표준 오류의 마지막 줄)을 말하게 한다. 해제는 허브가 받았을 때("이 Mac의 허브 연결을 끊고 Office를 지웠습니다")만 "허브 /mac의 내 Mac 표에서 이 Mac이 빠졌습니다."를 덧붙인다. Mac 명령이 없으면 먼저 설치하라고, 그 요청을 모르는 이전 버전(사용법으로 답함)이면 /mac의 문장으로 다시 설치하라고 한다. 스킬은 명령을 미리 허락받지 않아(`allowed-tools` 없음) Claude Code가 실행마다 묻고, 상태 보기는 아무것도 바꾸지 않으며, 다시 켜기와 해제는 사람이 그 대화에서 말했을 때만 한다(E6).
+
+시험에서는 `PAZMO_QA_TERMINAL=<레포>/scripts/qa-fake-terminal`(절대 경로)이 `open -a Terminal` 대신 `.command` 파일을 받는다. 이 대체 실행 파일은 시험 홈에서만 돌고, 그 파일을 터미널 없이 뒤에서 돌려 창에 나올 말을 `$HOME/terminal-window.log`에, 연 기록을 `$HOME/terminal.log`에 남긴다. 실행기는 이 변수를 창에 넘기지 않는다(설치 한 줄이 모르는 `PAZMO_QA_` 이름을 거절하므로). 그 밖의 `PAZMO_QA_` 설정은 창의 설치 한 줄까지 그대로 간다. Homebrew 위치는 설치 한 줄처럼 `PAZMO_BREW_PREFIX`로 바꾼다.
 
 **허용 화면에서 확인할 것**
 
@@ -226,9 +243,15 @@ pazmo-office mac restart       # 팀 Office를 멈추고 up --team으로 다시 
 설치 명령으로 둔 Office는 컨테이너 안에서 돌고 Mac에는 Office와 node가 없다. 그래서 Mac에서 부르는 명령은 설치 명령이 `Office 준비` 맨 앞에 두는 sh 스크립트 `~/.pazmo/bin/pazmo-office` 하나다([Story](stories/office-in-container.md) T8).
 
 ```sh
+~/.pazmo/bin/pazmo-office mac status       # 허브 /mac의 설치 확인 네 칸과 Office 버전 줄
+~/.pazmo/bin/pazmo-office mac restart      # Office 다시 켜기, 끝에 허브의 Office 켜짐 칸
 ~/.pazmo/bin/pazmo-office mac disconnect   # 이 Mac 연결 끊기
 ~/.pazmo/bin/pazmo-office uninstall        # 되돌리기: 컨테이너 Office를 멈추고 지움, 허브 연결은 남김
 ```
+
+`mac status`는 허브가 이 Mac의 팀원에게 주는 설치 확인을 /mac과 같은 말로 보인다([Story](stories/claude-plugin-installs-office.md) T1, D1): 네 칸(Mac 연결됨, Office 켜짐, 실행기 준비됨, 담당 레포 연결됨)이 한 줄씩 `<칸>: 통과` 또는 `<칸>: 아직: <이유>`(`확인 중`도 같음)이고, 설치 명령을 다시 실행하면 고쳐지는 칸은 다음 줄에 그 명령이, 마지막 줄에 `Office <짧은 커밋> · 허브와 같음` 같은 버전 줄이 온다(Office가 꺼져 있거나 커밋을 말하지 않으면 없음). 통과한 칸에는 Mac 이름이나 레포 이름을 붙이지 않고, 첫 줄에 허브 주소만 쓴다. 허브에는 Office 데이터의 Mac 토큰으로 묻는다(`GET /api/mac/setup`, 읽기만 하고 통과 기록은 /mac을 열 때 남는다): Office 컨테이너가 켜져 있으면 그 안에서(`container mac-status`), 꺼져 있으면 그 이미지로 데이터 볼륨만 붙인 일회용 컨테이너에서. 아무것도 켜거나 바꾸지 않는다: Office VM이 꺼져 있으면 켜지 않고 `OFFICE_VM_OFF`로, Office VM이나 Office 컨테이너가 없으면 `OFFICE_NONE`으로 멈춘다(종료 코드 1). 허브가 이 Mac을 해제했으면 `MAC_REVOKED`, 이 경로가 없는 이전 허브면 `HUB_TOO_OLD`다.
+
+`mac restart`는 사람이 부탁할 때 Office를 다시 켠다([Story](stories/claude-plugin-installs-office.md) T7, E9, D15). Office VM의 docker가 답하지 않으면 로그인 때처럼 `colima start`로 VM을 켜고(그 출력은 표준 오류로), 켜진 Office 컨테이너는 그 안의 `mac restart`로 팀 Office를 멈췄다가 다시 켜며(Task가 실행 중이면 `TASK_ACTIVE`로 거절하고 아무것도 바꾸지 않는다), 꺼진 컨테이너는 `docker start`로 켠다(그 첫 프로세스가 팀 Office를 켠다). 끊긴 버전 바꾸기가 남긴 `pazmo-office-previous`만 있으면 로그인 때처럼 그 이름을 되돌려 켠다. 새로 만드는 것은 없다: Office VM이나 컨테이너가 없으면 `OFFICE_NONE`, 새 버전으로 바뀌는 중이면 `OFFICE_CHANGING`으로 멈춘다(종료 코드 1). 그다음 컨테이너 안 `status --team`이 `running`이 될 때까지 5초마다 최대 2분 기다리고(안 되면 `OFFICE_NOT_ON`), 허브의 설치 확인(`container mac-status`)을 10초마다 최대 12번 물어 `Office 켜짐: 통과`가 나오면 그 줄로 끝난다. 끝내 통과하지 않으면 "Office는 켜졌지만 허브가 아직 켜진 Office를 보지 못했습니다. 몇 분 뒤 Office 상태를 보세요."와 허브가 준 그 칸을, 허브가 거절하면 그 거절을 낸다(`MAC_REVOKED`·`MAC_NOT_CONNECTED`·`HUB_TOO_OLD`는 기다리지 않는다). 표준 출력의 줄은 이 명령의 것뿐이다: "Office VM을 켭니다", "Office를 다시 켭니다" 또는 "Office를 켭니다", 그리고 허브의 Office 켜짐 칸. 로그인 때 자동 실행은 건드리지 않는다.
 
 PL의 Hub 일도 같은 명령으로 한다: kit 기획(`team plan`, [Story](stories/mac-upload-starts-kit-plan.md)), story-qa Story 올리기(`team upload`)와 결과 승인(`team finish`, T9, H5). 명령은 켜진 Office 컨테이너 안에서 `team plan`·`team upload`·`team finish`를 부르고(`docker exec -i … container plan|upload|finish`), Mac에 있는 것은 표준 입력으로 넘긴다: PL의 말(기획의 하고 싶은 일, kit에 보내는 답, 리뷰에 붙이는 말. `--text <파일>`이나 `--text -`로 받은 바이트 그대로), Story와 Task 파일, 그리고 PL의 claude가 Mac의 `~/.pazmo/approvals/story-<N>-g4.json`에 쓰는 승인 기록. 허브가 승인을 받으면 Mac의 기록도 `….approved.json`으로 옮겨진다. Office가 꺼져 있으면 아무것도 보내지 않고 `OFFICE_OFF`로 멈춘다. claude용 안내(`~/.claude/skills/pazmo-hub-upload`·`pazmo-hub-finish`)는 설치 명령이 `내 Mac 연결` 끝에 이미지의 `team upload|finish --guide`로 두고(고친 안내와 링크는 그대로 둠), 로그인 때도 다시 놓는다(아래 "로그인 때 다시 놓이는 것"). `pazmo-hub-upload`는 "허브에 올려줘"로 kit 기획을 시작하고 대화에서 답하는 안내이고(아래 [PL 기획](#pl-기획새-story)의 "Mac의 claude에서 시작하고 답하기"), 그 마지막 절이 손으로 실행하는 `team upload`의 설명이다. `team plan`은 PL의 claude가 그 안내대로 돌린다.
 
@@ -261,7 +284,7 @@ PL의 Hub 일도 같은 명령으로 한다: kit 기획(`team plan`, [Story](sto
 - 이미지가 준 것이 허브의 sha256과 다르거나, 허브가 알려 주지 못하면(이 버전 전의 허브, 닿지 않는 허브) 그 파일을 그대로 둔다. 허브의 Office 커밋(`PAZMO_OFFICE_COMMIT`)이 허브 자신의 커밋과 다르면 그 사이에 바뀐 파일도 그대로 남는다.
 - 그렇게 쓰거나 두었을 때마다 `~/.pazmo/mac-files.log`에 한 줄을 이어 쓴다: 시각(UTC), 파일, 한 일("허브가 알려 준 sha256과 같아 씁니다", "…달라 그대로 둡니다", "허브가 sha256을 알려 주지 않아 그대로 둡니다"), 이미지가 준 것과 허브가 알려 준 sha256, Office 이미지. 쓰는 줄은 파일보다 먼저 남기고, 줄을 남기지 못하면 파일도 쓰지 않는다. 이 기록은 스크립트도 `mac disconnect`·`uninstall`도 자르거나 지우지 않는다.
 - Mac 명령과 스크립트는 그 실행이 끝까지 됐고, `#!/bin/sh`로 시작하고, `sh -n`이 읽고, 지금 것과 다를 때만 새 파일로 자리를 바꾼다(덮어쓰지 않는다. 도는 스크립트는 자기 파일을 이어 읽는다). 바뀐 스크립트는 다음 로그인부터 쓴다.
-- Mac 명령과 스크립트는 있을 때만 바꾼다. `mac disconnect`·`uninstall`이 지운 스크립트는 되살리지 않는다. 안내는 설치 명령과 같은 규칙이다: 없으면 새로 두고, PL이 고친 안내나 링크로 닿는 안내는 그대로 둔다.
+- Mac 명령과 스크립트는 있을 때만 바꾼다. `mac disconnect`·`uninstall`이 지운 스크립트는 되살리지 않는다. 안내는 설치 명령과 같은 규칙이다: 없으면 새로 두고, PL이 고친 안내나 링크로 닿는 안내는 그대로 둔다. Claude Code에 pazmo-office 플러그인이 있으면 안내는 두지 않고 전에 둔 것을 지운다(위 "Claude Code로 설치하기"). 이미지나 허브에 묻지 않고, 지운 것은 `~/.pazmo/mac-files.log`에 적지 않는다.
 - 이 버전 전의 Office 이미지(허브를 그 전으로 되돌린 경우도)는 Mac 명령과 스크립트를 주지 않아 둘은 그대로 남는다. 그 전 허브는 sha256을 알려 주지 못해 안내도 그대로 남는다(되돌린 허브에서 Mac의 안내는 E4의 "옛 허브" 문장으로 웹 새 Story를 가리킨다).
 - Office가 켜진 뒤 30분 동안 1분마다 Office 컨테이너가 도는 이미지를 보고, 새 이미지(허브 버전을 따라 바뀐 Office)가 보일 때마다 한 번 다시 놓는다.
 - 한 일은 줄마다 `~/.pazmo/office-start.log`에 남는다(마지막 로그인 것만). 예: "Mac 명령 ~/.pazmo/bin/pazmo-office를 Office의 버전으로 바꿨습니다", "claude용 허브 올리기 안내: 고친 안내가 있어 그대로 둡니다", "로그인 스크립트 ~/.pazmo/office-start.sh: Office가 준 것이 허브가 알려 준 sha256과 달라 그대로 둡니다".

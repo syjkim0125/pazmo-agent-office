@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import type { StdioOptions } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { dataRoot, fail, locate, OfficeError, packageRoot } from "./project.ts";
@@ -34,7 +34,7 @@ import {
   rerunCommand,
   writeMacLink,
 } from "../team/mac.ts";
-import type { MacCall, MacLinkFile } from "../team/mac.ts";
+import type { MacCall, MacLinkFile, MacSetup } from "../team/mac.ts";
 import { LINKED_ELSEWHERE_PROBLEM, reposDir, SYNC_BUSY, syncMacRepos } from "../team/mac-sync.ts";
 import type { MacRepoResult } from "../team/mac-sync.ts";
 import { macRestartPath } from "../team/mac-watch.ts";
@@ -281,45 +281,145 @@ function writeReplacing(dir: string, files: Record<string, string>): void {
   }
 }
 
+/** Claude Code's name for this repository's plugin (claude-plugin-installs-office D8). */
+const OFFICE_PLUGIN = "pazmo-office@pazmo-agent-office";
+/** The organization's settings file of Claude Code on a Mac (beside the server's, ~/.claude/remote-settings.json). */
+const CLAUDE_MANAGED_SETTINGS = "/Library/Application Support/ClaudeCode/managed-settings.json";
+
+/**
+ * Whether this Mac's Claude Code has the guide `name` of its pazmo-office plugin in every folder (claude-plugin-installs-
+ * office T6, D12), as Claude Code itself keeps it: `~/.claude/plugins/installed_plugins.json` has the plugin for this user
+ * (scope `user`, turned on in `~/.claude/settings.json`) or from the organization (scope `managed`), and that installed
+ * copy holds `skills/<name>/SKILL.md`; no organization setting turns it off. A plugin of one project does not count.
+ * Anything it cannot read counts as no plugin. The install line's and the start script's `plugin_guide` (sh, through
+ * osascript: the Mac of a container Office has no node) is the same rule.
+ */
+export function claudePluginGuide(home: string, name: string, managedSettings: string = CLAUDE_MANAGED_SETTINGS): boolean {
+  const read = (path: string): unknown => {
+    try {
+      return JSON.parse(readFileSync(path, "utf8"));
+    } catch {
+      return null;
+    }
+  };
+  const turned = (settings: unknown): unknown => {
+    const on = (settings as { enabledPlugins?: unknown } | null)?.enabledPlugins;
+    return on && typeof on === "object" && Object.prototype.hasOwnProperty.call(on, OFFICE_PLUGIN)
+      ? (on as Record<string, unknown>)[OFFICE_PLUGIN]
+      : null;
+  };
+  if ([join(home, ".claude", "remote-settings.json"), managedSettings].some((path) => turned(read(path)) === false)) return false;
+  const user = turned(read(join(home, ".claude", "settings.json"))) === true;
+  const installed = read(join(home, ".claude", "plugins", "installed_plugins.json")) as { plugins?: Record<string, unknown> } | null;
+  const entries = installed?.plugins && typeof installed.plugins === "object" ? installed.plugins[OFFICE_PLUGIN] : undefined;
+  if (!Array.isArray(entries)) return false;
+  return entries.some((entry: { scope?: unknown; installPath?: unknown } | null) => {
+    if (!entry || typeof entry.installPath !== "string" || !entry.installPath.startsWith("/")) return false;
+    if (entry.scope !== "managed" && !(entry.scope === "user" && user)) return false;
+    // A copy this user cannot search, or a path through a file, is one it cannot read: no plugin.
+    try {
+      return statSync(join(entry.installPath, "skills", name, "SKILL.md"), { throwIfNoEntry: false })?.isFile() ?? false;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
+ * What became of a guide: written, the same already, the PL's kept; and where Claude Code's pazmo-office plugin carries
+ * it (E8), ours removed, none there, the PL's kept beside the plugin's, or ours could not be removed.
+ */
+export type GuideResult = "written" | "kept-user-edit" | "same" | "plugin-removed" | "plugin" | "plugin-kept-user-edit" | "plugin-not-removed";
+
 /**
  * Puts the Hub upload guide where the PL's claude finds it: `<home>/.claude/skills/pazmo-hub-upload/SKILL.md`, byte for
  * byte the repo's skill file (its front matter first), with the sidecar `.pazmo-managed` holding the sha256 of what was
  * written. A SKILL.md whose hash the sidecar holds is ours and is brought up to date; any other (edited, no sidecar, or
- * a symbolic link anywhere below the home) is the PL's and is left untouched.
+ * a symbolic link anywhere below the home) is the PL's and is left untouched. Where Claude Code's pazmo-office plugin
+ * carries the guide (claudePluginGuide), none is written and ours is removed.
  */
-export function installUploadGuide(home: string): "written" | "kept-user-edit" | "same" {
-  return installGuide(home, "pazmo-hub-upload");
+export function installUploadGuide(home: string, managedSettings?: string): GuideResult {
+  return installGuide(home, "pazmo-hub-upload", managedSettings);
 }
 /** The result approval guide (D48), installed the same way as the upload's. */
-export function installFinishGuide(home: string): "written" | "kept-user-edit" | "same" {
-  return installGuide(home, "pazmo-hub-finish");
+export function installFinishGuide(home: string, managedSettings?: string): GuideResult {
+  return installGuide(home, "pazmo-hub-finish", managedSettings);
 }
-function installGuide(home: string, name: "pazmo-hub-upload" | "pazmo-hub-finish"): "written" | "kept-user-edit" | "same" {
-  const body = readFileSync(join(packageRoot, "skills", name, "SKILL.md"), "utf8");
+function installGuide(home: string, name: "pazmo-hub-upload" | "pazmo-hub-finish", managedSettings?: string): GuideResult {
   const parts = [".claude", "skills", name];
   const dir = join(home, ...parts);
   const target = join(dir, "SKILL.md");
   const mark = join(dir, GUIDE_MARK);
   // Never written through a link: a linked skills folder, guide folder, SKILL.md or sidecar belongs to the PL.
   const paths = [...parts.map((_, i) => join(home, ...parts.slice(0, i + 1))), target, mark];
-  if (paths.some(isLink)) return "kept-user-edit";
-  const have = lstatSync(target, { throwIfNoEntry: false });
-  if (have) {
-    if (!have.isFile()) return "kept-user-edit";
-    const text = readFileSync(target, "utf8");
-    let ours: string | null = null;
+  const linked = paths.some(isLink);
+  const ours = (): boolean => {
+    const have = lstatSync(target, { throwIfNoEntry: false });
+    if (!have?.isFile()) return false;
+    let mine: string | null = null;
     try {
-      ours = readFileSync(mark, "utf8").trim();
+      mine = readFileSync(mark, "utf8").trim();
     } catch {
       // no sidecar: not ours
     }
-    if (ours !== sha256(text)) return "kept-user-edit";
-    if (text === body) return "same";
+    return mine === sha256(readFileSync(target, "utf8"));
+  };
+  if (claudePluginGuide(home, name, managedSettings)) {
+    if (linked) return existsSync(target) ? "plugin-kept-user-edit" : "plugin";
+    if (!lstatSync(target, { throwIfNoEntry: false })) {
+      rmSync(mark, { force: true });
+      try {
+        rmdirSync(dir);
+      } catch {
+        // not there, or something else of the PL's is in it
+      }
+      return "plugin";
+    }
+    if (!ours()) return "plugin-kept-user-edit";
+    try {
+      rmSync(target);
+      rmSync(mark, { force: true });
+    } catch {
+      return "plugin-not-removed";
+    }
+    try {
+      rmdirSync(dir);
+    } catch {
+      // something else of the PL's is in it
+    }
+    return "plugin-removed";
+  }
+  if (linked) return "kept-user-edit";
+  const body = readFileSync(join(packageRoot, "skills", name, "SKILL.md"), "utf8");
+  const have = lstatSync(target, { throwIfNoEntry: false });
+  if (have) {
+    if (!ours()) return "kept-user-edit";
+    if (readFileSync(target, "utf8") === body) return "same";
   }
   mkdirSync(dir, { recursive: true });
   // The sidecar first: if the guide's own rename then fails, a guide that was not there is simply written next time.
   writeReplacing(dir, { [GUIDE_MARK]: `${sha256(body)}\n`, "SKILL.md": body });
   return "written";
+}
+
+/** What `mac connect` says of a guide (`label`: claude용 허브 올리기 안내 or claude용 결과 승인 안내), as the install line does. */
+function guideLine(label: string, name: string, got: GuideResult): string {
+  switch (got) {
+    case "written":
+      return `${label}를 ~/.claude/skills/${name}에 두었습니다`;
+    case "same":
+      return `${label}는 이미 최신입니다`;
+    case "kept-user-edit":
+      return `${label}: 고친 안내가 있어 그대로 둡니다`;
+    case "plugin-removed":
+      return `${label}는 Claude Code의 pazmo-office 플러그인에 있어 ~/.claude/skills/${name}에서 지웠습니다`;
+    case "plugin":
+      return `${label}는 Claude Code의 pazmo-office 플러그인에 있습니다`;
+    case "plugin-kept-user-edit":
+      return `${label}: 고친 안내가 ~/.claude/skills에 있어 두 안내가 함께 보입니다: ~/.claude/skills/${name}/SKILL.md`;
+    case "plugin-not-removed":
+      return `${label}는 Claude Code의 pazmo-office 플러그인에 있지만 ~/.claude/skills/${name}의 안내를 지우지 못했습니다`;
+  }
 }
 
 /**
@@ -442,27 +542,13 @@ async function connect(e: Env, options: { hub?: string; name?: string }, d: MacC
     );
   }
   try {
-    const guide = installUploadGuide(e.home);
-    e.say(
-      guide === "written"
-        ? "claude용 허브 올리기 안내를 ~/.claude/skills/pazmo-hub-upload에 두었습니다"
-        : guide === "same"
-          ? "claude용 허브 올리기 안내는 이미 최신입니다"
-          : "claude용 허브 올리기 안내: 고친 안내가 있어 그대로 둡니다",
-    );
+    e.say(guideLine("claude용 허브 올리기 안내", "pazmo-hub-upload", installUploadGuide(e.home)));
   } catch (error) {
     // The pairing stands; the guide is also printed by `team upload --guide`.
     e.say(`claude용 허브 올리기 안내를 두지 못했습니다(${printable(error instanceof Error ? error.message : String(error))}). pazmo-office team upload --guide로 볼 수 있습니다`);
   }
   try {
-    const guide = installFinishGuide(e.home);
-    e.say(
-      guide === "written"
-        ? "claude용 결과 승인 안내를 ~/.claude/skills/pazmo-hub-finish에 두었습니다"
-        : guide === "same"
-          ? "claude용 결과 승인 안내는 이미 최신입니다"
-          : "claude용 결과 승인 안내: 고친 안내가 있어 그대로 둡니다",
-    );
+    e.say(guideLine("claude용 결과 승인 안내", "pazmo-hub-finish", installFinishGuide(e.home)));
   } catch (error) {
     // The pairing stands; the guide is also printed by `team finish --guide`.
     e.say(`claude용 결과 승인 안내를 두지 못했습니다(${printable(error instanceof Error ? error.message : String(error))}). pazmo-office team finish --guide로 볼 수 있습니다`);
@@ -597,6 +683,73 @@ async function macStatus(e: Env, d: MacCliDeps) {
     team,
     ...(problem ? { problem } : {}),
   };
+}
+
+const SETUP_WORD: Record<MacSetup["rows"][number]["state"], string> = { pass: "통과", wait: "아직", checking: "확인 중" };
+
+/**
+ * The lines of the Mac's `mac status` (claude-plugin-installs-office T1, D1): the four rows of the setup check, each
+ * "<row>: 통과" or "<row>: 아직: <why>" (확인 중 likewise) as /mac words them, the install line under a row that running it
+ * fixes, then the Office version line when the Hub gives one. A passing row adds nothing to 통과, so no Mac name goes
+ * in; the hub's address is the only other thing named.
+ */
+export function setupLines(hub: string, setup: MacSetup): string {
+  const lines = [`허브 ${hub}의 설치 확인`];
+  for (const row of setup.rows) {
+    lines.push(row.state === "pass" ? `${row.label}: 통과` : `${row.label}: ${SETUP_WORD[row.state]}: ${row.text}`);
+    if (row.state !== "pass" && row.command) lines.push(`  ${row.command}`);
+  }
+  if (setup.version) lines.push(setup.version);
+  return `${lines.join("\n")}\n`;
+}
+
+/** Why the Hub did not give the setup check, in one line that says what to do; nothing the Hub sent is quoted but its
+ * own refusal message, and a network error is named only by its code. */
+function setupFailure(error: unknown, hub: string): OfficeError {
+  const { code, status, message } = fields(error);
+  const page = /^HUB_BAD_RESPONSE_(\d{3})$/.exec(message);
+  const httpStatus = status ?? (page ? Number(page[1]) : undefined);
+  if (status === 401)
+    return new OfficeError("MAC_REVOKED", `허브(${hub})에서 이 Mac 연결이 해제됐습니다. 다시 연결하려면 Mac 터미널에서 실행하세요: ${rerunCommand(hub)}`);
+  // A Hub from before the route answers 404 (claude-plugin-installs-office D1).
+  if (status === 404)
+    return new OfficeError("HUB_TOO_OLD", `허브(${hub})가 Mac에 설치 확인을 알려 주지 않는 버전입니다. 허브의 /mac 화면에서 확인하세요.`);
+  if (httpStatus !== undefined && httpStatus >= 500)
+    return new OfficeError("HUB_NOT_READY", `허브(${hub})가 아직 준비되지 않았습니다(${httpStatus}). 잠시 뒤 다시 보세요.`);
+  if (status !== undefined) {
+    const said = printable(message).trim();
+    return new OfficeError(code ? printable(code) : `HUB_${status}`, `허브가 설치 확인을 거절했습니다${said ? `: ${said}` : ""}`);
+  }
+  if (page || code === "HUB_BAD_RESPONSE")
+    return new OfficeError("HUB_BAD_RESPONSE", `허브(${hub})의 설치 확인 답을 이해하지 못했습니다. 허브의 /mac 화면에서 확인하세요.`);
+  if (code === "HUB_TLS_UNTRUSTED")
+    return new OfficeError(
+      "HUB_TLS_UNTRUSTED",
+      `허브(${hub})의 인증서를 Office가 믿지 못해 설치 확인을 받지 못했습니다. 허브 주소가 맞는지, 회사 인증서가 이 Mac에 설치돼 있는지 확인하세요.`,
+    );
+  const why = code ?? (/^HUB_[A-Z_]+$/.test(message) ? message : undefined);
+  return new OfficeError(
+    "HUB_UNREACHABLE",
+    `허브(${hub})에 닿지 않아 설치 확인을 받지 못했습니다${why ? `(${printable(why)})` : ""}. 네트워크와 VPN을 확인한 뒤 다시 보세요.`,
+  );
+}
+
+/**
+ * `container mac-status`, what the Mac's `~/.pazmo/bin/pazmo-office mac status` runs on the Office's data (in the Office
+ * container, or one of its own when the Office is off): the setup check the Hub gives this Mac's member, asked with the
+ * Mac token in mac-link.json, as `setupLines` words it. Changes nothing, here or on the Hub.
+ */
+export async function macSetupStatus(options: { dataDir?: string }, d: { call?: MacCall } = {}): Promise<string> {
+  const file = readMacLink(dataRoot(options.dataDir));
+  if (!file)
+    fail("MAC_NOT_CONNECTED", "이 Mac은 아직 허브에 연결되지 않았습니다. 허브의 /mac 화면에 있는 설치 명령을 Mac 터미널에서 실행하세요.");
+  let setup: MacSetup;
+  try {
+    setup = await macClient(file, d.call ?? macCall).setup();
+  } catch (error) {
+    throw setupFailure(error, file.hub);
+  }
+  return setupLines(file.hub, setup);
 }
 
 /**

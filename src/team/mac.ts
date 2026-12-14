@@ -4,6 +4,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { fail, noSymlinks, OfficeError } from "../cli/project.ts";
 import { HUB_MAC_PROTOCOL } from "../hub/protocol.ts";
+import type { SetupRow } from "../hub/setup.ts";
 import type { MacRepo, MacState } from "../hub/store.ts";
 import { hubCall, printable } from "../runtime/hub-link.ts";
 import { COMMIT } from "./office-version.ts";
@@ -249,10 +250,39 @@ export async function pairMac(o: {
   }
 }
 
+/** The member's setup check as the Hub's /mac shows it (claude-plugin-installs-office D1): the four rows, whether they
+ * all pass, and the version line of the Office the member's Mac runs (none while it is off or names no commit). */
+export type MacSetup = { rows: SetupRow[]; ready: boolean; version: string | null };
+const ROW_KEYS: readonly SetupRow["key"][] = ["mac", "office", "runners", "repos"];
+const ROW_STATES: readonly SetupRow["state"][] = ["pass", "wait", "checking"];
+/** The Hub's setup answer, its words made printable; anything else is not trusted. */
+function parseSetup(reply: unknown): MacSetup {
+  if (!isObject(reply) || !Array.isArray(reply.rows) || typeof reply.ready !== "boolean") return badResponse();
+  const version = reply.version;
+  if (version !== null && typeof version !== "string") return badResponse();
+  const rows = reply.rows.map((row: unknown): SetupRow => {
+    if (
+      !isObject(row) || !ROW_KEYS.includes(row.key as SetupRow["key"]) || !ROW_STATES.includes(row.state as SetupRow["state"]) ||
+      !isStr(row.label) || typeof row.text !== "string" || (row.command !== undefined && typeof row.command !== "string")
+    )
+      return badResponse();
+    return {
+      key: row.key as SetupRow["key"],
+      label: printable(row.label),
+      state: row.state as SetupRow["state"],
+      text: printable(row.text),
+      ...(typeof row.command === "string" ? { command: printable(row.command) } : {}),
+    };
+  });
+  return { rows, ready: reply.ready, version: version === null ? null : printable(version) };
+}
+
 /** The Mac routes a connected Mac uses, under its Mac token. Hub errors pass through with their `status` and `code`. */
 export type MacClient = {
   /** The repos this Mac's member owns, with whether this Mac already holds a live link to each. */
   repos(): Promise<MacRepo[]>;
+  /** The member's setup check as the Hub's /mac shows it, read only (claude-plugin-installs-office D1). */
+  setup(): Promise<MacSetup>;
   /** Mints this Mac's repo link; the token is the repo link's secret and is given only here. */
   link(repoId: string): Promise<{ token: string; member: { id: string; name: string }; repoId: string; repoName: string }>;
   /** `until` is when a limited Mac tries again (ms), or null. `report` adds this Office's version and update (a Hub from
@@ -287,6 +317,9 @@ export function macClient(file: MacLinkFile, call: MacCall = macCall): MacClient
           ? { repoId: item.repoId, name: printable(item.name), remote: item.remote, linked: item.linked }
           : badResponse(),
       );
+    },
+    async setup() {
+      return parseSetup(await send("GET", "/api/mac/setup"));
     },
     async link(repoId) {
       const reply = await send("POST", "/api/mac/link", { repoId });

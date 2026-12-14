@@ -16,6 +16,7 @@ import { startHub } from "../src/hub/run.ts";
 import { installScript, macCommandFile, startScriptFile } from "../src/hub/installer.ts";
 import { launchAgentPath, launchAgentPlist } from "../src/team/launch-agent.ts";
 import { startTestHub } from "./hub-fixture.mjs";
+import { claudePlugin, PLUGIN_CASES } from "./claude-plugin-fixture.mjs";
 // The hubs these tests start never look for the kit on the network (hub-story-runs-on-kit D10).
 process.env.PAZMO_HUB_KIT_SOURCE = "off";
 
@@ -54,6 +55,24 @@ name=\${0##*/}
 echo "$name $*" >> "$FAKE_LOG"
 if [ -c /dev/stdin ]; then kind=char; elif [ -f /dev/stdin ]; then kind=file; cat > "$FAKE_LOG.in.$name"; elif [ -p /dev/stdin ]; then kind=pipe; cat > "$FAKE_LOG.in.$name"; else kind=other; fi
 echo "$name $kind" >> "$FAKE_LOG.stdin"
+# FAKE_STATUS_SEEN: each call notes the install line's record (~/.pazmo/install-status) as it is then
+# (claude-plugin-installs-office T2).
+if [ -n "\${FAKE_STATUS_SEEN:-}" ] && [ -f "$HOME/.pazmo/install-status" ]; then
+  { echo "--- $name $*"; cat "$HOME/.pazmo/install-status"; } >> "$FAKE_LOG.status"
+fi
+# FAKE_SAY: what a dialog in the Office container prints besides, on both streams, as a login code, a token or the
+# address that allows this Mac would be (claude-plugin-installs-office T2, E6).
+if [ -n "\${FAKE_SAY:-}" ]; then
+  case "$name $*" in
+    *" container claude-login"* | *" container gh-login "* | *" mac connect "*) echo "$FAKE_SAY"; echo "$FAKE_SAY" >&2 ;;
+  esac
+fi
+# FAKE_HUP_IN: the call whose words hold it is cut off by the Terminal window closing: the install line gets SIGHUP.
+if [ -n "\${FAKE_HUP_IN:-}" ]; then
+  case "$name $*" in
+    *"$FAKE_HUP_IN"*) kill -HUP "$PPID"; exit 1 ;;
+  esac
+fi
 if [ -n "\${FAKE_FAIL:-}" ]; then
   case "$name $*" in
     "$FAKE_FAIL"*) echo "fake $name failed" >&2; exit 1 ;;
@@ -179,12 +198,28 @@ case "$name" in
       "run --rm")
         # A container of its own: what its command printed (its JSON result).
         if [ -n "\${FAKE_RUN_OUT:-}" ]; then echo "$FAKE_RUN_OUT"; fi ;;
-      "exec pazmo-office")
+      "exec pazmo-office" | "exec pazmo-office-previous")
         # The Office in the container refuses stop --team while FAKE_TASK says a Task runs, as the real one does. The
         # install line and the Mac command stop it held, so that the container does not start it again (--hold).
         case "$*" in
           *" stop --team --hold")
             if [ -n "\${FAKE_TASK:-}" ]; then echo '{"code":"TASK_ACTIVE","error":"A Task is running."}' >&2; exit 1; fi ;;
+          # The Office's own restart of its team Office (claude-plugin-installs-office T7): refused the same way.
+          *" mac restart")
+            if [ -n "\${FAKE_TASK:-}" ]; then echo '{"code":"TASK_ACTIVE","error":"A Task is running."}' >&2; exit 1; fi ;;
+          # The team Office in the container: running, or stopped for the first FAKE_TEAM_UP_AFTER asks (counted in
+          # FAKE_LOG.team-n), as one its container's main process is still starting.
+          *" status --team")
+            n=$(( $(cat "$FAKE_LOG.team-n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE_LOG.team-n"
+            if [ "$n" -le "\${FAKE_TEAM_UP_AFTER:-0}" ]; then echo '{"status":"stopped","execution":"locked"}'
+            else echo '{"status":"running","execution":"live","engine":"team"}'; fi ;;
+          # mac status in the Office: FAKE_STATUS_REFUSE is its refusal; else for the first FAKE_HUB_ON_AFTER asks (counted
+          # in FAKE_LOG.status-n) FAKE_EXEC_OUT_EARLY, as before the Office's first heartbeat reached the hub; then FAKE_EXEC_OUT.
+          *" container mac-status")
+            if [ -n "\${FAKE_STATUS_REFUSE:-}" ]; then echo "$FAKE_STATUS_REFUSE" >&2; exit 1; fi
+            n=$(( $(cat "$FAKE_LOG.status-n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE_LOG.status-n"
+            if [ "$n" -le "\${FAKE_HUB_ON_AFTER:-0}" ]; then echo "$FAKE_EXEC_OUT_EARLY"
+            elif [ -n "\${FAKE_EXEC_OUT:-}" ]; then echo "$FAKE_EXEC_OUT"; fi ;;
           *" team upload --guide" | *" team finish --guide")
             # The image's guide: FAKE_LOG.guide.<upload|finish> when a test wrote one, else a small one of that name.
             g="$5"
@@ -253,7 +288,7 @@ function world(t, { macGit = true } = {}) {
       child.stdout.setEncoding("utf8").on("data", (c) => (stdout += c));
       child.stderr.setEncoding("utf8").on("data", (c) => (stderr += c));
       child.on("error", reject);
-      child.on("close", (code) => resolve({ code, stdout, stderr, text: stdout + stderr }));
+      child.on("close", (code, signal) => resolve({ code, signal, stdout, stderr, text: stdout + stderr }));
       if (pipe) {
         child.stdin.on("error", () => {});
         child.stdin.end(script);
@@ -904,7 +939,7 @@ test("T8: Office 준비 first puts the Mac's own command in ~/.pazmo/bin, also w
   const usage = await command(w, []);
   assert.equal(usage.code, 2);
   assert.match(usage.stderr, /사용법: ~\/\.pazmo\/bin\/pazmo-office mac disconnect \| uninstall/);
-  for (const args of [["mac"], ["mac", "status"], ["disconnect"], ["uninstall", "--now"]]) {
+  for (const args of [["mac"], ["mac", "status", "--now"], ["status"], ["disconnect"], ["uninstall", "--now"]]) {
     const other = await command(w, args);
     assert.equal(other.code, 2, args.join(" "));
   }
@@ -1037,6 +1072,247 @@ test("T8: when the work on the Office's data fails, the Office container stays (
   assert.match(r.stderr, /Office 데이터에서 마치지 못했습니다\. 위의 메시지를 확인한 뒤 다시 실행하세요: ~\/\.pazmo\/bin\/pazmo-office mac disconnect/);
   assert.equal(w.docker().some((c) => c.startsWith("docker rm ")), false);
   for (const f of startFiles(w)) assert.equal(existsSync(f), false, "a stopped Office must not come back at the next login");
+});
+
+// ---- claude-plugin-installs-office T1: mac status, the hub's setup check from the Mac ----
+
+const STATUS_OUT = `허브 ${PUBLIC}의 설치 확인\nMac 연결됨: 통과\nOffice 켜짐: 통과\n실행기 준비됨: 통과\n담당 레포 연결됨: 통과\nOffice 0123456 · 허브와 같음`;
+/** Nothing a status must not do: start, stop, remove or make a container, start the VM, or touch the start at login. */
+const changedNothing = (w) => {
+  assert.equal(w.docker().some((c) => /^docker (start|stop|rm|rename|create|pull|volume|image rm) /.test(c) || / stop --team/.test(c)), false, w.docker().join("\n"));
+  assert.equal(w.calls().some((c) => /^(colima|launchctl|brew) /.test(c)), false, w.calls().join("\n"));
+  for (const f of startFiles(w)) assert.ok(existsSync(f), f);
+};
+
+test("claude-plugin-installs-office T1, D1: mac status asks the hub in the Office container when it is on, or in a container of its own on the Office's data when it is off, prints what the Office printed and changes nothing", async (t) => {
+  const w = await installed(t);
+  const commandText = readFileSync(commandPath(w), "utf8");
+  const on = await command(w, ["mac", "status"], { FAKE_STATES: "pazmo-office=true", FAKE_EXEC_OUT: STATUS_OUT });
+  assert.equal(on.code, 0, on.text);
+  assert.equal(on.stdout, `${STATUS_OUT}\n`);
+  assert.equal(on.stderr, "");
+  assert.deepEqual(w.docker(), [
+    "docker version --format {{.Server.Version}}",
+    "docker container inspect --format {{.State.Running}} pazmo-office",
+    "docker exec pazmo-office pazmo-office container mac-status",
+  ]);
+  assert.ok(w.calls().filter((c) => c.startsWith("docker ")).every((c) => c.startsWith(`docker --host ${w.socket} `)), "the Office VM's own docker");
+  assert.deepEqual(w.stdinKinds().slice(-w.calls().length).filter((l) => !l.endsWith(" char")), [], "no tool reads anything but /dev/null");
+  changedNothing(w);
+
+  // The Office container stopped: its image, on the Office's data, in a container of its own.
+  const off = await command(w, ["mac", "status"], { FAKE_STATES: "pazmo-office=false", FAKE_RUN_IMAGE: IMAGE, FAKE_RUN_OUT: STATUS_OUT });
+  assert.equal(off.code, 0, off.text);
+  assert.equal(off.stdout, `${STATUS_OUT}\n`);
+  assert.deepEqual(w.docker(), [
+    "docker version --format {{.Server.Version}}",
+    "docker container inspect --format {{.State.Running}} pazmo-office",
+    "docker container inspect --format {{.State.Running}} pazmo-office-previous",
+    "docker container inspect --format {{.Config.Image}} pazmo-office",
+    ONE_OFF("mac-status"),
+  ]);
+  changedNothing(w);
+
+  // While the Office changes to the hub's version, the earlier one still on answers.
+  const changing = await command(w, ["mac", "status"], { FAKE_STATES: "pazmo-office-update=true pazmo-office-previous=true", FAKE_EXEC_OUT: STATUS_OUT });
+  assert.equal(changing.code, 0, changing.text);
+  assert.ok(w.docker().includes("docker exec pazmo-office-previous pazmo-office container mac-status"), w.docker().join("\n"));
+  changedNothing(w);
+
+  // What the Office could not get from the hub is its own line, and the exit code is its.
+  const refused = await command(w, ["mac", "status"], { FAKE_STATES: "pazmo-office=true", FAKE_FAIL_IN: "container mac-status" });
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /fake docker failed/);
+  assert.equal(readFileSync(commandPath(w), "utf8"), commandText);
+});
+
+test("claude-plugin-installs-office T1: mac status with the Office VM off says so without starting it; with no Office VM or no Office container it says to run the install line", async (t) => {
+  const w = await installed(t);
+  const vmOff = await command(w, ["mac", "status"], { FAKE_FAIL_IN: "version --format", FAKE_STATES: "pazmo-office=false" });
+  assert.equal(vmOff.code, 1);
+  assert.equal(vmOff.stdout, "");
+  assert.deepEqual(JSON.parse(vmOff.stderr), {
+    code: "OFFICE_VM_OFF",
+    error: "Office가 꺼져 있습니다(Office VM이 꺼져 있어 허브에 설치 확인을 묻지 못했습니다). 허브의 /mac 화면에 있는 설치 명령을 Mac 터미널에서 다시 실행하세요.",
+  });
+  assert.deepEqual(w.docker(), ["docker version --format {{.Server.Version}}"]);
+  changedNothing(w);
+
+  const gone = await command(w, ["mac", "status"], { FAKE_STATES: "" });
+  assert.equal(gone.code, 1);
+  assert.equal(JSON.parse(gone.stderr).code, "OFFICE_NONE");
+  assert.match(gone.stderr, /Office 컨테이너가 없습니다\. 허브의 \/mac 화면에 있는 설치 명령을 Mac 터미널에서 다시 실행하세요\./);
+  assert.equal(w.docker().some((c) => / (exec|run) /.test(c)), false, w.docker().join("\n"));
+  changedNothing(w);
+
+  rmSync(join(w.home, ".colima", "pazmo-office"), { recursive: true });
+  const none = await command(w, ["mac", "status"], { FAKE_FAIL_IN: "version --format" });
+  assert.equal(none.code, 1);
+  assert.deepEqual(JSON.parse(none.stderr), {
+    code: "OFFICE_NONE",
+    error: "이 Mac에는 Office가 없습니다. 허브의 /mac 화면에 있는 설치 명령을 Mac 터미널에서 실행하세요.",
+  });
+  changedNothing(w);
+});
+
+// ---- claude-plugin-installs-office T7: mac restart, the Office on again from the Mac (E9, D15) ----
+
+const STATUS_EARLY = STATUS_OUT.replace("Office 켜짐: 통과", "Office 켜짐: 아직: Office가 꺼져 있습니다. Mac 터미널에서 설치 명령을 다시 실행하세요.");
+/** `mac restart` as a person types it, its counted asks (the team Office's state, the hub's check) starting over. */
+function restart(w, env = {}) {
+  for (const n of ["team-n", "status-n"]) rmSync(`${w.log}.${n}`, { force: true });
+  return command(w, ["mac", "restart"], env);
+}
+/** Nothing a restart must make, remove or move: no container made or removed, no image, no start at login touched. */
+const madeNothing = (w) => {
+  assert.equal(w.docker().some((c) => /^docker (run|rm|stop|create|pull|volume|image|rmi) /.test(c) || / stop --team/.test(c)), false, w.docker().join("\n"));
+  assert.equal(w.calls().some((c) => /^(launchctl|brew) /.test(c)), false, w.calls().join("\n"));
+  for (const f of startFiles(w)) assert.ok(existsSync(f), f);
+};
+
+test("claude-plugin-installs-office T7, E9, D15: mac restart has an Office that is on restart its team Office in its container, waits for it, and ends with the hub's Office 켜짐 row", async (t) => {
+  const w = await installed(t);
+  const r = await restart(w, { FAKE_STATES: "pazmo-office=true", FAKE_EXEC_OUT: STATUS_OUT });
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.stdout, "Office를 다시 켭니다\nOffice 켜짐: 통과\n");
+  assert.equal(r.stderr, "");
+  assert.deepEqual(w.docker(), [
+    "docker version --format {{.Server.Version}}",
+    "docker container inspect --format {{.State.Running}} pazmo-office-update",
+    "docker container inspect --format {{.State.Running}} pazmo-office-previous",
+    "docker container inspect --format {{.State.Running}} pazmo-office",
+    "docker exec pazmo-office pazmo-office mac restart",
+    "docker exec pazmo-office pazmo-office status --team",
+    "docker exec pazmo-office pazmo-office container mac-status",
+  ]);
+  // The Office VM's own docker, never ~/.docker; nothing started that was on; no tool reads anything but /dev/null.
+  assert.ok(w.calls().filter((c) => c.startsWith("docker ")).every((c) => c.startsWith(`docker --host ${w.socket} `)));
+  assert.equal(w.calls().some((c) => /^(colima|sleep) /.test(c)), false, w.calls().join("\n"));
+  assert.deepEqual(w.stdinKinds().slice(-w.calls().length).filter((l) => !l.endsWith(" char")), []);
+  madeNothing(w);
+  // The hub has not seen the restarted Office yet: asked again, ten seconds apart, until its row passes.
+  const later = await restart(w, { FAKE_STATES: "pazmo-office=true", FAKE_HUB_ON_AFTER: "2", FAKE_EXEC_OUT_EARLY: STATUS_EARLY, FAKE_EXEC_OUT: STATUS_OUT });
+  assert.equal(later.code, 0, later.text);
+  assert.equal(later.stdout, "Office를 다시 켭니다\nOffice 켜짐: 통과\n");
+  assert.equal(w.docker().filter((c) => c.endsWith(" container mac-status")).length, 3);
+  assert.deepEqual(w.calls().filter((c) => c.startsWith("sleep ")), ["sleep 10", "sleep 10"]);
+  // It never does: after about two minutes the row as the hub gives it, said as not seen yet.
+  const never = await restart(w, { FAKE_STATES: "pazmo-office=true", FAKE_EXEC_OUT: STATUS_EARLY });
+  assert.equal(never.code, 0, never.text);
+  assert.equal(
+    never.stdout,
+    "Office를 다시 켭니다\nOffice는 켜졌지만 허브가 아직 켜진 Office를 보지 못했습니다. 몇 분 뒤 Office 상태를 보세요.\nOffice 켜짐: 아직: Office가 꺼져 있습니다. Mac 터미널에서 설치 명령을 다시 실행하세요.\n",
+  );
+  assert.equal(w.docker().filter((c) => c.endsWith(" container mac-status")).length, 12);
+  assert.equal(w.calls().filter((c) => c === "sleep 10").length, 11);
+  madeNothing(w);
+});
+
+test("claude-plugin-installs-office T7, E9, D15: mac restart starts the Office VM and the Office container that are off, as at login, and waits for the team Office its container starts", async (t) => {
+  const w = await installed(t);
+  const r = await restart(w, {
+    FAKE_FAIL_IN: "version --format",
+    FAKE_STATES: "pazmo-office=false",
+    FAKE_TEAM_UP_AFTER: "2",
+    FAKE_HUB_ON_AFTER: "1",
+    FAKE_EXEC_OUT_EARLY: STATUS_EARLY,
+    FAKE_EXEC_OUT: STATUS_OUT,
+  });
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.stdout, "Office VM을 켭니다\nOffice를 켭니다\nOffice 켜짐: 통과\n");
+  const calls = w.calls();
+  assert.ok(calls.includes(VM_START), calls.join("\n"));
+  assert.ok(calls.indexOf(VM_START) < calls.findIndex((c) => c.endsWith(" start pazmo-office") && c.startsWith("docker ")));
+  assert.deepEqual(w.docker().slice(1), [
+    "docker container inspect --format {{.State.Running}} pazmo-office-update",
+    "docker container inspect --format {{.State.Running}} pazmo-office-previous",
+    "docker container inspect --format {{.State.Running}} pazmo-office",
+    "docker start pazmo-office",
+    "docker exec pazmo-office pazmo-office status --team",
+    "docker exec pazmo-office pazmo-office status --team",
+    "docker exec pazmo-office pazmo-office status --team",
+    "docker exec pazmo-office pazmo-office container mac-status",
+    "docker exec pazmo-office pazmo-office container mac-status",
+  ]);
+  assert.deepEqual(calls.filter((c) => c.startsWith("sleep ")), ["sleep 5", "sleep 5", "sleep 10"]);
+  // Nothing to restart in it: it was off.
+  assert.equal(w.docker().some((c) => c.endsWith(" mac restart")), false);
+  madeNothing(w);
+
+  // A change of version the Mac's shutdown cut off half way left only the earlier container: it is the Office.
+  const cut = await restart(w, { FAKE_STATES: "pazmo-office-previous=false", FAKE_EXEC_OUT: STATUS_OUT });
+  assert.equal(cut.code, 0, cut.text);
+  assert.deepEqual(w.docker().filter((c) => /^docker (rename|start) /.test(c)), ["docker rename pazmo-office-previous pazmo-office", "docker start pazmo-office"]);
+
+  // A team Office that does not come up in two minutes is said so; the hub is not asked.
+  const down = await restart(w, { FAKE_STATES: "pazmo-office=false", FAKE_TEAM_UP_AFTER: "100" });
+  assert.equal(down.code, 1);
+  assert.equal(down.stdout, "Office를 켭니다\n");
+  assert.equal(JSON.parse(down.stderr).code, "OFFICE_NOT_ON");
+  assert.equal(w.docker().filter((c) => c.endsWith(" status --team")).length, 24);
+  assert.equal(w.docker().some((c) => c.endsWith(" container mac-status")), false);
+});
+
+test("claude-plugin-installs-office T7, E9: mac restart changes nothing under a Task, while the Office changes version, or with no Office; what it cannot start or ask is its refusal", async (t) => {
+  const w = await installed(t);
+  const changed = () => w.docker().filter((c) => /^docker (start|stop|rm|rename|run) /.test(c) || c.endsWith(" status --team") || c.endsWith(" mac-status"));
+  const refusal = (r) => (assert.equal(r.code, 1, r.text), JSON.parse(r.stderr.trim().split("\n").at(-1)));
+
+  const busy = await restart(w, { FAKE_STATES: "pazmo-office=true", FAKE_TASK: "1", FAKE_EXEC_OUT: STATUS_OUT });
+  assert.deepEqual(refusal(busy), { code: "TASK_ACTIVE", error: "Office가 일하는 중이라 다시 켜지 않았습니다. 일이 끝난 뒤 다시 실행하세요." });
+  assert.equal(busy.stdout, "Office를 다시 켭니다\n");
+  assert.deepEqual(changed(), []);
+
+  const failed = await restart(w, { FAKE_STATES: "pazmo-office=true", FAKE_FAIL_IN: " mac restart" });
+  assert.equal(refusal(failed).code, "OFFICE_RESTART");
+  assert.deepEqual(changed(), []);
+
+  for (const states of ["pazmo-office-update=true pazmo-office=true", "pazmo-office-previous=true"]) {
+    const updating = await restart(w, { FAKE_STATES: states });
+    assert.deepEqual(refusal(updating), {
+      code: "OFFICE_CHANGING",
+      error: "Office가 새 버전으로 바뀌는 중이라 다시 켜지 않았습니다. 바뀐 Office는 저절로 켜집니다. 몇 분 뒤 Office 상태를 보세요.",
+    });
+    assert.equal(updating.stdout, "");
+    assert.equal(w.docker().some((c) => / (exec|start|rename) /.test(c)), false, w.docker().join("\n"));
+  }
+
+  const gone = await restart(w, { FAKE_STATES: "" });
+  assert.deepEqual(refusal(gone), { code: "OFFICE_NONE", error: "Office 컨테이너가 없습니다. 허브의 /mac 화면에 있는 설치 명령을 Mac 터미널에서 다시 실행하세요." });
+  assert.equal(w.docker().some((c) => / (exec|start|run|create) /.test(c)), false, w.docker().join("\n"));
+
+  const noStart = await restart(w, { FAKE_STATES: "pazmo-office=false", FAKE_FAIL: "docker --host" + ` ${w.socket} start` });
+  assert.equal(refusal(noStart).code, "OFFICE_START");
+
+  const vmDown = await restart(w, { FAKE_FAIL_IN: "version --format", FAKE_FAIL: "colima start", FAKE_STATES: "pazmo-office=false" });
+  assert.equal(refusal(vmDown).code, "OFFICE_VM_START");
+  assert.equal(vmDown.stdout, "Office VM을 켭니다\n");
+  assert.equal(w.docker().some((c) => / (exec|start) /.test(c)), false);
+
+  // No Office VM: colima start would make a new one.
+  rmSync(join(w.home, ".colima", "pazmo-office"), { recursive: true });
+  const none = await restart(w, { FAKE_FAIL_IN: "version --format" });
+  assert.deepEqual(refusal(none), { code: "OFFICE_NONE", error: "이 Mac에는 Office가 없습니다. 허브의 /mac 화면에 있는 설치 명령을 Mac 터미널에서 실행하세요." });
+  assert.equal(w.calls().some((c) => c.startsWith("colima ")), false);
+  mkdirSync(join(w.home, ".colima", "pazmo-office"));
+
+  // The hub's own refusal: one that waiting does not change is said at once; any other after the last ask.
+  const revoked = '{"code":"MAC_REVOKED","error":"허브(https://pazmo-hub.apps.example.com)에서 이 Mac 연결이 해제됐습니다."}';
+  const off = await restart(w, { FAKE_STATES: "pazmo-office=true", FAKE_STATUS_REFUSE: revoked });
+  assert.equal(off.code, 1);
+  assert.equal(off.stdout, "Office를 다시 켭니다\n");
+  assert.equal(off.stderr, `${revoked}\n`);
+  assert.equal(w.calls().some((c) => c.startsWith("sleep ")), false);
+  const away = '{"code":"HUB_UNREACHABLE","error":"허브에 닿지 않아 설치 확인을 받지 못했습니다."}';
+  const unreachable = await restart(w, { FAKE_STATES: "pazmo-office=true", FAKE_STATUS_REFUSE: away });
+  assert.equal(unreachable.stderr, `${away}\n`);
+  assert.equal(w.docker().filter((c) => c.endsWith(" container mac-status")).length, 12);
+
+  // It takes no option: anything after restart is the usage, and touches nothing.
+  const usage = await command(w, ["mac", "restart", "--now"]);
+  assert.equal(usage.code, 2);
+  assert.match(usage.stderr, /~\/\.pazmo\/bin\/pazmo-office mac status \| restart/);
+  assert.deepEqual(w.calls(), []);
 });
 
 // ---- T9: the PL's hub upload and result approval from the Mac (H5) ----
@@ -2232,4 +2508,351 @@ test("D21: Claude and GitHub log in with the token files instead of the browser,
   const plain = world(t);
   await plain.run(script(), { env: READY });
   assert.deepEqual(plain.docker().filter((c) => c.includes("-login")), [exec("container claude-login"), exec(`container gh-login --hub ${PUBLIC}`)]);
+});
+
+// ---- claude-plugin-installs-office T2 (D4, D7): the install line's step record, for the plugin's Claude ----
+
+const STEPS = ["필요한 프로그램 설치", "Office 준비", "Claude 로그인", "GitHub 로그인", "내 Mac 연결"];
+const SEE_WINDOW = "터미널 창에 남은 메시지를 확인하세요.";
+const ENDED = {
+  reason: "설치가 끝나기 전에 멈췄습니다. 설치 창이 닫혔거나 예상하지 못한 오류가 났습니다.",
+  fix: "터미널 창이 남아 있으면 그 메시지를 확인하세요.",
+};
+const statusFile = (w) => join(w.home, ".pazmo", "install-status");
+
+/** The record as the plugin reads it: one key=value a line, these keys only, passed= once for each step passed. */
+function parseStatus(text) {
+  const lines = text.split("\n");
+  assert.equal(lines.at(-1), "", `it ends with a newline: ${text}`);
+  const status = { passed: [] };
+  for (const line of lines.slice(0, -1)) {
+    assert.match(line, /^(hub|time|state|step|passed|reason|fix)=/, `a line of the record: ${line}`);
+    const at = line.indexOf("=");
+    const key = line.slice(0, at);
+    if (key === "passed") status.passed.push(line.slice(at + 1));
+    else {
+      assert.equal(status[key], undefined, `${key} once: ${text}`);
+      status[key] = line.slice(at + 1);
+    }
+  }
+  return status;
+}
+const readStatus = (w) => parseStatus(readFileSync(statusFile(w), "utf8"));
+/** What the plugin tells the person from it: the state, the step, the steps passed and, for a stop, why and the fix. */
+const told = ({ state, step, passed, reason, fix }) => ({ state, step, passed, reason, fix });
+const stopped = (step, passed, reason, fix) => ({ state: "stopped", step, passed, reason, fix });
+
+/** The record as each tool call saw it (FAKE_STATUS_SEEN), the Office VM's --host left out. */
+function statusSeen(w) {
+  return readFileSync(`${w.log}.status`, "utf8")
+    .split(/^--- /m)
+    .slice(1)
+    .map((chunk) => {
+      const nl = chunk.indexOf("\n");
+      return { call: chunk.slice(0, nl).replace(`docker --host ${w.socket} `, "docker "), status: parseStatus(chunk.slice(nl + 1)) };
+    });
+}
+
+// macOS's /bin/sh (bash) runs the EXIT trap when a signal ends it; dash does not.
+const SH_TRAPS_SIGNALS = spawnSync("/bin/sh", ["-c", "echo $BASH_VERSION"], { encoding: "utf8" }).stdout.trim() !== "";
+
+test("claude-plugin-installs-office T2, D4: the install line keeps ~/.pazmo/install-status: running at each step with the steps passed so far, done at the end, this user's only; a run again starts it over", async (t) => {
+  const w = world(t);
+  const r = await w.run(script(), { env: { ...READY, FAKE_HAVE: "", FAKE_STATUS_SEEN: "1" } });
+  assert.equal(r.code, 0, r.text);
+  const s = readStatus(w);
+  assert.equal(s.hub, PUBLIC);
+  assert.match(s.time, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+  assert.deepEqual(told(s), { state: "done", step: "", passed: STEPS, reason: undefined, fix: undefined });
+  assert.equal(statSync(statusFile(w)).mode & 0o777, 0o600);
+  assert.deepEqual(readdirSync(join(w.home, ".pazmo")).filter((f) => f.startsWith("install-status")), ["install-status"], "nothing left beside it");
+
+  // While the window is at a step, the record says which, and which passed before it.
+  const seen = statusSeen(w);
+  const at = (call) => {
+    const snap = seen.find((x) => x.call.startsWith(call));
+    assert.ok(snap, `${call}: ${seen.map((x) => x.call).join("\n")}`);
+    return told(snap.status);
+  };
+  const running = (step, passed) => ({ state: "running", step, passed, reason: undefined, fix: undefined });
+  assert.deepEqual(at("uname -s"), running("", []), "before the first step");
+  assert.deepEqual(at("brew install colima docker"), running(STEPS[0], []));
+  assert.deepEqual(at("colima start pazmo-office"), running(STEPS[1], STEPS.slice(0, 1)));
+  assert.deepEqual(at(exec("container claude-login")), running(STEPS[2], STEPS.slice(0, 2)));
+  assert.deepEqual(at(exec(`container gh-login --hub ${PUBLIC}`)), running(STEPS[3], STEPS.slice(0, 3)));
+  assert.deepEqual(at(exec(`mac connect --hub ${PUBLIC}`)), running(STEPS[4], STEPS.slice(0, 4)));
+
+  // E5: on a Mac connected already a run again starts the record over and ends done the same way; one that stops
+  // leaves no passed step of the run before.
+  const again = await w.run(script(), { env: READY });
+  assert.equal(again.code, 0, again.text);
+  assert.deepEqual(told(readStatus(w)), { state: "done", step: "", passed: STEPS, reason: undefined, fix: undefined });
+  const cut = await w.run(script(), { env: { ...READY, FAKE_FAIL: "colima start" } });
+  assert.equal(cut.code, 1);
+  assert.deepEqual(told(readStatus(w)), stopped(STEPS[1], STEPS.slice(0, 1), "Office VM을 켜지 못했습니다.", SEE_WINDOW));
+});
+
+test("claude-plugin-installs-office T2, E3: a step that stops leaves state=stopped, the step, the steps before it, and why with how to fix it in the line's own words; the window says what it said before", async (t) => {
+  const cases = [
+    [{ ...READY, FAKE_HAVE: "docker", FAKE_FAIL: "brew install" }, 0, "Homebrew로 필요한 프로그램(colima)을 설치하지 못했습니다.", SEE_WINDOW],
+    [{ ...READY, FAKE_FAIL: "colima start" }, 1, "Office VM을 켜지 못했습니다.", SEE_WINDOW],
+    // The example of E3: Office 준비 stops getting the image.
+    [{ ...READY, FAKE_IMAGE: "", FAKE_FAIL_IN: `pull ${IMAGE}` }, 1, "Office 이미지를 받지 못했습니다.", "이 Mac에서 ghcr.io에 닿는지(인터넷, 사내 VPN·프록시) 확인하세요."],
+    [{ ...READY, FAKE_LABEL: "f".repeat(40) }, 1, `Office 이미지가 허브의 Office 버전(${COMMIT})으로 만든 이미지가 아닙니다.`, "허브 관리자에게 알리세요."],
+    [{ ...READY, FAKE_FAIL_IN: "container ca" }, 1, "회사 인증서를 Office 데이터에 넣지 못했습니다.", SEE_WINDOW],
+    [
+      { ...READY, FAKE_CONTAINER: "ghcr.io/syjkim0125/pazmo-office:old true", FAKE_FAIL_IN: "pazmo-office stop --team" },
+      1,
+      "Office가 일하는 중이라 새 버전으로 바꾸지 않았습니다.",
+      "Office의 일이 끝나기를 기다리세요.",
+    ],
+    [{ ...READY, FAKE_GID: "" }, 1, "Office VM의 docker 소켓을 확인하지 못했습니다.", SEE_WINDOW],
+    [{ ...READY, FAKE_FAIL_IN: "container claude-login" }, 2, "Claude 로그인을 마치지 못했습니다.", SEE_WINDOW],
+    [{ ...READY, FAKE_FAIL_IN: "container gh-login" }, 3, "GitHub 로그인을 마치지 못했습니다.", SEE_WINDOW],
+    [{ ...READY, FAKE_FAIL_IN: "mac connect" }, 4, "이 Mac을 허브에 연결하지 못했습니다.", SEE_WINDOW],
+    [{ ...READY, FAKE_FAIL_IN: "container git-identity" }, 4, "Office의 커밋 작성자(git 이름과 이메일)를 넣지 못했습니다.", SEE_WINDOW],
+  ];
+  for (const [env, i, reason, fix] of cases) {
+    const w = world(t);
+    const r = await w.run(script(), { env });
+    assert.equal(r.code, 1, `${reason}: ${r.text}`);
+    assert.ok(r.stderr.includes(`[${STEPS[i]}] 단계에서 멈췄습니다`), r.stderr);
+    assert.deepEqual(told(readStatus(w)), stopped(STEPS[i], STEPS.slice(0, i), reason, fix), r.text);
+    assert.equal(readStatus(w).hub, PUBLIC);
+  }
+});
+
+test("claude-plugin-installs-office T2, E3, E4: a run that stops before the first step, or while it moves the earlier Office, says why in the record too", async (t) => {
+  const brewInstall = '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"';
+  const cases = [
+    { env: { FAKE_ARCH: "x86_64" }, want: stopped("", [], "Apple Silicon Mac에서만 설치할 수 있습니다. (이 컴퓨터: Darwin x86_64)", "") },
+    {
+      env: READY,
+      o: { officeCommit: null },
+      want: stopped("", [], "이 허브는 Office 버전을 알리지 않아 Office를 설치할 수 없습니다.", "허브 관리자에게 알리세요."),
+    },
+    {
+      env: {},
+      noBrew: true,
+      want: stopped("", [], "Homebrew가 아직 없습니다.", `이 명령을 터미널에 붙여넣어 Homebrew를 먼저 설치하세요: ${brewInstall}`),
+    },
+    {
+      env: { FAKE_ARCH: "x86_64", FAKE_HW_ARM64: "1" },
+      noBrew: true,
+      want: stopped("", [], "Homebrew가 아직 없습니다.", `이 명령을 터미널에 붙여넣어 Homebrew를 먼저 설치하세요: arch -arm64 ${brewInstall}`),
+    },
+    {
+      env: { ...READY, FAKE_LOADED: "1", FAKE_OLD_ON: "1", FAKE_OLD_BUSY: "1" },
+      old: true,
+      want: stopped("옛 Office 옮기기", STEPS.slice(0, 1), "옛 Office가 일하는 중이라 옮기지 않았습니다.", "옛 Office의 일이 끝나기를 기다리세요."),
+    },
+    {
+      // What the earlier Office said stays in the window.
+      env: { ...READY, FAKE_LOADED: "1", FAKE_OLD_STOP_FAILS: "1" },
+      old: true,
+      want: stopped("옛 Office 옮기기", STEPS.slice(0, 1), "옛 Office를 멈추지 못했습니다.", SEE_WINDOW),
+    },
+    {
+      env: { ...READY, FAKE_LOADED: "1", FAKE_STUCK: "1" },
+      old: true,
+      want: stopped(
+        "옛 Office 옮기기",
+        STEPS.slice(0, 1),
+        "옛 Office를 로그인할 때 켜던 자동 실행을 launchd가 아직 붙들고 있습니다.",
+        "로그아웃했다가 다시 로그인하세요.",
+      ),
+    },
+  ];
+  for (const { env, o, noBrew, old, want } of cases) {
+    const w = world(t);
+    if (noBrew) rmSync(join(w.prefix, "bin", "brew"));
+    if (old) earlierOffice(w);
+    const r = await w.run(script(o), { env });
+    assert.equal(r.code, 1, r.text);
+    assert.deepEqual(told(readStatus(w)), want, r.text);
+  }
+  // A move that goes through is a step passed like the others.
+  const moved = world(t);
+  earlierOffice(moved);
+  const r = await moved.run(script(), { env: { ...READY, FAKE_LOADED: "1", FAKE_OLD_ON: "1" } });
+  assert.equal(r.code, 0, r.text);
+  assert.deepEqual(readStatus(moved).passed, [STEPS[0], "옛 Office 옮기기", ...STEPS.slice(1)]);
+});
+
+test("claude-plugin-installs-office T2: a run that ends while the record still says running, as a command that stops the script outside a step does, is recorded as stopped where it was", async (t) => {
+  // ~/.pazmo/docker is a file: making the folder fails before the first step, and set -e ends the run.
+  const w = world(t);
+  mkdirSync(join(w.home, ".pazmo"), { recursive: true });
+  writeFileSync(join(w.home, ".pazmo", "docker"), "");
+  const r = await w.run(script(), { env: READY });
+  assert.equal(r.code, 1, r.text);
+  assert.deepEqual(told(readStatus(w)), stopped("", [], ENDED.reason, ENDED.fix));
+});
+
+test("claude-plugin-installs-office T2: the Terminal window closing during a step leaves the record stopped at that step", { skip: !SH_TRAPS_SIGNALS && "/bin/sh is not bash" }, async (t) => {
+  const w = world(t);
+  const r = await w.run(script(), { env: { ...READY, FAKE_HUP_IN: "container claude-login" } });
+  // It ends as it did before the record: by the signal.
+  assert.deepEqual([r.code, r.signal], [null, "SIGHUP"], r.text);
+  assert.deepEqual(told(readStatus(w)), stopped(STEPS[2], STEPS.slice(0, 2), ENDED.reason, ENDED.fix));
+  assert.equal(w.docker().some((c) => c.includes("gh-login")), false, "nothing ran after it");
+});
+
+test("claude-plugin-installs-office T2, E6: nothing a program printed goes in the record, neither a login code, a token, an invite link nor the address that allows this Mac", async (t) => {
+  const claudeToken = `sk-ant-oat01-${"c".repeat(40)}`;
+  const ghToken = `ghp_${"g".repeat(36)}`;
+  const said = `코드 WDJB-MJHT 를 붙여넣으세요 ${PUBLIC}/mac/approve?code=WDJB-MJHT ${PUBLIC}/invite/${"i".repeat(32)} ${claudeToken} ${ghToken}`;
+  for (const fail of [{}, { FAKE_FAIL_IN: "container claude-login" }, { FAKE_FAIL_IN: "container gh-login" }, { FAKE_FAIL_IN: "mac connect" }]) {
+    const w = world(t);
+    const claude = join(w.root, "claude-token");
+    const gh = join(w.root, "gh-token");
+    writeFileSync(claude, `${claudeToken}\n`, { mode: 0o600 });
+    writeFileSync(gh, `${ghToken}\n`, { mode: 0o600 });
+    const r = await w.run(script(), {
+      env: { ...READY, FAKE_SAY: said, FAKE_STATUS_SEEN: "1", PAZMO_QA_CLAUDE_TOKEN_FILE: claude, PAZMO_QA_GH_TOKEN_FILE: gh, ...fail },
+    });
+    assert.ok(r.text.includes("WDJB-MJHT"), "the window shows what the dialog said");
+    const records = [readFileSync(statusFile(w), "utf8"), ...statusSeen(w).map((x) => JSON.stringify(x.status))];
+    for (const text of records) {
+      for (const secret of ["WDJB-MJHT", "approve", "invite", claudeToken, ghToken, "sk-ant", "ghp_"]) {
+        assert.equal(text.includes(secret), false, `${JSON.stringify(fail)}: ${secret} in ${text}`);
+      }
+    }
+    const text = records[0];
+    parseStatus(text);
+    assert.deepEqual(text.match(/https?:\/\/\S*/g), [PUBLIC], "the hub is the only address in it");
+  }
+});
+
+test("claude-plugin-installs-office T2, Unchanged: the window shows what the line without its record shows, with the same step names and exit code", async (t) => {
+  const quiet = (text) => text.replace('  install_status() {\n    REC_STATE="$1"\n', "  install_status() {\n    return 0\n");
+  assert.notEqual(quiet(script()), script(), "the line without its record");
+  const cases = [
+    { env: { ...READY, FAKE_HAVE: "" } },
+    { env: { ...READY, FAKE_CONTAINER: `${IMAGE} true`, FAKE_GIT_NAME: "Dev Person", FAKE_GIT_EMAIL: "dev@example.com" } },
+    { env: { ...READY, FAKE_HAVE: "docker", FAKE_FAIL: "brew install" } },
+    { env: { ...READY, FAKE_IMAGE: "", FAKE_FAIL_IN: `pull ${IMAGE}` } },
+    { env: { ...READY, FAKE_LABEL: "f".repeat(40) } },
+    { env: { ...READY, FAKE_CONTAINER: "ghcr.io/syjkim0125/pazmo-office:old true", FAKE_FAIL_IN: "pazmo-office stop --team" } },
+    { env: { ...READY, FAKE_FAIL_IN: "container claude-login" } },
+    { env: { ...READY, FAKE_FAIL_IN: "mac connect" } },
+    { env: { FAKE_ARCH: "x86_64" } },
+    { env: READY, o: { officeCommit: null } },
+    { env: {}, noBrew: true },
+    { env: { FAKE_ARCH: "x86_64", FAKE_HW_ARM64: "1" }, noBrew: true },
+    { env: { ...READY, FAKE_LOADED: "1", FAKE_OLD_ON: "1" }, old: true },
+    { env: { ...READY, FAKE_LOADED: "1", FAKE_OLD_ON: "1", FAKE_OLD_BUSY: "1" }, old: true },
+    { env: { ...READY, FAKE_LOADED: "1", FAKE_STUCK: "1" }, old: true },
+    { env: READY, dockerFile: true },
+    ...(SH_TRAPS_SIGNALS ? [{ env: { ...READY, FAKE_HUP_IN: "container claude-login" } }] : []),
+  ];
+  for (const { env, o, noBrew, old, dockerFile } of cases) {
+    const seen = [];
+    for (const text of [script(o), quiet(script(o))]) {
+      const w = world(t);
+      if (noBrew) rmSync(join(w.prefix, "bin", "brew"));
+      if (old) earlierOffice(w);
+      if (dockerFile) {
+        mkdirSync(join(w.home, ".pazmo"), { recursive: true });
+        writeFileSync(join(w.home, ".pazmo", "docker"), "");
+      }
+      const r = await w.run(text, { env });
+      const plain = (s) => s.replaceAll(w.root, "<root>");
+      seen.push({ code: r.code, signal: r.signal, stdout: plain(r.stdout), stderr: plain(r.stderr), calls: w.calls().map(plain), record: existsSync(statusFile(w)) });
+    }
+    const [withRecord, without] = seen;
+    assert.deepEqual({ ...withRecord, record: undefined }, { ...without, record: undefined }, JSON.stringify(env));
+    assert.deepEqual([withRecord.record, without.record], [true, false]);
+  }
+});
+
+// ---- claude-plugin-installs-office T6 (E8, E6): where Claude Code's pazmo-office plugin carries the guides ----
+
+// osascript reads what Claude Code keeps (D12): macOS only.
+const DARWIN = process.platform === "darwin";
+const guideAsked = (which) => `docker exec pazmo-office pazmo-office team ${which} --guide`;
+const PLUGIN_REMOVED = (which, label) => `${label}는 Claude Code의 pazmo-office 플러그인에 있어 ~/.claude/skills/pazmo-hub-${which}에서 지웠습니다`;
+const PLUGIN_HAS = (label) => `${label}는 Claude Code의 pazmo-office 플러그인에 있습니다`;
+const BOTH_SHOWN = (which, label) => `${label}: 고친 안내가 ~/.claude/skills에 있어 두 안내가 함께 보입니다: ~/.claude/skills/pazmo-hub-${which}/SKILL.md`;
+const UPLOAD_LABEL = "claude용 허브 올리기 안내";
+const FINISH_LABEL = "claude용 결과 승인 안내";
+
+test("claude-plugin-installs-office T6, E8: on a Mac whose Claude Code has the pazmo-office plugin, 내 Mac 연결 puts no guide in ~/.claude/skills, removes the ones it put there before and keeps the one the person changed", { skip: !DARWIN }, async (t) => {
+  const w = world(t);
+  // Before the plugin the guides go in as they always have, and the person changes the result approval one.
+  const before = await w.run(script(), { env: READY });
+  assert.equal(before.code, 0, before.text);
+  const edited = join(guideDir(w, "finish"), "SKILL.md");
+  writeFileSync(edited, "# the PL's own finish guide\n");
+  claudePlugin(w.home);
+  writeFileSync(w.log, "");
+  const r = await w.run(script(), { env: READY });
+  assert.equal(r.code, 0, r.text);
+  assert.equal(existsSync(guideDir(w, "upload")), false, "ours is gone, its folder too");
+  assert.equal(readFileSync(edited, "utf8"), "# the PL's own finish guide\n");
+  assert.deepEqual(readdirSync(guideDir(w, "finish")).sort(), [".pazmo-managed", "SKILL.md"], "the person's stays as it was");
+  assert.ok(r.stdout.includes(`==> 내 Mac 연결\n${PLUGIN_REMOVED("upload", UPLOAD_LABEL)}\n${BOTH_SHOWN("finish", FINISH_LABEL)}\n`), r.stdout);
+  // The Office is not asked for a guide the plugin carries; the Mac connection is made as before.
+  assert.equal(w.docker().some((c) => c.endsWith(" --guide")), false);
+  assert.ok(w.docker().includes(exec(`mac connect --hub ${PUBLIC} --name Team-MacBook-Pro`)));
+  // Run again: nothing left to remove.
+  const again = await w.run(script(), { env: READY });
+  assert.equal(again.code, 0, again.text);
+  assert.ok(again.stdout.includes(`${PLUGIN_HAS(UPLOAD_LABEL)}\n${BOTH_SHOWN("finish", FINISH_LABEL)}\n`), again.stdout);
+  assert.deepEqual(readdirSync(join(w.home, ".claude", "skills")), ["pazmo-hub-finish"]);
+
+  // A Mac whose Claude Code never had the guides: none is made.
+  const fresh = world(t);
+  claudePlugin(fresh.home);
+  const f = await fresh.run(script(), { env: READY });
+  assert.equal(f.code, 0, f.text);
+  assert.equal(existsSync(join(fresh.home, ".claude", "skills")), false);
+  assert.ok(f.stdout.includes(`==> 내 Mac 연결\n${PLUGIN_HAS(UPLOAD_LABEL)}\n${PLUGIN_HAS(FINISH_LABEL)}\n`), f.stdout);
+
+  // A skills folder reached through a link is the person's: nothing is removed through it.
+  const linked = world(t);
+  const elsewhere = join(linked.root, "elsewhere");
+  mkdirSync(join(elsewhere, "pazmo-hub-upload"), { recursive: true });
+  const ours = "---\nname: pazmo-hub-upload\ndescription: test guide\n---\n# upload\n";
+  writeFileSync(join(elsewhere, "pazmo-hub-upload", "SKILL.md"), ours);
+  writeFileSync(join(elsewhere, "pazmo-hub-upload", ".pazmo-managed"), `${sha256(ours)}\n`);
+  mkdirSync(join(linked.home, ".claude"));
+  symlinkSync(elsewhere, join(linked.home, ".claude", "skills"));
+  claudePlugin(linked.home);
+  const l = await linked.run(script(), { env: READY });
+  assert.equal(l.code, 0, l.text);
+  assert.deepEqual(readdirSync(join(elsewhere, "pazmo-hub-upload")).sort(), [".pazmo-managed", "SKILL.md"]);
+  assert.ok(l.stdout.includes(`${BOTH_SHOWN("upload", UPLOAD_LABEL)}\n${PLUGIN_HAS(FINISH_LABEL)}\n`), l.stdout);
+});
+
+test("claude-plugin-installs-office T6, D12, Unchanged: the install line counts the plugin only as Claude Code keeps it turned on in every folder, with the guide in its copy; otherwise each guide goes in as it always has", { skip: !DARWIN }, async (t) => {
+  for (const { what, setup, counts } of PLUGIN_CASES) {
+    const w = world(t);
+    setup(w.home);
+    const r = await w.run(script(), { env: READY });
+    assert.equal(r.code, 0, `${what}: ${r.text}`);
+    for (const [which, label] of [["upload", UPLOAD_LABEL], ["finish", FINISH_LABEL]]) {
+      const plugin = counts.includes(`pazmo-hub-${which}`);
+      assert.equal(existsSync(join(guideDir(w, which), "SKILL.md")), !plugin, `${what}: ${which}`);
+      assert.equal(w.docker().includes(guideAsked(which)), !plugin, `${what}: ${which} asked of the Office`);
+      assert.ok(r.stdout.includes(plugin ? PLUGIN_HAS(label) : `${label}를 ~/.claude/skills/pazmo-hub-${which}에 두었습니다`), `${what}: ${r.stdout}`);
+    }
+  }
+});
+
+test("claude-plugin-installs-office T6, E8: at login, on a Mac whose Claude Code has the plugin, the start script removes the guides put in ~/.claude/skills before, keeps the person's, and asks neither the Office nor the hub for them", { skip: !DARWIN }, async (t) => {
+  const w = await installed(t);
+  const edited = join(guideDir(w, "finish"), "SKILL.md");
+  writeFileSync(edited, "# the PL's own finish guide\n");
+  claudePlugin(w.home);
+  const r = await login(w, ON_AT_LOGIN);
+  assert.equal(r.code, 0, r.log);
+  assert.equal(existsSync(guideDir(w, "upload")), false);
+  assert.equal(readFileSync(edited, "utf8"), "# the PL's own finish guide\n");
+  assert.ok(r.log.includes(`${PLUGIN_REMOVED("upload", UPLOAD_LABEL)}\n${BOTH_SHOWN("finish", FINISH_LABEL)}\n`), r.log);
+  // Settled for the image at the first look: said once in the half hour, and never asked of the Office or the hub.
+  assert.equal(r.log.split(UPLOAD_LABEL).length - 1, 1, r.log);
+  assert.equal(r.log.split(FINISH_LABEL).length - 1, 1, r.log);
+  assert.equal(w.docker().some((c) => c.endsWith(" --guide")), false);
+  assert.deepEqual(records(w).filter((l) => l.includes("claude/skills")), []);
 });

@@ -1,0 +1,146 @@
+{
+  "story": "docs/stories/claude-plugin-installs-office.md",
+  "base": "6382c15ba8f57b97f06906527f3382f00b714497",
+  "examples": {
+    "E1": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E2": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E3": {
+      "status": "passed",
+      "rounds": 1
+    },
+    "E4": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E5": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E6": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E7": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E8": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E9": {
+      "status": "passed",
+      "rounds": 1
+    }
+  },
+  "tasks": [
+    {
+      "id": "T1",
+      "title": "The hub tells a connected Mac its member's four setup checks (Mac token, read only), and the Mac command `~/.pazmo/bin/pazmo-office mac status` shows those four rows and the Office version line in Korean, as /mac does",
+      "serves": [
+        "E2",
+        "E5",
+        "E9"
+      ],
+      "status": "passed",
+      "commits": [
+        "818b9cd"
+      ],
+      "note": "Final QA: E2, E5, E9 passed on the QA Hub (8dd8f3d)."
+    },
+    {
+      "id": "T2",
+      "title": "The install line leaves a step record (~/.pazmo/install-status: the step it is on or stopped at, done or stopped, the one-line reason; never a token, code or invite link) while its terminal output and step names stay exactly as today",
+      "serves": [
+        "E3",
+        "E6",
+        "Unchanged"
+      ],
+      "status": "passed",
+      "commits": [
+        "518e222"
+      ],
+      "note": null
+    },
+    {
+      "id": "T3",
+      "title": "The marketplace pazmo-agent-office and the plugin pazmo-office in this repo, with the install skill and its launcher: checks Apple Silicon, Homebrew and the hub's install line, opens a new Terminal window running that install line (a QA-only stand-in for the window), then reads mac status or the step record and says what passed, what stopped and how to fix it, restarting only on the person's yes",
+      "serves": [
+        "E2",
+        "E3",
+        "E4",
+        "E5",
+        "E6"
+      ],
+      "status": "passed",
+      "commits": [
+        "b44213e",
+        "6771c7d",
+        "8dd8f3d"
+      ],
+      "note": "QA 1 (E2-E5): E3, E4 passed; E2, E5 not run (QA Hub needs the person's oc login --web to deploy this branch). Seen: Claude adds a sentence of its own after the launcher's fixed words (skill says to say them as they are and stop). Final QA: E2, E5 passed on the QA Hub (8dd8f3d); E3 failed once (Claude reworded the launch line), fixed in 8dd8f3d, then passed."
+    },
+    {
+      "id": "T4",
+      "title": "/mac shows the 'Claude Code로 설치하기' section under today's install line: the two plugin install commands and the sentence for Claude, each with a copy button",
+      "serves": [
+        "E1",
+        "Unchanged"
+      ],
+      "status": "passed",
+      "commits": [
+        "6301ee1"
+      ],
+      "note": "QA (E1): passed, script 12/12 and the 복사 clicks in the browser pane (clipboard refused there; the select fallback ran). A person clicks the new 복사 in a real browser at the final review."
+    },
+    {
+      "id": "T5",
+      "title": "The invite link page shows the '함께 보낼 말' line with the hub's sentence for Claude Code and a copy button",
+      "serves": [
+        "E7",
+        "Unchanged"
+      ],
+      "status": "passed",
+      "commits": [
+        "6652ee4"
+      ],
+      "note": "QA (E7): passed, script 8/8 and the browser pane (clipboard-write denied there; the select fallback ran). A person clicks 복사 in a real browser at the final review."
+    },
+    {
+      "id": "T6",
+      "title": "The plugin carries the hub upload and result approval guides (following the Mac command's --guide output, so they match the hub's version); on a Mac with the plugin the install line and the login refresh put no guides in ~/.claude/skills, remove the unedited ones they put there before, keep an edited one and the plugin says so",
+      "serves": [
+        "E8",
+        "E6",
+        "Unchanged"
+      ],
+      "status": "passed",
+      "commits": [
+        "e612153",
+        "d625899"
+      ],
+      "note": "QA (E8): passed on the QA Hub deployed from b2815c8, 34 PASS. Stand-ins: plugin from this checkout as the marketplace, qa-fake-terminal, scripted 이 Mac 허용. The same run showed the four rows 통과 and the /mac sentence after a full install (E2 evidence, not its formal run)."
+    },
+    {
+      "id": "T7",
+      "title": "Office management by chat: the plugin's skill for 'Office 상태 봐줘', 'Office 다시 켜줘' and '이 Mac 연결 해제해줘' (asks once before disconnecting), and the Mac command's `mac restart`",
+      "serves": [
+        "E9",
+        "E6"
+      ],
+      "status": "passed",
+      "commits": [
+        "90d0894",
+        "062658f",
+        "6771c7d"
+      ],
+      "note": "QA (E6, E9): passed on the QA Hub running 367a227, 69 PASS. Not run: the Claude login code and GitHub one-time code part of E6 (QA uses token files, so no code is made). Seen: Claude rewords the launcher's first line (켭니다 → 켰습니다). Final QA: the runner fixed E9's disconnect wording (062658f); E9 passed again on the QA Hub (8dd8f3d)."
+    }
+  ]
+}
