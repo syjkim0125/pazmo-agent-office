@@ -175,10 +175,16 @@ async function storyRoute(store: HubStore, board: StoryBoard, plans: PlanBoard |
     }
     case "GET /api/link/story/projects":
       // On a Hub with kit plans, `canPlan`: the member may start a kit plan in the project (every repo theirs, E3). Its
-      // absence tells a command that the Hub cannot start one from a Mac.
+      // absence tells a command that the Hub cannot start one from a Mac. `trackerIssue` (tracker-records-kit-plans T8,
+      // S3): a plan the member starts now may attach to an existing tracker issue (their 작업 기록 on, a tracker server
+      // on the Hub); its absence tells `team plan start --issue` that the Hub cannot.
       return {
         projects: kitPlans
-          ? board.projects(link).map((p) => ({ ...p, canPlan: board.ownsProject(link.member.id, p.id) }))
+          ? board.projects(link).map((p) => ({
+              ...p,
+              canPlan: board.ownsProject(link.member.id, p.id),
+              trackerIssue: kitPlans.tracker.wouldRecord(link.member.id),
+            }))
           : board.projects(link),
       };
     case "GET /api/link/story/stories": return { stories: board.stories(link, query(url, "projectId")) };
@@ -283,7 +289,7 @@ async function storyRoute(store: HubStore, board: StoryBoard, plans: PlanBoard |
     case "POST /api/link/story/kit-plan-start": {
       // The Mac rule comes before any field: the kit plan board checks the fields' types itself, never coerced.
       const started = (kitPlans ?? noRoute()).startFromMac(link, store.currentMac(link.member.id), {
-        projectId: body.projectId, title: body.title, intent: body.intent, direct: body.direct,
+        projectId: body.projectId, title: body.title, intent: body.intent, direct: body.direct, trackerIssue: body.trackerIssue,
       });
       return { ...started, path: `/plans/${started.planId}` };
     }

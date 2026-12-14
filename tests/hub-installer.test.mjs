@@ -1584,6 +1584,32 @@ test("mac-upload-starts-kit-plan T3: team plan refuses before sending anything: 
   }
 });
 
+test("tracker-records-kit-plans T8, S3: team plan start takes --issue and hands it to the Office as it came; no other action takes it, nor twice or without its value", async (t) => {
+  const w = await installed(t);
+  const file = join(w.root, "words.md");
+  writeFileSync(file, "x\n");
+  const answer = '{"planId":"p-1","trackerIssue":"EEVEE-77"}';
+  const r = await command(w, ["team", "plan", "start", "--title", "쿠폰 발급", "--issue", "EEVEE-77", "--text", file], { ...ON, FAKE_EXEC_OUT: answer });
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.stdout, `${answer}\n`);
+  assert.deepEqual(w.docker().slice(1), [`${PLAN} start --title 쿠폰 발급 --issue EEVEE-77`]);
+  // The Office checks the key (tests/team-kit-plan.test.mjs): what claude gives goes on as it came.
+  const odd = await command(w, ["team", "plan", "start", "--issue", "EEVEE 77", "--title", "x", "--text", file], { ...ON, FAKE_EXEC_OUT: answer });
+  assert.equal(odd.code, 0, odd.text);
+  assert.deepEqual(w.docker().slice(1), [`${PLAN} start --issue EEVEE 77 --title x`]);
+  for (const args of [
+    ["team", "plan", "start", "--title", "x", "--issue"],
+    ["team", "plan", "start", "--title", "x", "--issue", ""],
+    ["team", "plan", "start", "--issue", "A-1", "--issue", "A-2"],
+    ["team", "plan", "status", "--issue", "A-1"],
+    ["team", "plan", "answer", "--share", "s", "--turn", "1", "--issue", "A-1"],
+  ]) {
+    const usage = await command(w, args, ON);
+    assert.equal(usage.code, 2, args.join(" "));
+    assert.match(usage.stderr, /team plan start --title <제목> --text <파일 또는 -> \[--project <프로젝트 이름 또는 id>\] \[--direct\] \[--issue <기존 트래커 이슈 키>\]/);
+  }
+});
+
 // ---- mac-upload-starts-kit-plan T5 (S5, E9): at login the Office's own files for this Mac ----
 
 const NAMES = { name: "pazmo-office", launchctl: "launchctl" };

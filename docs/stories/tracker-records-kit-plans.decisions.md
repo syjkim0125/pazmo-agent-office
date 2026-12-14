@@ -213,6 +213,22 @@ D25. A share's work time is the sum, on the Office that ran its current kit sess
 - To reverse: cheap
 - Kept true by: tests/team-kit-session.test.mjs "tracker-records-kit-plans T7, E5, H1…", tests/team-kit-lane.test.mjs "tracker-records-kit-plans T7, E5…", tests/hub-kit-records.test.mjs "E5: the executor records its merge once…", "tracker-records-kit-plans T7, E5…"
 
+D26. 기존 트래커 이슈 (S3, E6) takes a key of ASCII letters, digits, `-` and `_`, starting with a letter or digit, up to 100 characters (trimmed; empty is none), the same on the web's 새 Story field and `team plan start --issue <key>`; it is stored in `hub_kit_plans.tracker_issue` (and the `created` event) when the plan is made, and taken only while that plan would have records (the PL's 작업 기록 on, a tracker server on the Hub), else refused     Status: proposed
+- Chosen: the web field after 직접 수행 (label `기존 트래커 이슈 (선택)`, placeholder `예: EEVEE-77`), shown only while the plan would have records, or after a refused send that carried a value; a bad key is refused with `기존 트래커 이슈는 EEVEE-77처럼 영문자, 숫자, -, _로 100자까지 적거나 비워 두세요.`, a key while the plan would not record with `작업 기록이 꺼져 있거나 허브에 트래커 MCP 서버가 없어 기존 트래커 이슈에 붙일 수 없습니다. …`, the typed values kept. On the Mac the key is checked before anything is sent; the link's project list says `trackerIssue` (whether a plan may attach now), and a Hub without it refuses `--issue` (`PLAN_HUB_OLD`) rather than start a plan with a new Story; the issue is part of the Mac request's resend key only when given (a request without one keys as before).
+- Instead of: any non-space text up to 200 (the records' TRACKER_KEY: lets a URL or `owner/repo#12` through, which a recording claude may read as something to open); keeping the key silently on a plan that will not record (the PL would think it attached); checking that the issue exists when the plan is made (the Hub knows no tracker; the start record fails with the tracker's reason and is retried, D13).
+- Because: S3, E6 ("EEVEE-77에 붙여서 허브에 올려줘"), the plan's Why (tracker-neutral) and Unchanged (the form of a PL who is off, or on a Hub without a server).
+- You would notice it is wrong if: a team's tracker keys hold other characters (`#`, `/`, `.`) and are refused, or a PL who turns 작업 기록 on with the 새 Story page open does not see the field until they reload it.
+- To reverse: cheap
+- Kept true by: tests/hub-kit-plan-store.test.mjs "tracker-records-kit-plans T8, S3, E6…", "tracker-records-kit-plans T8: link API…", tests/hub-kit-plan-pages.test.mjs "tracker-records-kit-plans T8, S3, E6…", tests/team-kit-plan.test.mjs "tracker-records-kit-plans T8, S3, E6…", tests/hub-installer.test.mjs "tracker-records-kit-plans T8, S3…"
+
+D27. A plan attached to an existing issue names it in its head from the start: before 이대로 시작 (while it would record) `트래커: <key> · 이대로 시작하면 새 Story 없이 이 이슈 아래에 레포 몫마다 Task를 붙입니다.`, after it `트래커: <key> · <the start record's line>` until the Tasks are made, then `트래커: <key>` as T4's line     Status: proposed
+- Chosen: the PL's own key shown at once (bold text, as D12), the start record's state beside it.
+- Instead of: T4's line unchanged (`트래커: 기록 전: 기획 시작` until the record is done: the PL cannot check on the confirm screen which issue the Tasks will go under).
+- Because: E6 (`트래커: EEVEE-77` in the head) and the quality bar's states (기록 전, 기록됨, 기록하지 못함 each visible).
+- You would notice it is wrong if: a person reads `트래커: EEVEE-77` before the record as a sign the Tasks are already in the tracker.
+- To reverse: cheap
+- Kept true by: tests/hub-kit-plan-pages.test.mjs "tracker-records-kit-plans T8, S3, E6…"
+
 ## Flags
 
 F1. Company certificate for the tracker MCP container (from T3)

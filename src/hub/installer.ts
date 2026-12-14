@@ -479,7 +479,7 @@ usage() {
   echo "        ~/.pazmo/bin/pazmo-office mac status | restart" >&2
   echo "        ~/.pazmo/bin/pazmo-office team upload --story <Story.md> --tasks <tasks.json> [--project <프로젝트 이름 또는 id>]" >&2
   echo "        ~/.pazmo/bin/pazmo-office team finish --story <Story 번호>" >&2
-  echo "        ~/.pazmo/bin/pazmo-office team plan start --title <제목> --text <파일 또는 -> [--project <프로젝트 이름 또는 id>] [--direct]" >&2
+  echo "        ~/.pazmo/bin/pazmo-office team plan start --title <제목> --text <파일 또는 -> [--project <프로젝트 이름 또는 id>] [--direct] [--issue <기존 트래커 이슈 키>]" >&2
   echo "        ~/.pazmo/bin/pazmo-office team plan projects | team plan status" >&2
   echo "        ~/.pazmo/bin/pazmo-office team plan answer --share <shareId> --turn <turn> --text <파일 또는 ->" >&2
   echo "        ~/.pazmo/bin/pazmo-office team plan approve --share <shareId> --turn <turn> --hash <계획 hash>" >&2
@@ -623,7 +623,7 @@ team_plan() {
   fi
   ACTION="\${1:-}"
   case "$ACTION" in
-    start) TAKES=" --title --project --text " ;;
+    start) TAKES=" --title --project --issue --text " ;;
     projects | status) TAKES=" " ;;
     answer) TAKES=" --share --turn --text " ;;
     approve) TAKES=" --share --turn --hash " ;;

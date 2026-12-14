@@ -477,7 +477,8 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
           if ((m = new RegExp(`^/projects/${ID}/new-story$`).exec(path))) {
             const project = projectOf(m[1]);
             if (!board.ownsProject(me.id, project.id)) throw new HubError("FORBIDDEN", 403, NEW_STORY_FORBIDDEN);
-            if (c.kitPlans) return html(res, 200, kitPlanPages.newKitStoryPage(me, s.csrf, project, chrome(), { kit: c.kit?.line() }));
+            if (c.kitPlans)
+              return html(res, 200, kitPlanPages.newKitStoryPage(me, s.csrf, project, chrome(), { kit: c.kit?.line(), asksIssue: c.kitPlans.tracker.wouldRecord(me.id) }));
             return html(res, 200, planPages.newStoryPage(me, s.csrf, project, chrome(), { kit: c.kit?.line() }));
           }
           if ((m = new RegExp(`^/plans/${ID}$`).exec(path)) && c.kitPlans?.has(m[1]))
@@ -754,14 +755,21 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
           return redirect(res, `/board?project=${encodeURIComponent(made)}`);
         }
         if ((m = new RegExp(`^/projects/${ID}/plans$`).exec(path)) && c.kitPlans) {
-          // E1, E6, D6: a kit plan; 직접 수행 is the switch, and there is no risk to choose.
-          const values = { title: f("title"), intent: f("intent"), direct: f("direct") === "on" };
+          // E1, E6, D6: a kit plan; 직접 수행 is the switch, and there is no risk to choose. tracker-records-kit-plans
+          // S3 (T8): the existing tracker issue, empty for none (also from a form that did not show the field).
+          const values = { title: f("title"), intent: f("intent"), direct: f("direct") === "on", trackerIssue: f("tracker_issue") };
           try {
             return redirect(res, `/plans/${c.kitPlans.createPlan(me, { projectId: m[1], ...values }).planId}`);
           } catch (error) {
             // A mistake in what was typed, or no kit yet: the form with the typed values, never lost.
             if (!(error instanceof HubError && (error.code === "INVALID" || error.code === "NO_KIT"))) throw error;
-            return html(res, error.status, kitPlanPages.newKitStoryPage(me, s.csrf, projectOf(m[1]), chrome(), { error: error.message, values, kit: c.kit?.line() }));
+            return html(
+              res,
+              error.status,
+              kitPlanPages.newKitStoryPage(me, s.csrf, projectOf(m[1]), chrome(), {
+                error: error.message, values, kit: c.kit?.line(), asksIssue: c.kitPlans.tracker.wouldRecord(me.id),
+              }),
+            );
           }
         }
         if ((m = new RegExp(`^/plans/${ID}/(confirm|retry|cancel)$`).exec(path)) && c.kitPlans?.has(m[1])) {

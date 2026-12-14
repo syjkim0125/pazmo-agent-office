@@ -222,20 +222,31 @@ export function kitRecordLine(r: KitRecordView, what: string, plan = false): str
 }
 
 /**
+ * tracker-records-kit-plans T8 (S3, E6): the optional 기존 트래커 이슈 field of 새 Story, after the existing fields.
+ * Shown while a plan started now would have records (`asksIssue`: the PL's 작업 기록 on, a tracker server on the Hub),
+ * and after a refused send that carried a value, so what was typed is never lost.
+ */
+const trackerIssueField = (value: string) =>
+  `<label for="tracker-issue">기존 트래커 이슈 <span class="muted">(선택)</span></label><p class="muted hint" id="tracker-issue-hint">${esc("적으면 트래커에 새 Story를 만들지 않고, 이 이슈 아래에 레포 몫마다 Task를 붙입니다. 비워 두면 새 Story를 만듭니다.")}</p><input id="tracker-issue" name="tracker_issue" maxlength="100" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="예: EEVEE-77" aria-describedby="tracker-issue-hint" value="${esc(value)}">`;
+
+/**
  * The new Story page of a Hub with kit plans (E1, D6): the kit line, the title, what the PL wants and the 직접 수행
- * switch, off unless the PL turned it on before a refused send. No risk choice: the kit sizes the work.
+ * switch, off unless the PL turned it on before a refused send. No risk choice: the kit sizes the work. `asksIssue`:
+ * the 기존 트래커 이슈 field (tracker-records-kit-plans T8).
  */
 export function newKitStoryPage(
   me: Member,
   csrf: string,
   project: ProjectView,
   chrome: Chrome,
-  o: { error?: string; values?: { title: string; intent: string; direct: boolean }; kit?: KitLine } = {},
+  o: { error?: string; values?: { title: string; intent: string; direct: boolean; trackerIssue?: string }; kit?: KitLine; asksIssue?: boolean } = {},
 ): string {
   const v = o.values ?? { title: "", intent: "", direct: false };
+  const issue = v.trackerIssue ?? "";
+  const issueField = o.asksIssue || issue.trim() ? trackerIssueField(issue) : "";
   const repos = project.repos.map((r) => `${esc(r.name)} (${esc(r.baseBranch)})`).join(", ");
   // The newline after <textarea> is dropped by the parser, so a typed text that starts with one keeps it.
-  const form = `<form method="post" action="/projects/${esc(project.id)}/plans">${csrfField(csrf)}<label>제목 <span class="muted">(${PLAN_LIMITS.titleMax}자까지)</span><input name="title" required maxlength="${PLAN_LIMITS.titleMax}" value="${esc(v.title)}"></label><label for="intent">하고 싶은 일</label><p class="muted hint"><span id="intent-hint">평소 말로 적으세요.</span>${info("info-plan", "하고 싶은 일 설명", "기획 문서를 붙여 넣어도 됩니다. 64KB, 한글 약 2만 자까지 적을 수 있습니다.")}</p><textarea id="intent" name="intent" rows="14" required aria-describedby="intent-hint" placeholder="예: 쿠폰이 만료되기 전에 회원에게 알림을 보내고 싶어요.">\n${esc(v.intent)}</textarea><div class="switchrow"><label><input type="checkbox" role="switch" name="direct" value="on" aria-describedby="direct-hint"${v.direct ? " checked" : ""}> 직접 수행</label><p class="muted hint" id="direct-hint">${esc(DIRECT_HINT)}</p></div><p>${lns("<b>다음에 일어나는 일</b> 내 Office의 AI가 레포를 읽고 레포 나누기를 제안합니다.", "확인하고 [이대로 시작]을 누르면 레포마다 kit 세션이 차례로 돕니다.", "그동안 이 화면을 닫아도 됩니다.")}</p><div class="row"><button>기획 시작</button></div></form>`;
+  const form = `<form method="post" action="/projects/${esc(project.id)}/plans">${csrfField(csrf)}<label>제목 <span class="muted">(${PLAN_LIMITS.titleMax}자까지)</span><input name="title" required maxlength="${PLAN_LIMITS.titleMax}" value="${esc(v.title)}"></label><label for="intent">하고 싶은 일</label><p class="muted hint"><span id="intent-hint">평소 말로 적으세요.</span>${info("info-plan", "하고 싶은 일 설명", "기획 문서를 붙여 넣어도 됩니다. 64KB, 한글 약 2만 자까지 적을 수 있습니다.")}</p><textarea id="intent" name="intent" rows="14" required aria-describedby="intent-hint" placeholder="예: 쿠폰이 만료되기 전에 회원에게 알림을 보내고 싶어요.">\n${esc(v.intent)}</textarea><div class="switchrow"><label><input type="checkbox" role="switch" name="direct" value="on" aria-describedby="direct-hint"${v.direct ? " checked" : ""}> 직접 수행</label><p class="muted hint" id="direct-hint">${esc(DIRECT_HINT)}</p></div>${issueField}<p>${lns("<b>다음에 일어나는 일</b> 내 Office의 AI가 레포를 읽고 레포 나누기를 제안합니다.", "확인하고 [이대로 시작]을 누르면 레포마다 kit 세션이 차례로 돕니다.", "그동안 이 화면을 닫아도 됩니다.")}</p><div class="row"><button>기획 시작</button></div></form>`;
   return layout("새 Story", me, `<section><p class="muted"><a href="/board">${esc(project.name)}</a> · 레포: ${repos}</p><h1>새 Story</h1>${stepsList(KIT_STEPS, 0)}${o.kit ? kitLines(o.kit) : ""}${alertLine(o.error)}${form}</section>`, chrome);
 }
 
@@ -308,13 +319,23 @@ export function kitPlanPage(
   }
   // S1, E3, E6: the Story's key (tracker-records-kit-plans D12: the tracker gives keys, shown as text), or how its
   // record stands; none for a plan without records (E7).
+  // T8 (S3, E6): a plan attached to an existing issue names it from the start, its start record's line beside it until
+  // the Tasks are under it; before 이대로 시작, while the plan would have records, what 이대로 시작 will do with it.
   const t = v.tracker;
+  const issue = v.trackerIssue;
+  const storyLine = (key: string, more: string) => `<p class="wrap">트래커: <b>${esc(key)}</b>${more ? ` · ${esc(more)}` : ""}</p>`;
   const planTracker = t
     ? [
-        `<p class="wrap">트래커: ${t.story !== null ? `<b>${esc(t.story)}</b>` : esc(kitRecordLine(t.started, "기획 시작", true))}</p>`,
+        t.story !== null
+          ? storyLine(t.story, "")
+          : issue !== null
+            ? storyLine(issue, kitRecordLine(t.started, "기획 시작", true))
+            : `<p class="wrap">트래커: ${esc(kitRecordLine(t.started, "기획 시작", true))}</p>`,
         t.done && t.done.state !== "pending" ? `<p class="wrap">${esc(kitRecordLine(t.done, "완료", true))}</p>` : "",
       ].join("")
-    : "";
+    : issue !== null && v.asksEstimate && (v.state === "splitting" || v.state === "proposed")
+      ? storyLine(issue, "이대로 시작하면 새 Story 없이 이 이슈 아래에 레포 몫마다 Task를 붙입니다.")
+      : "";
   const head = `<section class="head"><p class="muted"><a href="/board">${esc(v.project.name)}</a> · 새 Story</p><h1>${esc(v.title)}</h1><p class="muted wrap">PL ${esc(v.pl.name)} · kit ${esc(v.kit.version)}${v.direct ? " · 직접 수행" : ""}${v.macName === null ? "" : ` · Mac ${esc(v.macName)}의 claude에서 시작`}</p>${stepsList(KIT_STEPS, step)}<p>${tonePill(planTone(v), kitPlanStateLabel(v.state, v.leased))} ${say(stateText)}</p>${macLine ? `<p>${say(macLine)}</p>` : ""}${planTracker}${alertLine(o.error)}<p class="muted"><a class="refresh" href="${esc(base)}">새로 고침</a><span class="live-note">저절로 업데이트</span></p></section>`;
 
   // ---- The repo split: Office work, its failure, the proposal to confirm.

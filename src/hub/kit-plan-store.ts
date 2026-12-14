@@ -37,7 +37,7 @@ import { HubError, MAC_OFFLINE_MS, type Link, type Member } from "./store.ts";
 import { DONE_SHOWN_MS, NOT_YOUR_MAC_MESSAGE, type Actor, type StoryBoard } from "./story-store.ts";
 import { isObject } from "./story-protocol.ts";
 import { KitTrackerRecords, type KitPlanTracker } from "./kit-tracker-records.ts";
-import type { KitRecordLease } from "./tracker-protocol.ts";
+import { EXISTING_ISSUE_INVALID, EXISTING_ISSUE_OFF, existingIssueOf, type KitRecordLease } from "./tracker-protocol.ts";
 
 /** The kit new plans start on: `HubKit` in the Hub, a fake in tests. */
 export type KitSource = { current(): { version: string; commit: string } | null };
@@ -170,6 +170,11 @@ export type KitPlanView = {
    * estimate) only while the plan's PL has 작업 기록 on on a Hub with a tracker server: the plan would have records.
    */
   asksEstimate: boolean;
+  /**
+   * tracker-records-kit-plans T8 (S3, E6): the existing issue the PL attached the plan to at 새 Story (the web field or
+   * `team plan start --issue`): its records put the Tasks under it and make no Story. Null for none.
+   */
+  trackerIssue: string | null;
   /** The project's repos now, each with the executor it would get: what the split form offers. */
   choices: KitChoice[];
   shares: KitShareView[];
@@ -245,6 +250,8 @@ type PlanRow = {
   leased_at: number | null;
   heartbeat_at: number | null;
   holder: string | null;
+  /** tracker-records-kit-plans T8 (S3): the existing issue the PL attached the plan to, or null. */
+  tracker_issue: string | null;
   created_at: number;
   updated_at: number;
 };
@@ -348,7 +355,9 @@ const PLAN_SELECT = `SELECT p.*,j.name project_name,m.name pl_name,k.mac_name FR
   JOIN hub_projects j ON j.id=p.project_id JOIN hub_members m ON m.id=p.pl_member_id LEFT JOIN hub_kit_plan_macs k ON k.plan_id=p.id`;
 type NamedPlanRow = PlanRow & { project_name: string; pl_name: string; mac_name: string | null };
 /** A new plan's fields, as the web's 새 Story and the Office's link send them; each is checked, never coerced. */
-type PlanInput = { projectId: unknown; title: unknown; intent: unknown; direct: unknown };
+type PlanInput = { projectId: unknown; title: unknown; intent: unknown; direct: unknown; trackerIssue?: unknown };
+/** A new plan's fields once checked; `trackerIssue`: the existing issue to attach to (S3, T8), or null. */
+type CheckedPlan = { projectId: string; title: string; intent: string; direct: boolean; trackerIssue: string | null };
 /** The accepted shares of plan `plan` (an SQL term) whose merge failed (F7): the PL retries them from the plan page, even after the plan is done. */
 const mergeFailedIn = (plan: string) =>
   `SELECT s.repo_name FROM hub_kit_shares s WHERE s.plan_id=${plan} AND s.stage='accepted' AND json_extract(s.merge,'$.state')='failed'`;
@@ -809,9 +818,9 @@ export class KitPlanBoard {
   /**
    * The PL's new Story (E1, E2). Only a member who owns every repo of the project may start one, as before. The plan
    * keeps the kit the Hub runs now for all its shares (D15); with no accepted kit yet it cannot start. `direct` is
-   * 직접 수행 (E6). The PL's Office then proposes the split.
+   * 직접 수행 (E6). The PL's Office then proposes the split. `trackerIssue`: tracker-records-kit-plans S3 (T8).
    */
-  createPlan(member: Member, input: { projectId: string; title: string; intent: string; direct: boolean }): { planId: string } {
+  createPlan(member: Member, input: { projectId: string; title: string; intent: string; direct: boolean; trackerIssue?: string }): { planId: string } {
     return transaction(this.#db, () => ({ planId: this.#insertPlan(member, this.#planInput(member, input), { source: "web" }) }));
   }
 
@@ -827,7 +836,8 @@ export class KitPlanBoard {
     return transaction(this.#db, () => {
       const current = this.#currentMac(l, mac);
       const p = this.#planInput(l.member, input);
-      const requestHash = sha256(JSON.stringify([p.projectId, p.title, p.intent, p.direct]));
+      // An existing issue (T8) is part of the request; a request without one keys as before.
+      const requestHash = sha256(JSON.stringify([p.projectId, p.title, p.intent, p.direct, ...(p.trackerIssue ? [p.trackerIssue] : [])]));
       const prior = this.#get<{ id: string; title: string }>(
         `SELECT p.id,p.title FROM hub_kit_plans p JOIN hub_kit_plan_macs k ON k.plan_id=p.id
          WHERE p.pl_member_id=? AND k.request_hash=? AND p.state<>'cancelled' ORDER BY p.created_at DESC,p.id LIMIT 1`,
@@ -844,9 +854,10 @@ export class KitPlanBoard {
   }
   /**
    * A new plan's fields as 새 Story checks them: the project, the member owning every repo of it (as before), the title,
-   * the text and 직접 수행 (E6).
+   * the text and 직접 수행 (E6), and the existing tracker issue (tracker-records-kit-plans S3, T8): a key of letters,
+   * digits, `-` and `_`, taken only when the plan would have records (the PL's 작업 기록 on, a tracker server on the Hub).
    */
-  #planInput(member: Member, input: PlanInput): { projectId: string; title: string; intent: string; direct: boolean } {
+  #planInput(member: Member, input: PlanInput): CheckedPlan {
     const project =
       typeof input?.projectId === "string" ? this.#get<{ id: string }>("SELECT id FROM hub_projects WHERE id=?", input.projectId) : undefined;
     if (!project) fail("NOT_FOUND", 404, "프로젝트를 찾을 수 없습니다.");
@@ -859,23 +870,28 @@ export class KitPlanBoard {
     if (intent.includes("\u0000")) invalid("하고 싶은 일에 쓸 수 없는 글자가 들어 있습니다.");
     if (bytes(intent) > L.intentBytes) invalid(MESSAGES.intentBytes);
     if (typeof input.direct !== "boolean") invalid("직접 수행을 켜거나 끄세요.");
-    return { projectId: project.id, title, intent, direct: input.direct as boolean };
+    const trackerIssue = existingIssueOf(input.trackerIssue);
+    if (trackerIssue === undefined) invalid(EXISTING_ISSUE_INVALID);
+    if (trackerIssue && !this.tracker.wouldRecord(member.id)) invalid(EXISTING_ISSUE_OFF);
+    return { projectId: project.id, title, intent, direct: input.direct as boolean, trackerIssue: trackerIssue ?? null };
   }
   /**
    * The plan on the kit the Hub runs now (D15), waiting for the PL's Office to propose the split; with no accepted kit
    * yet it cannot start. Its `created` event says where it started (`source` web or mac, and the Mac's name).
    */
-  #insertPlan(member: Member, p: { projectId: string; title: string; intent: string; direct: boolean }, source: { source: "web" } | { source: "mac"; mac: string }): string {
+  #insertPlan(member: Member, p: CheckedPlan, source: { source: "web" } | { source: "mac"; mac: string }): string {
     const kit = this.#kit.current();
     if (!kit) fail("NO_KIT", 409, MESSAGES.noKit);
     const id = randomUUID();
     const now = this.#now();
     this.#run(
-      `INSERT INTO hub_kit_plans(id,project_id,pl_member_id,title,intent,direct,kit_version,kit_commit,state,revision,created_at,updated_at)
-       VALUES (?,?,?,?,?,?,?,?,'splitting',1,?,?)`,
-      id, p.projectId, member.id, p.title, p.intent, p.direct ? 1 : 0, kit.version, kit.commit, now, now,
+      `INSERT INTO hub_kit_plans(id,project_id,pl_member_id,title,intent,direct,kit_version,kit_commit,state,revision,tracker_issue,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,'splitting',1,?,?,?)`,
+      id, p.projectId, member.id, p.title, p.intent, p.direct ? 1 : 0, kit.version, kit.commit, p.trackerIssue, now, now,
     );
-    this.#event(id, null, member.id, "created", JSON.stringify({ direct: p.direct, kitVersion: kit.version, kitCommit: kit.commit, ...source }));
+    this.#event(id, null, member.id, "created", JSON.stringify({
+      direct: p.direct, kitVersion: kit.version, kitCommit: kit.commit, ...source, ...(p.trackerIssue ? { trackerIssue: p.trackerIssue } : {}),
+    }));
     return id;
   }
   /** Whether the PL's claude started the plan from a Mac (mac-upload-starts-kit-plan). */
@@ -1255,6 +1271,7 @@ export class KitPlanBoard {
       revision: row.revision,
       proposal: parsed<KitSplitShare[]>(row.proposal),
       asksEstimate: this.tracker.wouldRecord(row.pl_member_id),
+      trackerIssue: row.tracker_issue ?? null,
       choices: this.#projectRepos(row.project_id).map((repo) => {
         const { pool } = this.#pick(row, repo.id, null);
         return { repo, executor: pool.next ?? this.#nameFirst(row, repo.id), pool };

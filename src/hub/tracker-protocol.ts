@@ -104,6 +104,26 @@ export const kitRecordRetryAfter = (attempts: number): number =>
 /** An issue key or id as trackers give them (T3's KEY): Jira `ABC-12`, Linear `ENG-3`, a Notion page id. */
 export const TRACKER_KEY = /^[^\s\u0000-\u001f\u007f]{1,200}$/;
 
+/**
+ * S3, E6 (T8): the existing issue a new plan attaches to, as the PL types it on the web's 새 Story or gives `team plan
+ * start --issue`. Tracker-neutral: letters, digits, `-` and `_` (Jira `EEVEE-77`, Linear `ENG-3`, a bare number, a
+ * Notion page id), starting with a letter or digit; never a space, a URL or markup. Within TRACKER_KEY, which the
+ * records check it by.
+ */
+export const EXISTING_ISSUE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/;
+export const EXISTING_ISSUE_INVALID = "기존 트래커 이슈는 EEVEE-77처럼 영문자, 숫자, -, _로 100자까지 적거나 비워 두세요.";
+/** S3: a plan attaches to an existing issue only when it would have records (its PL has 작업 기록 on, the Hub a server). */
+export const EXISTING_ISSUE_OFF =
+  "작업 기록이 꺼져 있거나 허브에 트래커 MCP 서버가 없어 기존 트래커 이슈에 붙일 수 없습니다. 작업 기록 연동 페이지에서 작업 기록을 켠 뒤 다시 시작하거나, 기존 트래커 이슈 없이 시작하세요.";
+/** The existing issue as given, trimmed: null for none (absent, null or empty), undefined when it is not one. */
+export function existingIssueOf(v: unknown): string | null | undefined {
+  if (v === undefined || v === null) return null;
+  if (typeof v !== "string") return undefined;
+  const t = v.trim();
+  if (!t) return null;
+  return EXISTING_ISSUE.test(t) ? t : undefined;
+}
+
 /** "은" or "는" after `text`, by how its last letter is read (a final Hangul consonant, a digit), else "는". */
 export function kitEun(text: string): string {
   const last = text.trim().at(-1) ?? "";

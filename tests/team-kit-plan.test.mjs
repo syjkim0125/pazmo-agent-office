@@ -18,7 +18,8 @@ import { kitCardAsks } from "../src/hub/kit-plan-pages.ts";
 import { writeLinkConfig } from "../src/runtime/hub-link.ts";
 import { writeMacLink } from "../src/team/mac.ts";
 import { addTeamRepo } from "../src/team/registry.ts";
-import { REPLY_OLD_HUB, START_OLD_HUB, planRequest, runPlan } from "../src/team/kit-plan.ts";
+import { ISSUE_OLD_HUB, REPLY_OLD_HUB, START_OLD_HUB, planRequest, runPlan } from "../src/team/kit-plan.ts";
+import { EXISTING_ISSUE_INVALID, EXISTING_ISSUE_OFF } from "../src/hub/tracker-protocol.ts";
 import { startTestHub } from "./hub-fixture.mjs";
 
 // The hubs these tests start never look for the kit on the network (hub-story-runs-on-kit D10).
@@ -92,7 +93,7 @@ async function world(t, { kitPlans: withKitPlans = true } = {}) {
   // C's Office, which runs the PL's app-be share.
   const cLink = withKitPlans ? store.link(store.pair(store.createLinkCode(c, repos["app-be"]), "https://github.example.com/team/app-be").token) : null;
   return {
-    root, h, store, board, kit, kitPlans, pl, c, repos, projectId, payId, data, token, cLink,
+    root, h, store, board, kit, kitPlans, admin, pl, c, repos, projectId, payId, data, token, cLink,
     /** `team plan <action>` as the PL's claude runs it, with the PL's words as `text`. */
     plan: (action, options = {}, text = "") => runPlan({ root: data, request: planRequest(action, options, Buffer.from(text)) }),
     view: (id) => kitPlans.plan({ member: pl }, id),
@@ -521,4 +522,67 @@ test("T8, E4, E5, E6, E10: the guide's changes from the final review: E10's line
   said("A suggestion of yours (to decide something, or to leave something out) goes into neither 정한 것 nor 뺀 것 unless the PL plainly said yes to it.");
   said("- Put a suggestion of yours that the PL did not plainly say yes to under 정한 것 or 뺀 것.");
   assert.doesNotMatch(flat(text), /정한 것: what the conversation decided|뺀 것: what the conversation decided/);
+});
+
+test("tracker-records-kit-plans T8, S3, E6: team plan start --issue attaches the plan to an existing tracker issue; a key that is not one, a PL whose plans would not record or a Hub that cannot is refused before anything is made", async (t) => {
+  const w = await world(t);
+  // The key is checked as the Hub checks it, before anything is read or sent; an empty one is none.
+  for (const issue of ["EEVEE 77", "https://jira.example.com/browse/EEVEE-77", "가-1"])
+    assert.throws(() => planRequest("start", { title: "x", issue }, Buffer.from("y")), refused("PLAN_ISSUE", EXISTING_ISSUE_INVALID), issue);
+  assert.equal("issue" in planRequest("start", { title: "x", issue: " " }, Buffer.from("y")), false);
+  assert.equal(planRequest("start", { title: "x", issue: " EEVEE-77 " }, Buffer.from("y")).issue, "EEVEE-77");
+
+  // 작업 기록 off (no server, then the PL's switch off): said before anything is made.
+  await assert.rejects(w.plan("start", { title: "쿠폰 발급", issue: "EEVEE-77" }, INTENT), refused("TRACKER_OFF", EXISTING_ISSUE_OFF));
+  w.board.tracker.save(w.admin, { server: `ghcr.io/team/tracker-mcp@sha256:${"a".repeat(64)}`, settings: "", tokenName: "JIRA_PERSONAL_TOKEN", guides: {} });
+  await assert.rejects(w.plan("start", { title: "쿠폰 발급", issue: "EEVEE-77" }, INTENT), refused("TRACKER_OFF", EXISTING_ISSUE_OFF));
+  assert.deepEqual(w.plans(), []);
+
+  // "EEVEE-77에 붙여서 허브에 올려줘": the plan keeps the issue, and the answer says it; a resend answers the same plan.
+  w.board.tracker.setRecords(w.pl, true);
+  const first = await w.plan("start", { title: "쿠폰 발급", issue: "EEVEE-77" }, INTENT);
+  assert.deepEqual(first, {
+    planId: first.planId, title: "쿠폰 발급", url: `${w.h.hub.url}/plans/${first.planId}`, already: false,
+    project: { id: w.projectId, name: "쿠폰 개편" }, direct: false, trackerIssue: "EEVEE-77",
+  });
+  assert.equal(w.view(first.planId).trackerIssue, "EEVEE-77");
+  assert.deepEqual(await w.plan("start", { title: "쿠폰 발급", issue: "EEVEE-77" }, INTENT), { ...first, already: true });
+  // Without --issue: the answer as before, and another plan.
+  const plain = await w.plan("start", { title: "쿠폰 발급" }, INTENT);
+  assert.equal("trackerIssue" in plain, false);
+  assert.notEqual(plain.planId, first.planId);
+  assert.equal(w.view(plain.planId).trackerIssue, null);
+
+  // A Hub from before T8 does not say trackerIssue in its project list: refused, and nothing sent to start.
+  const started = [];
+  const old = {
+    address: (path) => `https://hub.example.com${path}`,
+    retired: async () => null,
+    projects: async () => [{ id: "p-1", name: "쿠폰 개편", repos: [], canPlan: true }],
+    start: async (input) => (started.push(input), { planId: "x", title: "x", already: false, path: "/plans/x" }),
+    plans: async () => [],
+  };
+  const request = planRequest("start", { title: "쿠폰 발급", issue: "EEVEE-77" }, Buffer.from(INTENT));
+  await assert.rejects(runPlan({ root: w.data, request, link: old }), refused("PLAN_HUB_OLD", ISSUE_OLD_HUB));
+  assert.deepEqual(started, []);
+  // Without --issue that Hub starts the plan as before, with no trackerIssue in what is sent.
+  await runPlan({ root: w.data, request: planRequest("start", { title: "쿠폰 발급" }, Buffer.from(INTENT)), link: old });
+  assert.deepEqual(Object.keys(started[0]).sort(), ["direct", "intent", "projectId", "title"]);
+
+  // The command line: --issue is start's alone, and its key is checked before anything is read or sent.
+  // (Run beside the Hub in this process, never blocking it.)
+  const cliRun = (args) =>
+    new Promise((resolve) => {
+      const child = execFile(process.execPath, [cli, "team", "plan", ...args, "--data-dir", w.data], { encoding: "utf8" }, (error, stdout, stderr) =>
+        resolve({ code: error ? error.code : 0, stdout, stderr }),
+      );
+      child.stdin.end(INTENT);
+    });
+  const bad = await cliRun(["start", "--title", "x", "--issue", "EEVEE 77", "--text", "-"]);
+  assert.equal(JSON.parse(bad.stderr).code, "PLAN_ISSUE", bad.stderr);
+  const elsewhere = await cliRun(["status", "--issue", "EEVEE-77"]);
+  assert.equal(JSON.parse(elsewhere.stderr).code, "ARGUMENT", elsewhere.stderr);
+  const good = await cliRun(["start", "--title", "CLI에서", "--issue", "EEVEE-77", "--text", "-"]);
+  assert.equal(good.code, 0, good.stderr);
+  assert.equal(w.view(JSON.parse(good.stdout).planId).trackerIssue, "EEVEE-77");
 });
