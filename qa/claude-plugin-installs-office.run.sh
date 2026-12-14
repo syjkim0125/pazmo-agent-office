@@ -21,13 +21,18 @@ set -u
 #   (E8-plugin makes their starting state: the plugin installed and E2's install through Claude; E9-disconnect ends the
 #   test Mac's connection, so the test Mac is not left on the hub. About 50 minutes; real claude calls: twelve
 #   conversations and the runner check of each Office start.)
+#   E2, E5 and U4 the same way, after E8-plugin (E2 reads the install E8-plugin made through Claude; E5 asks again on that
+#   connected Mac; U4 looks where the tokens are). The whole plan in one test home, about 90 minutes:
+#   bash qa/claude-plugin-installs-office.run.sh --qa-hub E8-plugin E2 E5 U4 E8-guides-used E9-status E6-apart \
+#     E9-restart E6-unasked E6-no-plugin E8-earlier-guides E9-disconnect E6-secrets
 # Runs on this Mac only, never on the person's own home: a fresh short test home (Colima's sockets need a short path) with
 # the claude test token ~/.pazmo-probe/claude-token, the window stand-in scripts/qa-fake-terminal and its own Colima VM.
 #   1. this branch's hub in its company-certificate mode on 127.0.0.1 (no install line): E4-not-a-hub, E4-not-apple-silicon
 #   2. this branch's hub in router mode (public URL https://hub.example.test, Office commit HEAD, whose image is on no
 #      registry) behind a TLS front with a test CA; the test home's .curlrc routes hub.example.test to it and trusts that
-#      CA: E1 (/mac as a test member before the setup check), E4-no-homebrew, E3 (the install line stops at a step in the
-#      window stand-in), E7 (the admin makes an invite on the team page). Its test data: the first admin (exempt from the
+#      CA: E1 (/mac as a test member before the setup check), E7 (the admin makes an invite on the team page), U1-U3 (the
+#      plan's Unchanged /mac, invite flow and setup rows), A11y ([quality: a11y-scan] of /mac through the member's
+#      forwarding proxy), E4-no-homebrew, E3 (the install line stops at a step in the window stand-in). Its test data: the first admin (exempt from the
 #      setup check, so they can invite) invites the test member qa-member@example.test; random passwords, the member's
 #      and the admin's sessions kept in the temp folder, never printed.
 # On exit it deletes the test home's VM and folder. --serve: step 2 only, with two forwarding proxies that sign a browser
@@ -227,9 +232,10 @@ if lan_hub; then
   BASE_URL="$LAN_URL" QA_HOME="$QA_HOME" QA_NAME="$QA_NAME" bash qa/claude-plugin-installs-office.sh E4-not-a-hub E4-not-apple-silicon || status=1
 else status=2; fi
 stop_app
-if router_hub && member_session; then
+if router_hub && member_session && browser_proxy "$T/member.session" member; then
   BASE_URL=https://hub.example.test QA_HOME="$QA_HOME" QA_NAME="$QA_NAME" QA_SESSION="$T/member.session" \
-    QA_ADMIN_SESSION="$T/admin.session" bash qa/claude-plugin-installs-office.sh E1 E7 E4-no-homebrew E3 || status=1
+    QA_ADMIN_SESSION="$T/admin.session" QA_MEMBER_URL="$PROXY_URL" \
+    bash qa/claude-plugin-installs-office.sh E1 E7 U1 U2 U3 A11y E4-no-homebrew E3 || status=1
 else status=2; fi
 
 cleanup; trap - EXIT

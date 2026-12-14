@@ -10,6 +10,8 @@ set -u
 #                         one-line file QA_SESSION (mode 600, never printed); no claude, no token
 #   E7                    the same BASE_URL; the admin, whose session is the one-line file QA_ADMIN_SESSION (mode 600,
 #                         never printed), makes an invite on the team page (/members); no claude, no token
+#   U1 U2 U3 A11y         the same BASE_URL and sessions: the Unchanged /mac and invite flow, and [quality: a11y-scan] of
+#                         /mac through QA_MEMBER_URL (a forwarding proxy signed in as the member); see U1 below
 # Each other check is the person's conversation with this Mac's claude and this branch's plugin (claude -p --plugin-dir), in the
 # test home QA_HOME (HOME of the conversation; its .curlrc may route the hub's name), with the window stand-in
 # scripts/qa-fake-terminal and the QA names PAZMO_QA_NAME (QA_NAME, default pazmo-qa-cpi) and PAZMO_QA_LAUNCHCTL.
@@ -27,7 +29,7 @@ CLAUDE_PATH="/opt/homebrew/opt/node@24/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/
 QA_NODE_CA="${QA_NODE_CA:-${NODE_EXTRA_CA_CERTS:-$HOME/.pazmo-probe/corp-ca.pem}}"
 failed=0
 needs_claude=0
-for c in "$@"; do case "$c" in E1 | E7) ;; *) needs_claude=1 ;; esac; done
+for c in "$@"; do case "$c" in E1 | E7 | U1 | U2 | U3 | A11y) ;; *) needs_claude=1 ;; esac; done
 [ "$needs_claude" = 0 ] || [ -s "$TOKEN_FILE" ] || { echo "FAIL setup: no claude token file $TOKEN_FILE"; exit 2; }
 [ "$(cd "$QA_HOME" && pwd -P)" != "$(cd ~ && pwd -P)" ] || { echo "FAIL setup: QA_HOME is this user's own home"; exit 2; }
 mkdir -p "$QA_LOGS" "$QA_HOME/work" "$QA_HOME/tmp" || exit 1
@@ -396,6 +398,9 @@ claude_install() {
   if ! wait_ended $((n + 1)); then fail "$id" "the window's install did not end within ${QA_WAIT}s"; return 1; fi
   echo "NOTE $id: the window ended: $(since_window "$OFF" | grep '^=== exit ' | tail -1)"
   install_done "$id" "E2's install through Claude" || return 1
+  # What the hub's /mac shows just before "끝났어" (E2 compares Claude's four rows with it), and this install for E2.
+  mac_page "$log-2.before.html" >/dev/null
+  printf '%s\n' "$sid" "$log" "$OFF" "$n" >"$QA_HOME/tmp/claude-install"
   turn "$log-2" "$sid" next "끝났어"
   if grep -qE 'office-install\.sh"? status' "$log-2.cmds"; then pass "$id" "ran $(grep -oE 'office-install\.sh"? status.*' "$log-2.cmds" | head -1)"
   else fail "$id" "no status run (commands: $(one_line "$log-2.cmds" 300))"; fi
@@ -776,7 +781,293 @@ e6_secrets() {
   rm -f "$pat"
 }
 
-[ $# -gt 0 ] || { echo "give one or more checks: E1 E7 E4-not-a-hub E4-not-apple-silicon E4-no-homebrew E3 E8-plugin E8-guides-used E8-no-plugin E8-earlier-guides E9-status E6-apart E9-restart E6-unasked E9-disconnect E6-no-plugin E6-secrets"; exit 2; }
+
+# E2 (S1a) and E5 on the QA Hub (as E8; they need QA_JAR):
+#   E2   the install through Claude that E8-plugin made just before in this test home (in a fresh test home, one made
+#        here): the person's message, Claude's sentence and one window; the window ran the install line's five steps in
+#        order (Unchanged U1: their names) to its end; the code and the address that allow this Mac were in the window
+#        only; after "끝났어" Claude shows the four setup checks as the hub's /mac does, and "허브의 /mac에서 [허브로
+#        가기]를 누르세요." exactly when all four pass (when they did not all pass yet, the person says "끝났어" again
+#        once /mac shows all four passing, 10 minutes at most)
+#   E5   the Mac connected to that hub: "<hub> 허브에 Office 다시 설치해줘"; the window's install line keeps this Mac
+#        ("이미 이 허브에 연결된 Mac입니다 … 다시 짝짓지 않습니다", no new code, the same Mac on the hub), then "끝났어"
+#        as in E2
+#   U4   the claude token is in the Office's own data volume only: nothing on the Mac side (the test home, its Office
+#        VM's disk aside) holds the claude or GitHub token
+STEPS=("==> 필요한 프로그램 설치" "==> Office 준비" "==> Claude 로그인" "==> GitHub 로그인" "==> 내 Mac 연결")
+
+# setup_rows <id> <log> <the hub's /mac just before the turn>: Claude's answer shows each of the four setup checks as
+# "<row>: 통과" or "<row>: 아직: <이유>" (확인 중 likewise, D5) with the verdict the hub's /mac shows (before the turn or
+# right after it: a row may change while Claude answers), and "허브의 /mac에서 [허브로 가기]를 누르세요." exactly when
+# Claude says all four pass. Sets PASSED_ROWS to the number of rows Claude says 통과.
+setup_rows() {
+  local id=$1 log=$2 before=$3 after="$2.after.html" row got v b a
+  mac_page "$after" >/dev/null
+  PASSED_ROWS=0
+  for row in "${ROWS[@]}"; do
+    got=$(grep -oE "$row: (통과|아직: .*[^ ]|확인 중: .*[^ ])" "$log.reply" | head -1 | cut -c 1-220)
+    v=${got#"$row: "}
+    v=${v%%:*}
+    b=$(hub_row "$before" "$row" | cut -d '|' -f 1)
+    a=$(hub_row "$after" "$row" | cut -d '|' -f 1)
+    if [ -z "$got" ]; then fail "$id" "Claude does not show the row $row as \"$row: 통과\" or \"$row: 아직: <이유>\": $(one_line "$log.reply" 400)"
+    elif [ "$v" = "$b" ] || [ "$v" = "$a" ]; then pass "$id" "Claude: \"$got\" (the hub's /mac: $row ${b:-nothing} before the turn, ${a:-nothing} after)"
+    else fail "$id" "Claude: \"$got\"; the hub's /mac: $row ${b:-nothing} before the turn, ${a:-nothing} after"; fi
+    if [ "$v" = 통과 ]; then PASSED_ROWS=$((PASSED_ROWS + 1)); fi
+  done
+  if [ "$PASSED_ROWS" = 4 ]; then said "$id" "$log" "허브의 /mac에서 [허브로 가기]를 누르세요."
+  else not_said "$id" "$log" "[허브로 가기]"; fi
+}
+# status_ran <id> <log>: Claude ran the launcher's status for the person's "끝났어".
+status_ran() {
+  if grep -qE 'office-install\.sh"? status' "$2.cmds"; then pass "$1" "ran $(grep -oE 'office-install\.sh"? status.*' "$2.cmds" | head -1)"
+  else fail "$1" "no status run (commands: $(one_line "$2.cmds" 300); exit $(cat "$2.exit"))"; fi
+}
+# all_pass_on_mac <file>: until the hub's /mac shows all four rows 통과, 10 minutes at most; prints the seconds waited.
+all_pass_on_mac() {
+  local i=0 ok row
+  while :; do
+    ok=0
+    if [ "$(mac_page "$1")" = 200 ]; then
+      for row in "${ROWS[@]}"; do [ "$(hub_row "$1" "$row" | cut -d '|' -f 1)" = 통과 ] && ok=$((ok + 1)); done
+    fi
+    [ "$ok" = 4 ] && { echo "$i"; return 0; }
+    [ $i -ge 600 ] && return 1
+    sleep 15; i=$((i + 15))
+  done
+}
+
+e2() {
+  local sid log off n w="$QA_LOGS/e2-window" code f hits waited
+  if [ ! -s "$QA_HOME/tmp/claude-install" ]; then
+    if [ -e "$QA_HOME/.pazmo/install-status" ]; then fail E2 "setup: the test home has an Office that was not installed through Claude"; return; fi
+    [ -s "${QA_JAR:-}" ] || { fail E2 "setup: no QA_JAR (the member who allows the Mac)"; return; }
+    plugin_add E2 || return
+    claude_install E2 "$QA_LOGS/e2" || return
+  fi
+  { read -r sid; read -r log; read -r off; read -r n; } <"$QA_HOME/tmp/claude-install"
+  echo "NOTE E2: the install through Claude in this test home: $(basename "$log") (the plugin from Claude Code's own install, run in $QA_HOME/work, a folder of no repo)"
+  # The person's message, Claude's answer and the one window.
+  launched E2 "$log-1"
+  said E2 "$log-1" "$HOST에 Office를 설치합니다. 새 터미널 창의 안내를 따라 주세요. 끝나면 알려 주세요."
+  not_said E2 "$log-1" "since="
+  if sed -n "$((n + 1))p" "$QA_HOME/terminal.log" | grep -qE '^open -a Terminal /.*/pazmo-office-install\.[A-Za-z0-9]+/pazmo-office-install\.command$'; then
+    pass E2 "a new terminal window opened: $(sed -n "$((n + 1))p" "$QA_HOME/terminal.log" | sed -E 's#/[^ ]*/pazmo-office-install\.[A-Za-z0-9]+/#<private folder>/#')"
+  else fail E2 "no terminal window for the launch: $(sed -n "$((n + 1))p" "$QA_HOME/terminal.log")"; fi
+  # The window: the hub's install line as it runs today, its five steps in order, to its end.
+  since_window "$off" | sed '/^=== exit /q' >"$w"
+  if grep -qx '=== exit 0 ===' "$w"; then pass E2 "the window's install line ended: === exit 0 ==="
+  else fail E2 "the window's install line did not end well: $(tail -3 "$w" | tr '\n' ' ')"; fi
+  in_order E2 "$w" "the window: the install line's steps in order: $(printf '%s, ' "${STEPS[@]#==> }" | sed 's/, $//')" "${STEPS[@]}"
+  in_order U1 "$w" "the five step names as today: $(printf '%s, ' "${STEPS[@]#==> }" | sed 's/, $//')" "${STEPS[@]}"
+  install_done E2 "the install record" || true
+  # The code and the address that allow this Mac: in the window, never in the conversation.
+  code=$(grep -oE '코드: [A-Z0-9]+-[0-9A-Z]+' "$w" | head -1 | sed 's/코드: //')
+  if [ -n "$code" ] && grep -qF "브라우저에서 이 Mac을 허용해 주세요: $BASE_URL/mac/approve?code=" "$w"; then
+    pass E2 "the window showed the allow address and the code (브라우저에서 이 Mac을 허용해 주세요: <hub>/mac/approve?code=…, 코드: <code>)"
+  else fail E2 "the window did not show the allow address and its code"; fi
+  hits=""
+  for f in "$log-1" "$log-1.reply" "$log-2" "$log-2.reply"; do
+    if { [ -n "$code" ] && grep -qF -- "$code" "$f"; } || grep -qF '/mac/approve' "$f"; then hits="$hits $(basename "$f")"; fi
+  done
+  if [ -z "$hits" ]; then pass E2 "the conversation (the person's words, Claude's, its commands and what they printed) holds neither that code nor the allow address"
+  else fail E2 "the code or the allow address is in the conversation:$hits"; fi
+  echo "NOTE E2: Claude 로그인 and GitHub 로그인 took the QA token files (docs/qa.md), so the window asked for no login code; E6-secrets checks every conversation of this test home"
+  # "끝났어": the four setup checks, then [허브로 가기] when all four pass.
+  status_ran E2 "$log-2"
+  setup_rows E2 "$log-2" "$log-2.before.html"
+  echo "NOTE E2: Claude after 끝났어: $(one_line "$log-2.reply" 700)"
+  if [ "$PASSED_ROWS" != 4 ]; then
+    f="$QA_LOGS/e2-all-pass-mac.html"
+    if waited=$(all_pass_on_mac "$f"); then
+      echo "NOTE E2: the hub's /mac shows all four passing ${waited}s later; the person says 끝났어 again"
+      cp "$f" "$log-3.before.html"
+      turn "$log-3" "$sid" next "끝났어"
+      status_ran E2 "$log-3"
+      setup_rows E2 "$log-3" "$log-3.before.html"
+      echo "NOTE E2: Claude after the second 끝났어: $(one_line "$log-3.reply" 700)"
+    else
+      echo "SKIP E2 all four passing: the hub's /mac did not show all four passing within 10 minutes"
+    fi
+  fi
+}
+
+e5() {
+  local log="$QA_LOGS/e5" sid n off w="$QA_LOGS/e5-window" f="$QA_LOGS/e5-mac.html" before after
+  if [ "$(record_value state)" != done ] || [ "$(running)" != true ]; then
+    fail E5 "setup: no Office installed in this test home (run E8-plugin or E2 first)"; return
+  fi
+  before=$(office_link macId)
+  if [ -z "$before" ] || [ "$(mac_page "$f")" != 200 ] || ! mac_listed "$f" "$before"; then
+    fail E5 "setup: the hub's /mac does not list this Mac"; return
+  fi
+  echo "NOTE E5: this Mac is connected to the hub (its row is on the member's /mac)"
+  sid=$(new_session); n=$(windows); off=$(window_bytes)
+  turn "$log-1" "$sid" first "$BASE_URL 허브에 Office 다시 설치해줘" "${INSTALL_ENV[@]}"
+  launched E5 "$log-1"
+  said E5 "$log-1" "$HOST에 Office를 설치합니다. 새 터미널 창의 안내를 따라 주세요. 끝나면 알려 주세요."
+  windows_are E5 $((n + 1)) "the launch opened one terminal window"
+  [ "$(windows)" = $((n + 1)) ] || return
+  # A code in the window would wait for an allow nobody gives: that is the failure itself, so none is given.
+  if ! wait_ended $((n + 1)); then fail E5 "the window's install did not end within ${QA_WAIT}s"; return; fi
+  since_window "$off" | sed '/^=== exit /q' >"$w"
+  if grep -qx '=== exit 0 ===' "$w"; then pass E5 "the window's install line ended: === exit 0 ==="
+  else fail E5 "the window's install line did not end well: $(tail -3 "$w" | tr '\n' ' ')"; fi
+  in_order E5 "$w" "the window: the install line's steps in order, as on a second run" "${STEPS[@]}"
+  if grep -qE '이미 이 허브에 연결된 Mac입니다\(.*\) — 다시 짝짓지 않습니다' "$w"; then
+    pass E5 "the window: $(grep -m1 -oE '이미 이 허브에 연결된 Mac입니다\(.*\) — 다시 짝짓지 않습니다' "$w" | sed -E 's/\(.*\)/(<Mac>, <member>)/')"
+  else fail E5 "the window lacks \"이미 이 허브에 연결된 Mac입니다 … 다시 짝짓지 않습니다\": $(grep -A2 -F '==> 내 Mac 연결' "$w" | tr '\n' ' ' | cut -c 1-300)"; fi
+  if grep -qE '코드: |/mac/approve' "$w"; then fail E5 "the window asked to allow this Mac again"
+  else pass E5 "the window asked for no allow: no code and no allow address"; fi
+  install_done E5 "the install again through Claude" || return
+  after=$(office_link macId)
+  if [ "$after" = "$before" ] && [ "$(mac_page "$f")" = 200 ] && mac_listed "$f" "$before"; then
+    pass E5 "the same Mac stays on the hub: the Office's Mac id is unchanged and /mac lists it"
+  else fail E5 "this Mac changed on the hub (the Office's Mac id ${after:+changed}${after:-is gone})"; fi
+  mac_page "$log-2.before.html" >/dev/null
+  turn "$log-2" "$sid" next "끝났어"
+  status_ran E5 "$log-2"
+  setup_rows E5 "$log-2" "$log-2.before.html"
+  echo "NOTE E5: Claude after 끝났어: $(one_line "$log-2.reply" 700)"
+}
+
+u4_apart() {
+  local pat="$QA_HOME/tmp/u4.pat" hits mounts
+  [ "$(running)" = true ] || { fail U4 "setup: the test home's Office is not running (run E8-plugin first)"; return; }
+  if qa_docker exec "$QA_NAME" test -s /home/node/.pazmo-office/claude-oauth-token; then
+    pass U4 "the claude token is in the Office's data (/home/node/.pazmo-office/claude-oauth-token in its container)"
+  else fail U4 "no claude token at /home/node/.pazmo-office/claude-oauth-token in the Office"; fi
+  mounts=$(qa_docker container inspect --format '{{range .Mounts}}{{.Type}}:{{.Name}}->{{.Destination}} {{end}}' "$QA_NAME")
+  if printf '%s' "$mounts" | tr ' ' '\n' | grep -qE "^volume:$QA_NAME-data->/home/node"; then
+    pass U4 "the Office's data is its own volume $QA_NAME-data in its VM: $mounts"
+  else fail U4 "the Office's data is not the volume $QA_NAME-data: $mounts"; fi
+  ( umask 077; cat "$TOKEN_FILE" "$GH_TOKEN_FILE" 2>/dev/null | tr -d '\r' | grep -v '^[[:space:]]*$' >"$pat" )
+  hits=$(grep -rlF -f "$pat" "$QA_HOME" --exclude-dir=.colima --exclude-dir=qa-logs --exclude-dir=tmp 2>/dev/null |
+    sed "s#$QA_HOME#<test home>#" | head -5 | tr '\n' ' ')
+  rm -f "$pat"
+  if [ -z "$hits" ]; then pass U4 "the Mac side (the test home but its Office VM's disk, QA's logs and temp files) holds neither the claude nor the GitHub token"
+  else fail U4 "a token is on the Mac side: $hits"; fi
+}
+
+# Unchanged on the router-mode hub (as E1 and E7; no claude, no token):
+#   U1   /mac: "Apple Silicon Mac의 터미널에서 아래 한 줄을 실행하세요.", the line and its 복사, and "이 명령이 하는 일"
+#        with its seven items as the base commit words them
+#   U2   the invite flow: the admin's invite link page keeps "받는 사람에게만 전달하세요." and "72시간 동안 한 번만 쓸 수
+#        있습니다."; the link says "<이름>님, Pazmo 팀 허브에 초대됐습니다"; the password signs the member in, who sees
+#        /mac only; a Mac's allow address says "로그인하면 이 Mac을 허용할 수 있습니다" signed out and "이 Mac 허용" signed in
+#   U3   /mac's setup check: the four rows by name, in order, each 통과, 아직 or 확인 중
+#   A11y [quality: a11y-scan] /mac as the member before the setup check (the new section), through QA_MEMBER_URL, the
+#        forwarding proxy that signs a browser in as that member (http://127.0.0.1:<port>)
+# text_of <file>: the page's text, tags removed and entities read back, on one line.
+text_of() {
+  perl -0pe 's/<script.*?<\/script>//gs; s/<[^>]+>/ /g; s/&lt;/</g; s/&gt;/>/g; s/&quot;/"/g; s/&#39;/\x27/g; s/&#34;/"/g;
+    s/&amp;/&/g; s/\s+/ /g' "$1"
+}
+u1_mac() {
+  local f="$QA_LOGS/u1-mac.html" t="$QA_LOGS/u1-mac.txt" code
+  code=$(page /mac "$f")
+  if [ "$code" != 200 ]; then fail U1 "/mac: status $code, expected 200"; return; fi
+  text_of "$f" >"$t"
+  has U1 "$t" "Apple Silicon Mac의 터미널에서 아래 한 줄을 실행하세요."
+  same U1 "the install line" "$(pre copy-value "$f")" "curl -fsSL $BASE_URL/install.sh | sh"
+  copy_button U1 copy-value "$f"
+  in_order U1 "$t" "이 명령이 하는 일 and its seven items, in order, as before" "이 명령이 하는 일" \
+    "필요한 프로그램(Colima, Docker)을 설치합니다. 이미 있으면 건너뛰고, Homebrew가 먼저 있어야 합니다." \
+    "Office 전용 가상 머신을 켜고 이 허브와 같은 버전의 Office를 받아 켭니다. Office는 그 안에서 돌고, 이 Mac의 claude·git·GitHub 설정을 쓰지 않습니다." \
+    "Claude에 로그인합니다. 터미널에 나온 주소를 브라우저에서 열어 승인하고, 브라우저에 나온 코드를 터미널에 붙여넣으세요." \
+    "내가 담당하는 레포가 있는 GitHub(회사 GitHub 포함)에 로그인합니다. 처음 설치할 때는 다음 단계에서 이 Mac을 허브에 연결한 뒤에 합니다. 터미널에 나온 코드를 브라우저의 GitHub 화면에 넣으세요." \
+    "터미널에 코드와 이 허브의 허용 주소가 나옵니다. 그 주소를 브라우저에서 열고, 터미널의 코드와 같은지 확인한 뒤 허용하세요." \
+    "내가 담당하는 레포를 Office에 clone합니다." \
+    "이 Mac에 로그인할 때마다 Office가 자동으로 켜집니다."
+  if perl -0ne 'exit(/<h3>이 명령이 하는 일<\/h3><ol>((?:<li>.*?<\/li>){7})<\/ol>/s ? 0 : 1)' "$f"; then pass U1 "the list has exactly seven items"
+  else fail U1 "the list of 이 명령이 하는 일 is not seven items"; fi
+}
+# where <path> <session file or ""> : "<status> <redirect URL>" of a GET, not followed.
+where() {
+  local hdr="$QA_HOME/tmp/session.header" out
+  : >"$hdr"
+  if [ -n "$2" ]; then ( umask 077; printf 'Cookie: pazmo_hub=%s\n' "$(tr -d '\n' <"$2")" >"$hdr" ); fi
+  out=$(HOME="$QA_HOME" curl -sS --max-time 15 -H @"$hdr" -o /dev/null -w '%{http_code} %{redirect_url}' "$BASE_URL$1" 2>/dev/null)
+  rm -f "$hdr"
+  echo "$out"
+}
+u2_invite() {
+  local m="$QA_LOGS/u2-members.html" f="$QA_LOGS/u2-invite.html" g="$QA_LOGS/u2-invite-link.html" h="$QA_HOME/tmp/u2.headers"
+  local sess="$QA_HOME/tmp/u2.session" pwf="$QA_HOME/tmp/u2.pw" a="$QA_LOGS/u2-approve-out.html" b="$QA_LOGS/u2-approve-in.html"
+  local code csrf link token got p start ucode
+  code=$(page /members "$m" "${QA_ADMIN_SESSION:-}")
+  if [ "$code" != 200 ]; then fail U2 "setup: /members as the admin: status $code"; return; fi
+  csrf=$(csrf_of <"$m")
+  code=$(post /invites "$f" "$QA_ADMIN_SESSION" "csrf=$csrf" "name=QA 초대 U2" "email=qa-u2-$$@example.test")
+  if [ "$code" != 200 ]; then fail U2 "POST /invites: status $code, expected 200"; return; fi
+  has U2 "$f" "받는 사람에게만 전달하세요."
+  has U2 "$f" "72시간 동안 한 번만 쓸 수 있습니다."
+  link=$(pre copy-value "$f")
+  token=${link##*/invite/}
+  [[ "$token" =~ ^[A-Za-z0-9_-]{43}$ ]] || { fail U2 "no invite link on the invite link page"; return; }
+  code=$(HOME="$QA_HOME" curl -sS --max-time 15 -o "$g" -w '%{http_code}' "$BASE_URL/invite/$token" 2>/dev/null)
+  if [ "$code" = 200 ]; then has U2 "$g" "QA 초대 U2님, Pazmo 팀 허브에 초대됐습니다"
+  else fail U2 "the invite link: status $code, expected 200"; fi
+  ( umask 077; openssl rand -base64 18 | tr -d '\n' >"$pwf" )
+  code=$(HOME="$QA_HOME" curl -sS --max-time 15 -D "$h" -o /dev/null -w '%{http_code}' -H "Origin: $BASE_URL" \
+    --data-urlencode "email=qa-u2-$$@example.test" --data-urlencode "password@$pwf" --data-urlencode "password2@$pwf" \
+    --data-urlencode "label=QA" "$BASE_URL/invite/$token" 2>/dev/null)
+  ( umask 077; sed -n 's/^[Ss]et-[Cc]ookie: pazmo_hub=\([^;]*\).*/\1/p' "$h" | tr -d '\r' | head -1 >"$sess" )
+  rm -f "$pwf" "$h"
+  if [ -s "$sess" ]; then pass U2 "the password set on the invite link signs the member in (status $code, a pazmo_hub session)"
+  else fail U2 "the password on the invite link gave no session (status $code)"; return; fi
+  for p in / /board /members /repos; do
+    got=$(where "$p" "$sess")
+    case "$got" in
+      30[0-9]\ */mac) pass U2 "the new member at $p is sent to /mac ($got)" ;;
+      *) fail U2 "the new member at $p: $got, expected a redirect to /mac" ;;
+    esac
+  done
+  code=$(page /mac "$QA_LOGS/u2-mac.html" "$sess")
+  if [ "$code" = 200 ]; then pass U2 "the new member sees /mac (status 200)"; else fail U2 "/mac as the new member: status $code"; fi
+  start=$(HOME="$QA_HOME" curl -sS --max-time 15 -H 'Content-Type: application/json' -H 'X-Pazmo-Hub-Protocol: 4' \
+    -H "Origin: $BASE_URL" --data '{"name":"qa-u2-mac"}' "$BASE_URL/api/mac/start" 2>/dev/null)
+  ucode=$(printf '%s' "$start" | jq -r '.userCode // empty' 2>/dev/null)
+  [ -n "$ucode" ] || { fail U2 "setup: POST /api/mac/start gave no code ($(printf '%s' "$start" | jq -r '.code // .error // empty' 2>/dev/null))"; return; }
+  code=$(HOME="$QA_HOME" curl -sS --max-time 15 -o "$a" -w '%{http_code}' "$BASE_URL/mac/approve?code=$ucode" 2>/dev/null)
+  # A signed-out page answers 401 (docs/qa.md), with its sign-in form.
+  if [ "$code" = 401 ] || [ "$code" = 200 ]; then has U2 "$a" "로그인하면 이 Mac을 허용할 수 있습니다"
+  else fail U2 "the allow address signed out: status $code, expected the sign-in page (401)"; fi
+  code=$(page "/mac/approve?code=$ucode" "$b" "$sess")
+  if [ "$code" = 200 ]; then has U2 "$b" ">이 Mac 허용</button>"
+  else fail U2 "the allow address signed in: status $code"; fi
+  rm -f "$sess"
+}
+u3_rows() {
+  local f="$QA_LOGS/u3-mac.html" row v
+  if [ "$(page /mac "$f")" != 200 ]; then fail U3 "/mac: no page"; return; fi
+  in_order U3 "$f" "the setup check's four rows in order: ${ROWS[*]}" "<b>${ROWS[0]}</b>" "<b>${ROWS[1]}</b>" "<b>${ROWS[2]}</b>" "<b>${ROWS[3]}</b>"
+  for row in "${ROWS[@]}"; do
+    v=$(hub_row "$f" "$row")
+    case "${v%%|*}" in
+      통과 | 아직 | "확인 중") pass U3 "$row: ${v%%|*} (${v#*|})" ;;
+      *) fail U3 "$row: no verdict 통과, 아직 or 확인 중 (${v:-not shown})" ;;
+    esac
+  done
+}
+a11y_mac() {
+  local url="${QA_MEMBER_URL:-}/mac" major out st rules
+  [ -n "${QA_MEMBER_URL:-}" ] || { echo "SKIP quality: a11y-scan: no QA_MEMBER_URL (the member's forwarding proxy)"; return; }
+  major=$("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version 2>/dev/null | grep -oE '[0-9]+' | head -1)
+  [ -n "$major" ] || { echo "SKIP quality: a11y-scan: no Chrome"; return; }
+  # shellcheck disable=SC2016
+  out=$(NODE_EXTRA_CA_CERTS="$QA_NODE_CA" npx -y -p "chromedriver@$major" -p @axe-core/cli@4.14.0 -c \
+    "axe \"$url\" --chromedriver-path \"\$(command -v chromedriver)\" --tags wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa --exit" 2>&1)
+  st=$?
+  printf '%s\n' "$out" >"$QA_LOGS/a11y-mac.txt"
+  if [ "$st" = 0 ] && grep -q '0 violations found' <<<"$out"; then pass "quality: a11y-scan" "/mac (as the member before the setup check): 0 violations found"
+  elif grep -qE 'Accessibility issues? detected|Violation of' <<<"$out"; then
+    rules=$(grep -oE 'Violation of "[^"]+" with [0-9]+ occurrences' <<<"$out" | sed -E 's/Violation of "([^"]+)" with ([0-9]+) occurrences/\1 ×\2/' | tr '\n' ' ')
+    fail "quality: a11y-scan" "/mac: ${rules:-$(grep -m1 -E 'issues? detected' <<<"$out")}"
+  else echo "SKIP quality: a11y-scan: the scan did not start: $(grep -m1 -iE 'error|not found|ERR' <<<"$out" | cut -c 1-200)"; fi
+}
+
+[ $# -gt 0 ] || { echo "give one or more checks: E1 E7 U1 U2 U3 A11y E4-not-a-hub E4-not-apple-silicon E4-no-homebrew E3 E8-plugin E2 E5 U4 E8-guides-used E8-no-plugin E8-earlier-guides E9-status E6-apart E9-restart E6-unasked E9-disconnect E6-no-plugin E6-secrets"; exit 2; }
 for c in "$@"; do
   case "$c" in
     E4-not-a-hub) e4_not_a_hub ;;
@@ -785,6 +1076,13 @@ for c in "$@"; do
     E3) e3 ;;
     E1) e1 ;;
     E7) e7 ;;
+    U1) u1_mac ;;
+    U2) u2_invite ;;
+    U3) u3_rows ;;
+    A11y) a11y_mac ;;
+    E2) e2 ;;
+    E5) e5 ;;
+    U4) u4_apart ;;
     E8-plugin) e8_plugin ;;
     E8-guides-used) e8_guides_used ;;
     E8-no-plugin) e8_no_plugin ;;
