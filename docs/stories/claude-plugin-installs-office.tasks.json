@@ -104,8 +104,10 @@
         "E7",
         "Unchanged"
       ],
-      "status": "todo",
-      "commits": [],
+      "status": "built",
+      "commits": [
+        "6652ee4"
+      ],
       "note": null
     },
     {
