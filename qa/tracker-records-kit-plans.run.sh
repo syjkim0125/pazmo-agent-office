@@ -22,7 +22,8 @@ set -u
 #   this branch's Office code (see "test Macs" below); E2's Mac claude is this Mac's claude in the test home on the claude
 #   test token (`claude -p`, as docs/qa.md's PL upload does). E9 restarts the record lanes (kill -9 of the process and its
 #   children; the loop below starts it again with a new lease holder, as an Office start has).
-# Needs an agent: none (E1–E9); the recording claude and E2's Mac claude run on the claude test token (real model calls).
+# Needs an agent: quality: keyboard, narrow (E1–E9, the Unchanged list and quality: a11y-scan, states, events need none); the
+#   recording claude and E2's Mac claude run on the claude test token (real model calls).
 # Not here: E9's kit session container bullets (no kit session runs: the kit turns are played through the link API).
 # Test passwords are random, kept in the temp folder and never printed; Mac and link tokens stay in a mode 600 file.
 cd "$(git rev-parse --show-toplevel)" || exit 1

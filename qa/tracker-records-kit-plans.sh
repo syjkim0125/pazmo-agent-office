@@ -8,6 +8,9 @@
 #   QA_HOMES (the test Macs' homes), QA_OFFICES (their Office data), QA_BREW (their docker stand-in), QA_HUB_DIR (the
 #   Hub's data folder), QA_LOGS (the Hub's and the record lanes' logs), QA_CLAUDE_BIN and QA_CLAUDE_TOKEN_FILE (E2's Mac
 #   claude). E9 runs after the others it is checked with (its token checks cover what they left).
+# Always: the plan's Unchanged list (before anything saves a tracker server, and again at the end), quality: states (저장
+# 실패 on 작업 기록 연동) and quality: events (the Hub's own records, read only). QA_A11Y=0 skips quality: a11y-scan (axe through
+# npx, the chromedriver of the installed Chrome; a scan that cannot start prints SKIP and fails nothing).
 set -u
 BASE_URL="${BASE_URL:?set BASE_URL}"
 QA_STATE="${QA_STATE:?set QA_STATE}"
@@ -824,6 +827,16 @@ await c.runFixture(async () => {
       note(`restarted the record lanes: killed ${all.length} processes (${old} and its children), now ${back}`);
       return !!back;
     };
+    // The plans the earlier examples left running (E3's and E6's) hold rec-c shares that C's Office would be given first:
+    // the PL cancels them (their tracker issues stay, O5), so C's next rec-c share is this example's.
+    for (const m of new Set([...(await page(PL.session, "/board")).matchAll(/href="\/plans\/([A-Za-z0-9_-]+)"/g)].map((x) => x[1]))) {
+      const html = await planHtml(m);
+      const at = html.indexOf(`action="/plans/${m}/cancel"`);
+      if (at < 0) continue;
+      const f = html.slice(at, html.indexOf("</form>", at));
+      const r = await form(PL.session, `/plans/${m}/cancel`, { csrf: csrfOf(html), revision: /name="revision" value="(\d+)"/.exec(f)?.[1] ?? "", confirm: "yes" });
+      note(`cancelled an earlier plan before E9 (${r.status}): ${plain(/<h1>([^<]*)<\/h1>/.exec(html)?.[1] ?? m)}`);
+    }
     const from = calls().length;
     const t1 = "QA Office가 다시 켜져도 한 번만 기록하는 기획";
     const p1 = await newPlan(t1, ["rec-c", "rec-e"]);
@@ -920,7 +933,178 @@ await c.runFixture(async () => {
   if (failed) process.exitCode = 1;
 });
 JS
+cat >"$W/unchanged.mjs" <<'JS'
+// The plan's Unchanged list, on the same Hub. Phase "empty": before anything saves a tracker MCP server (the Hub as before
+// this branch). Phase "set": after the examples, on a Hub with a server, as members who have 작업 기록 off (QA 담당 C,
+// off throughout) and on (the PL).
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+const [root, via, stateDir, phase] = process.argv.slice(2);
+const c = await import(join(root, "scripts/qa-hub-client.mjs"));
+const t = c.hubTarget({ hub: "https://hub.example.test", via });
+const S = JSON.parse(readFileSync(join(stateDir, "state.json"), "utf8"));
+let failed = 0;
+const check = (id, ok, what, why = "") => { console.log(`${ok ? "PASS" : "FAIL"} ${id}: ${what}${ok || !why ? "" : ` — ${why}`}`); if (!ok) failed = 1; };
+const decode = (s) => s.replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n))).replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+const get = async (session, path) => (await c.hubRequest(t, "GET", path, { cookie: session })).text;
+const csrfOf = (html) => /name="csrf" value="([^"]+)"/.exec(html)?.[1] ?? c.refuse("no csrf on the page");
+const FOUR = ["Mac 연결됨", "Office 켜짐", "실행기 준비됨", "담당 레포 연결됨"];
+/** The /mac setup rows: [label, pill, text]. */
+const rows = (html) => [...html.matchAll(/<li><p class="row"><b>([^<]+)<\/b><span class="pill [a-z]+">([^<]+)<\/span><\/p><p>([^<]*)<\/p>/g)].map((m) => [decode(m[1]), decode(m[2]), decode(m[3])]);
+const PL = S.m.pl, C = S.m.c;
+const serverNow = /<textarea[^>]*\bname="server"[^>]*>([\s\S]*?)<\/textarea>/.exec(await get(S.admin, "/tracker"))?.[1]?.trim() ?? "";
+if (phase === "empty" && serverNow !== "") { console.log("  .. Unchanged (empty): the Hub already has a tracker MCP server; skipped"); process.exit(0); }
+const tag = phase === "empty" ? "(no tracker MCP server)" : "(tracker MCP server set)";
+
+// /mac: the four rows, their names in order and their verdicts, as before; on a Hub with no server nothing after them.
+for (const [who, m, macName] of [["the PL", PL, "QA 관리자 Mac"], ["QA 담당 C", C, "QA 담당 C Mac"]]) {
+  const r = rows(await get(m.session, "/mac"));
+  const four = r.slice(0, 4);
+  check("Unchanged:/mac", JSON.stringify(four.map((x) => x[0])) === JSON.stringify(FOUR), `${tag} ${who}'s /mac starts with the four rows ${FOUR.join(", ")}`, JSON.stringify(r.map((x) => x[0])));
+  check("Unchanged:/mac", four[0]?.[1] === "통과" && four[0]?.[2] === `Mac 연결됨: ${macName}` && four[1]?.[1] === "통과" && four[1]?.[2] === "Office 켜짐" && four[2]?.[1] === "통과" && four[2]?.[2] === "실행기 준비됨" && four[3]?.[1] === "통과" && /^담당 레포 (연결됨\(.+\)|없음)$/.test(four[3]?.[2] ?? ""),
+    `${tag} ${who}'s four rows pass with their usual words (${four.map((x) => `${x[0]} ${x[1]}: ${x[2]}`).join(" / ")})`, JSON.stringify(four));
+  if (phase === "empty") check("Unchanged:/mac", r.length === 4 && !r.some((x) => x[0] === "작업 기록 연결됨"), `${tag} ${who}'s /mac has no 작업 기록 연결됨 row`, JSON.stringify(r.map((x) => x[0])));
+}
+
+// The new Story form: 제목, 하고 싶은 일, 직접 수행 and [기획 시작]; no tracker field for someone who does not record.
+const formOf = (html) => /<form method="post" action="\/projects\/[^"]+\/plans">[\s\S]*?<\/form>/.exec(html)?.[0] ?? "";
+// Only a project's owners open its 새 Story page (the PL here): phase "set" checks it with the PL's 작업 기록 as the run left
+// it and with the other way (pressed, then back).
+const recSwitch = (html) => /<form[^>]*action="\/me\/tracker-records"[\s\S]*?<\/form>/.exec(html)?.[0] ?? "";
+const setRec = async (on) => c.hubRequest(t, "POST", "/me/tracker-records", { cookie: PL.session, body: new URLSearchParams({ csrf: csrfOf(await get(PL.session, "/tracker")), on: on ? "1" : "0" }) });
+const plOn = /aria-pressed="true"/.test(recSwitch(await get(PL.session, "/tracker")));
+const newStory = async (who, records) => {
+  const f = formOf(await get(PL.session, `/projects/${S.project}/new-story`));
+  check("Unchanged:new-story", /<label>제목 <span class="muted">\(\d+자까지\)<\/span><input name="title" required/.test(f) && /<label for="intent">하고 싶은 일<\/label>/.test(f) && /<textarea id="intent" name="intent"/.test(f) && /name="direct" value="on"[^>]*> 직접 수행<\/label>/.test(f) && /<div class="row"><button>기획 시작<\/button><\/div><\/form>$/.test(f),
+    `${tag} ${who}'s 새 Story form has 제목, 하고 싶은 일, 직접 수행 and the button 기획 시작`, f.replace(/<input type="hidden"[^>]*>/g, "").slice(0, 300) || "no form");
+  check("Unchanged:new-story", f.includes('name="tracker_issue"') === records, `${tag} ${who}'s form ${records ? "adds" : "has no"} 기존 트래커 이슈 field`);
+};
+if (phase === "empty") await newStory("the PL", false);
+else {
+  await newStory(`the PL (작업 기록 ${plOn ? "켜짐" : "꺼짐"})`, plOn);
+  await setRec(!plOn);
+  await newStory(`the PL (작업 기록 ${!plOn ? "켜짐" : "꺼짐"})`, !plOn);
+  await setRec(plOn);
+  check("Unchanged:new-story", /aria-pressed="true"/.test(recSwitch(await get(PL.session, "/tracker"))) === plOn, "the PL's 작업 기록 is back as the run left it");
+}
+
+// [quality: events] the plan's Events to record, as the Hub keeps them (its database, read only): 기록됨 and 기록하지 못함
+// with their reason for the start, take and merge records; 작업 기록 켜짐/꺼짐; 토큰 통함/안 통함.
+const allRan = ["E1", "E2", "E3", "E4", "E5", "E8"].every((e) => ` ${process.env.QA_EXAMPLES ?? "E1 E2 E3 E4 E5 E6 E7 E8 E9"} `.includes(` ${e} `));
+if (phase === "set" && !allRan) console.log("  .. quality:events needs E1, E2, E3, E4, E5 and E8 in the run (QA_EXAMPLES); not checked");
+if (phase === "set" && allRan && process.env.QA_HUB_DIR) {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { existsSync } = await import("node:fs");
+  const file = [join(process.env.QA_HUB_DIR, "team-hub", "hub.sqlite"), join(process.env.QA_HUB_DIR, "hub.sqlite")].find((f) => existsSync(f));
+  if (!file) console.log("SKIP quality:events: no hub.sqlite in the Hub's data folder");
+  else {
+    const db = new DatabaseSync(file, { readOnly: true });
+    const plan = db.prepare("SELECT kind, detail FROM hub_kit_plan_events WHERE kind IN ('tracker_recorded','tracker_failed')").all().map((r) => ({ kind: r.kind, d: JSON.parse(r.detail ?? "{}") }));
+    const member = db.prepare("SELECT kind, count(*) n FROM hub_tracker_events GROUP BY kind").all();
+    db.close();
+    const has = (kind, record) => plan.filter((x) => x.kind === kind && x.d.record === record).length;
+    for (const record of ["plan_started", "share_taken", "share_merged"])
+      check("quality:events", has("tracker_recorded", record) > 0, `the Hub keeps 기록됨 for ${record} (${has("tracker_recorded", record)})`);
+    const failedOnes = plan.filter((x) => x.kind === "tracker_failed");
+    check("quality:events", failedOnes.length > 0 && failedOnes.every((x) => typeof x.d.reason === "string" && x.d.reason.length > 0), `the Hub keeps 기록하지 못함 with its reason (${failedOnes.length}: ${[...new Set(failedOnes.map((x) => `${x.d.record}: ${x.d.reason}`))].slice(0, 2).join(" / ")})`);
+    const n = Object.fromEntries(member.map((r) => [r.kind, Number(r.n)]));
+    check("quality:events", n.records_on > 0 && n.records_off > 0, `the Hub keeps 작업 기록 켜짐/꺼짐 (records_on ${n.records_on ?? 0}, records_off ${n.records_off ?? 0})`);
+    check("quality:events", n.token_ok > 0 && n.token_not_ok > 0, `the Hub keeps 토큰 통함/안 통함 (token_ok ${n.token_ok ?? 0}, token_not_ok ${n.token_not_ok ?? 0})`);
+  }
+}
+
+// "자동으로 일하기": the switch and its words, pressed to the other way and back (QA 담당 C's, as the run left it).
+if (phase === "set") {
+  const sw = (html) => /<form class="switch" method="post" action="\/me\/auto-work">[\s\S]*?<\/form>/.exec(html)?.[0] ?? "";
+  const words = (html) => /<span class="full">([^<]+)<\/span>/.exec(sw(html))?.[1] ?? null;
+  const said = (on) => `자동으로 일하기 ${on ? "켜짐" : "꺼짐"}`;
+  const before = await get(C.session, "/tracker");
+  const was = /aria-pressed="true"/.test(sw(before));
+  check("Unchanged:auto-work", words(before) === said(was), `the header switch says ${said(was)} (aria-pressed ${was})`, String(words(before)));
+  const one = await c.hubRequest(t, "POST", "/me/auto-work", { cookie: C.session, body: new URLSearchParams({ csrf: csrfOf(before), on: was ? "0" : "1", back: "/tracker" }) });
+  const onPage = await get(C.session, one.headers.location ?? "/tracker");
+  check("Unchanged:auto-work", words(onPage) === said(!was) && /aria-pressed="(true|false)"/.exec(sw(onPage))?.[1] === String(!was), `pressed → ${said(!was)}`, `${one.status} ${String(words(onPage))}`);
+  const two = await c.hubRequest(t, "POST", "/me/auto-work", { cookie: C.session, body: new URLSearchParams({ csrf: csrfOf(onPage), on: was ? "1" : "0", back: "/tracker" }) });
+  const offPage = await get(C.session, two.headers.location ?? "/tracker");
+  check("Unchanged:auto-work", words(offPage) === said(was), `pressed again → ${said(was)}`, `${two.status} ${String(words(offPage))}`);
+  // [quality: states] 작업 기록 연동, 저장 실패: the reason, and every field as typed; the saved settings stay.
+  const page0 = await get(S.admin, "/tracker");
+  const field = (html, name) => decode(new RegExp(`<textarea[^>]*\\bname="${name}"[^>]*>([\\s\\S]*?)</textarea>`).exec(html)?.[1] ?? "").replace(/^\n/, "");
+  const keep = field(page0, "server");
+  const typed = { server: "이건 서버가 아닙니다", settings: "JIRA_URL=https://typed.example.test", tokenName: "TYPED_TOKEN_NAME", [`guide-${S.project}`]: "입력 유지 확인용 안내 글" };
+  const bad = await c.hubRequest(t, "POST", "/tracker", { cookie: S.admin, body: new URLSearchParams({ csrf: csrfOf(page0), ...typed }) });
+  const alert = /role="alert"[^>]*>([\s\S]*?)<\/(p|div)>/.exec(bad.text)?.[1]?.replace(/<[^>]+>/g, "").trim() ?? "";
+  check("quality:states", bad.status === 400 && alert.length > 0, `/tracker 저장 실패 shows its reason ("${alert}")`, `status ${bad.status}`);
+  check("quality:states", Object.entries(typed).every(([k, v]) => field(bad.text, k) === v), "/tracker 저장 실패 keeps every field as typed", JSON.stringify(Object.fromEntries(Object.keys(typed).map((k) => [k, field(bad.text, k)]))));
+  check("quality:states", field(await get(S.admin, "/tracker"), "server") === keep, "the refused save left the saved 트래커 MCP 서버 as it was");
+  check("Unchanged:auto-work", !/작업 기록/.test(sw(onPage)) && /작업 기록 꺼짐/.test(/<form[^>]*action="\/me\/tracker-records"[\s\S]*?<\/form>/.exec(onPage)?.[0] ?? ""), "the auto-work switch left C's 작업 기록 꺼짐 as it was");
+}
+process.exit(failed);
+JS
+cat >"$W/quality.mjs" <<'JS'
+// [quality: a11y-scan] setup: a plan waiting on its confirm screen (the 예상 시간 칸), the paths to scan (작업 기록 연동, /mac,
+// 새 Story, the plans' pages with their tracker lines), and a sign-in proxy in front of the router-mode Hub as the PL (the
+// admin), as docs/qa.md's browser access does. It writes the paths and the proxy's port, then serves until stopped.
+import http from "node:http";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const [root, via, stateDir, pathsFile, portFile] = process.argv.slice(2);
+const c = await import(join(root, "scripts/qa-hub-client.mjs"));
+const t = c.hubTarget({ hub: "https://hub.example.test", via });
+const S = JSON.parse(readFileSync(join(stateDir, "state.json"), "utf8"));
+const PL = S.m.pl;
+const page = async (path) => (await c.hubRequest(t, "GET", path, { cookie: PL.session })).text;
+const csrfOf = (html) => /name="csrf" value="([^"]+)"/.exec(html)?.[1] ?? c.refuse("no csrf on the page");
+const paths = ["/tracker", "/mac", `/projects/${S.project}/new-story`];
+try {
+  const made = await c.hubRequest(t, "POST", `/projects/${S.project}/plans`, { cookie: PL.session, body: new URLSearchParams({ csrf: csrfOf(await page(`/projects/${S.project}/new-story`)), title: "QA 접근성 확인용 기획", intent: "README 첫 줄 끝에 마침표를 붙이고 싶어요. (QA 시험 기획)" }) });
+  const plan = /^\/plans\/([^/?#]+)$/.exec(made.headers.location ?? "")?.[1];
+  const sl = plan ? (await c.storyCall(t, PL.links["app-be"], "POST", "/api/link/story/kit-split-next", { holder: PL.holder })).lease : null;
+  if (sl?.plan.id === plan) {
+    await c.storyCall(t, PL.links["app-be"], "POST", "/api/link/story/kit-split-result", { holder: PL.holder, planId: plan, leaseId: sl.leaseId, revision: sl.revision, result: { kind: "proposal", shares: ["app-be", "rec-a"].map((n) => ({ repoId: S.repos[n], text: `${n}: README 첫 줄 끝에 마침표를 붙인다`, estimateMinutes: 240 })) } });
+    paths.push(`/plans/${plan}`);
+  } else console.error(`no confirm screen: ${made.status}`);
+} catch (e) { console.error(`no confirm screen: ${e.message}`); }
+const seen = new Set(paths);
+for (const from of ["/board", "/archive"]) for (const m of (await page(from)).matchAll(/href="(\/plans\/[A-Za-z0-9_-]+)"/g)) if (!seen.has(m[1]) && seen.size < 14) { seen.add(m[1]); paths.push(m[1]); }
+writeFileSync(pathsFile, paths.join("\n") + "\n");
+const s = http.createServer((q, r) => {
+  const h = { ...q.headers, host: "hub.example.test", cookie: `pazmo_hub=${PL.session}` };
+  if (q.headers.origin) h.origin = "https://hub.example.test";
+  const u = new URL(via);
+  const o = http.request({ host: u.hostname, port: Number(u.port), path: q.url, method: q.method, headers: h }, (a) => { const hs = { ...a.headers }; delete hs["set-cookie"]; r.writeHead(a.statusCode, hs); a.pipe(r); });
+  o.on("error", () => { r.writeHead(502); r.end(); });
+  q.pipe(o);
+});
+s.listen(0, "127.0.0.1", () => writeFileSync(portFile, String(s.address().port)));
+process.on("SIGTERM", () => process.exit(0));
+JS
 status=0
+node "$W/unchanged.mjs" "$(pwd)" "$BASE_URL" "$QA_STATE" empty || status=1
 case " ${QA_EXAMPLES:-E1 E2 E3 E4 E5 E6 E7 E8 E9} " in *" E1 "*) node "$W/checks.mjs" "$(pwd)" "$BASE_URL" "$QA_STATE" || status=1 ;; esac
 node "$W/records.mjs" "$(pwd)" "$BASE_URL" "$QA_STATE" "${QA_EXAMPLES:-E1 E2 E3 E4 E5 E6 E7 E8 E9}" || status=1
+node "$W/unchanged.mjs" "$(pwd)" "$BASE_URL" "$QA_STATE" set || status=1
+
+# [quality: a11y-scan]: WCAG 2.2 A and AA rules (axe) on 작업 기록 연동, /mac (its new row), 새 Story and the plans' pages
+# (their tracker lines, and one plan on its confirm screen with the 예상 시간 칸), through a sign-in proxy as the PL.
+if [ "${QA_A11Y:-1}" = 1 ]; then
+  node "$W/quality.mjs" "$(pwd)" "$BASE_URL" "$QA_STATE" "$W/a11y.paths" "$W/a11y.port" 2>"$W/quality.log" &
+  QPID=$!
+  for _ in $(seq 1 120); do [ -s "$W/a11y.port" ] && break; sleep 0.5; done
+  CHROME_MAJOR=$( { google-chrome --version 2>/dev/null || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version 2>/dev/null; } | sed -nE 's/[^0-9]*([0-9]+)\..*/\1/p' | head -1)
+  if [ ! -s "$W/a11y.port" ]; then echo "SKIP quality:a11y-scan: the sign-in proxy did not start ($(tail -1 "$W/quality.log"))"
+  elif [ -z "$CHROME_MAJOR" ]; then echo "SKIP quality:a11y-scan: no Chrome installed"
+  else
+    grep -q "no confirm screen" "$W/quality.log" && echo "  .. quality:a11y-scan: $(grep -m1 'no confirm screen' "$W/quality.log") (the 예상 시간 칸 is not scanned)"
+    while read -r path; do
+      [ -n "$path" ] || continue
+      url="http://127.0.0.1:$(cat "$W/a11y.port")$path"
+      out=$(npx -y -p "chromedriver@$CHROME_MAJOR" -p @axe-core/cli@4.14.0 -c "axe \"$url\" --chromedriver-path \"\$(command -v chromedriver)\" --tags wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa --exit" 2>&1); code=$?
+      if [ "$code" -eq 0 ] && grep -q "0 violations found" <<<"$out"; then echo "PASS quality:a11y-scan $path: 0 violations found"
+      elif grep -q "Violation of" <<<"$out"; then echo "FAIL quality:a11y-scan $path: $(grep -oE 'Violation of "[^"]+" with [0-9]+ occurrences?' <<<"$out" | tr '\n' ';')"; status=1
+      else echo "SKIP quality:a11y-scan $path: the scan did not run ($(grep -v '^\s*$' <<<"$out" | tail -1 | cut -c1-200))"; fi
+    done <"$W/a11y.paths"
+  fi
+  kill "$QPID" 2>/dev/null; wait "$QPID" 2>/dev/null
+fi
 exit $status
