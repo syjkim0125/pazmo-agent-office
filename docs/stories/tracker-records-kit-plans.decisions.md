@@ -205,6 +205,14 @@ D24. The repo split's AI answers `estimateMinutes` per share, a whole number of 
 - To reverse: cheap
 - Kept true by: tests/team-kit-splitter.test.mjs "tracker-records-kit-plans T6, E3…", tests/hub-kit-records.test.mjs "tracker-records-kit-plans T6, E3…", tests/hub-kit-plan-store.test.mjs "tracker-records-kit-plans T6: a Mac plan…"
 
+D25. A share's work time is the sum, on the Office that ran its current kit session, of each kit turn's claude run (from the claude run's start to its end; conflict fixes, retries and failed turns included), kept in the share's session state (`state.json`, saved every minute while a turn runs) and sent with the merge result (`workSeconds`); a share that started over on another member's Office counts only the new Office's turns, and a session folder made before T7 sends none     Status: proposed
+- Chosen: the executor Office's own session record, read once GitHub has merged; the Hub stores it in `hub_kit_shares.work_seconds` with the merge and drops (stores null) a value that is not 0 to 366 days of whole seconds, never refusing the merge for it.
+- Instead of: adding the earlier executor's turns on a handover (that Office's session folder is gone or unreachable, and its turns were the earlier member's work, not the one the Task is logged under); counting from the share's start to its merge on the Hub's clock (counts the waiting for the PL, against H1); a partial sum for a session already running when the Office updated (an undercount logged as the work time).
+- Because: H1 and E5 (the AI's actual run time of the share's turns, the conflict fix turns included, logged once at the merge) and the plan's "기록은 일을 기다리게 하지 않는다".
+- You would notice it is wrong if: after a handover the Task's work log is much shorter than the plan page's conversation suggests, or a share in flight during the Office update shows `기록됨: 머지 · <시각>` without a work time and no work log in the tracker.
+- To reverse: cheap
+- Kept true by: tests/team-kit-session.test.mjs "tracker-records-kit-plans T7, E5, H1…", tests/team-kit-lane.test.mjs "tracker-records-kit-plans T7, E5…", tests/hub-kit-records.test.mjs "E5: the executor records its merge once…", "tracker-records-kit-plans T7, E5…"
+
 ## Flags
 
 F1. Company certificate for the tracker MCP container (from T3)

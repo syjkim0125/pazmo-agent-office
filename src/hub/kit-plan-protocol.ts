@@ -71,6 +71,8 @@ export const KIT_PLAN_LIMITS = {
   conflictCommitsMax: 200,
   /** tracker-records-kit-plans T6: a share's 예상 시간, in whole minutes (999시간 at most). */
   estimateMinutesMax: 999 * 60,
+  /** tracker-records-kit-plans T7: a merged share's work time, in whole seconds (a year at most). */
+  workSecondsMax: 366 * 24 * 60 * 60,
 } as const;
 
 /** `splitting` is Office work; `proposed` waits for the PL; `running` has shares; `done` and `cancelled` are finished. */
@@ -188,9 +190,14 @@ export type KitShareReport = {
  * branch in the work copy. `files` the conflicting files; `commits` the base branch's commits (newest first) that
  * changed them since the share's branch left it, for the Hub to name the plan merged before (E7). An older Hub refuses
  * this kind (400): the Office then reports `failed` as before.
+ *
+ * tracker-records-kit-plans T7 (E5, H1): `workSeconds` on `merged` is how long the share's kit turns ran on this Office,
+ * summed (each turn's claude run, conflict fixes and retries included); absent when the Office does not know it (an
+ * older Office, or a session that started before it counted). The Hub keeps it for the merged record; a value it
+ * cannot take is dropped, never a reason to refuse the merge.
  */
 export type KitMergeResult =
-  | { kind: "merged"; prUrl: string; mergeCommit: string }
+  | { kind: "merged"; prUrl: string; mergeCommit: string; workSeconds?: number }
   | { kind: "failed"; reason: string }
   | { kind: "conflict"; files: string[]; commits: string[] };
 /** `kit-share-merged` answers `{ ok, fixing }`: `fixing` when a `conflict` went back to the kit (an older Hub: absent). */

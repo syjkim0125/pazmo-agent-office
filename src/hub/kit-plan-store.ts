@@ -283,6 +283,8 @@ type ShareRow = {
   running: number | null;
   /** share-pool-distribution S3b: KitConflict as JSON, once the share's merge conflicted; null before (and on older rows). */
   conflict: string | null;
+  /** tracker-records-kit-plans T7: the executor Office's kit turn time, set with the merge; null while not known. */
+  work_seconds?: number | null;
   created_at: number;
   updated_at: number;
 };
@@ -1717,15 +1719,19 @@ export class KitPlanBoard {
       if (share.stage !== "accepted") wrongState();
       if (isObject(r) && r.kind === "conflict") return this.#conflict(l, share, plan, conflictFiles(r.files), conflictCommits(r.commits));
       let merge: KitMerge;
+      let workSeconds: number | null = null;
       if (isObject(r) && r.kind === "merged") {
         const url = typeof r.prUrl === "string" ? r.prUrl : "";
         if (url.length > L.urlMax || !/^https:\/\/[^\s]+$/.test(url)) invalid(`prUrl은 ${L.urlMax}자 이하 https:// 주소여야 합니다.`);
         if (typeof r.mergeCommit !== "string" || !SHA.test(r.mergeCommit)) invalid("mergeCommit은 40자리 16진수 커밋이어야 합니다.");
         merge = { state: "merged", prUrl: url, mergeCommit: r.mergeCommit as string, at: this.#now() };
+        // T7 (E5): the work time for the merged record; one the Hub cannot take is dropped, the merge never refused for it.
+        const work = (r as { workSeconds?: unknown }).workSeconds;
+        workSeconds = typeof work === "number" && Number.isSafeInteger(work) && work >= 0 && work <= L.workSecondsMax ? work : null;
       } else if (isObject(r) && r.kind === "failed") {
         merge = { state: "failed", reason: plText(r.reason, L.failureMax, `실패 이유는 1~${L.failureMax}자여야 합니다.`), at: this.#now() };
       } else return invalid("결과 종류는 merged 또는 failed여야 합니다.");
-      this.#setShare(share, { merge: JSON.stringify(merge), ...SHARE_LEASE_CLEARED });
+      this.#setShare(share, { merge: JSON.stringify(merge), ...(merge.state === "merged" ? { work_seconds: workSeconds } : {}), ...SHARE_LEASE_CLEARED });
       this.#event(plan.id, share.id, l.member.id, merge.state === "merged" ? "merged" : "merge_failed", merge.state === "merged" ? merge.prUrl : merge.reason);
       // A merged share no longer counts for its executor (D2, E4).
       if (merge.state === "merged") {

@@ -87,6 +87,11 @@ export const KIT_ALLOWED_HOSTS = ["api.anthropic.com", "registry.npmjs.org"] as 
 export const KIT_TURN_MS = 2 * 60 * 60 * 1000;
 /** How often a running turn's files are read for its progress (E4). */
 export const KIT_PROGRESS_MS = 20_000;
+/**
+ * tracker-records-kit-plans T7: how often a running turn's time so far is written to the share's state, so a turn
+ * the Office does not live to finish still counts the time it ran (up to this much is lost).
+ */
+export const KIT_WORK_SAVE_MS = 60_000;
 const LISTING_MS = 60_000;
 /** One stream line (a large tool result) may be this long; a longer one stops the turn. */
 const LINE_MAX = 16 * 1024 * 1024;
@@ -132,6 +137,10 @@ export type KitSessionConfig = {
   timeoutMs?: number;
   /** How often a running turn's files are read for its progress; default KIT_PROGRESS_MS. */
   progressMs?: number;
+  /** How often a running turn's time so far is kept (T7); default KIT_WORK_SAVE_MS. */
+  workSaveMs?: number;
+  /** The clock a turn's run time is measured with (T7); default Date.now. */
+  now?: () => number;
   /** The folder the Office's data volume is mounted at; default the image's home. */
   volumeRoot?: string;
   /** The image's scanner engines, the same path in the Office's container and in the kit's; default CONTAINER_SCAN_ENGINES. */
@@ -159,6 +168,12 @@ export type KitSessionState = {
    * not used.
    */
   restarts?: number;
+  /**
+   * tracker-records-kit-plans T7 (E5, H1): the seconds the share's kit turns have run in this session, summed (each
+   * turn's claude run, from its start to its end; conflict fixes, retries and turns that failed included), kept while
+   * a turn runs (KIT_WORK_SAVE_MS). Absent in a folder made before T7: the sum is not known.
+   */
+  workSeconds?: number;
 };
 
 /** One turn's outcome. `ended` is a turn claude finished normally; `reason` says in the PL's words why not. */
@@ -624,6 +639,20 @@ export function createKitSessions(c: KitSessionConfig) {
     writeFileSync(temp, JSON.stringify(s, null, 2) + "\n", { flag: "wx", mode: 0o600 });
     renameSync(temp, file);
   };
+  /** The state as it is now with `patch` on it (a running turn writes the started mark and its time apart). */
+  const updateState = (shareId: string, patch: (s: KitSessionState) => Partial<KitSessionState>) => {
+    const now = readState(shareId);
+    if (now) writeState({ ...now, ...patch(now) });
+  };
+  const clock = c.now ?? Date.now;
+  /**
+   * T7: the share's kit turn time so far, in whole seconds, for its merge result; null when this Office has no session
+   * for the share, or the session started before the Office counted it.
+   */
+  const workSeconds = (shareId: string): number | null => {
+    const w = readState(shareId)?.workSeconds;
+    return typeof w === "number" && Number.isSafeInteger(w) && w >= 0 ? w : null;
+  };
   /** The data volume's path of a folder of the Office's data (a mount's `volume-subpath`). */
   const subpath = (path: string): string => {
     const real = realpathSync(path);
@@ -673,6 +702,7 @@ export function createKitSessions(c: KitSessionConfig) {
       baseline: storyDocs(work).map((n) => fingerprint(work, n)),
       earlier: share.earlier.map((e) => ({ folder: folders.get(e.repo.id)!, name: e.repo.name, commit: e.commit })),
       ...(share.restarts ? { restarts: share.restarts } : {}),
+      workSeconds: 0,
     };
     writeState(state);
     log(`team: kit share ${share.shareId}: prepared ${share.repo.name} on ${base.slice(0, 7)} with kit ${share.kit.version}`);
@@ -921,6 +951,20 @@ export function createKitSessions(c: KitSessionConfig) {
               });
           }, c.progressMs ?? KIT_PROGRESS_MS)
         : null;
+      // T7 (E5, H1): the turn's claude run is timed from here to its end, added to the share's sum and kept while it
+      // runs, so a turn cut by an Office restart counts what it ran. A session from before T7 has no sum to add to.
+      const counted = typeof opened.workSeconds === "number";
+      const ranFrom = clock();
+      const keepTime = () => {
+        if (!counted) return;
+        try {
+          const ran = Math.max(0, Math.round((clock() - ranFrom) / 1000));
+          updateState(share.shareId, () => ({ workSeconds: opened.workSeconds! + ran }));
+        } catch (error) {
+          log(`team: kit share ${share.shareId}: turn ${turn} could not keep its run time (${why(error)})`);
+        }
+      };
+      const timer = counted ? setInterval(keepTime, c.workSaveMs ?? KIT_WORK_SAVE_MS) : null;
       let run: Awaited<ReturnType<typeof superviseTurn>>;
       try {
         run = await superviseTurn(child, {
@@ -933,10 +977,12 @@ export function createKitSessions(c: KitSessionConfig) {
           // Recorded the moment claude shows the session, so a turn the Office does not live to finish is resumed (D30),
           // never opened again with the same id.
           onSession: () => {
-            if (!opened.started) writeState({ ...opened, started: true });
+            if (!opened.started) updateState(share.shareId, () => ({ started: true }));
           },
         });
       } finally {
+        if (timer) clearInterval(timer);
+        keepTime();
         turnOver = true;
         if (poll) clearInterval(poll);
         await (reading ?? Promise.resolve());
@@ -1089,7 +1135,7 @@ export function createKitSessions(c: KitSessionConfig) {
     rmSync(dir, { recursive: true, force: true, maxRetries: 2 });
   }
 
-  return { prepare, runTurn, cleanup, exportHead, importBase, drop, state: readState };
+  return { prepare, runTurn, cleanup, exportHead, importBase, drop, state: readState, workSeconds };
 }
 
 export type KitSessions = ReturnType<typeof createKitSessions>;

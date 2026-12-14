@@ -43,12 +43,12 @@ function world({ server = true, on = [] } = {}) {
     return id;
   };
   /** The share's turn to 수락 and its merge, on the executor's link. */
-  const acceptAndMerge = (link, lease, sha, merged = true) => {
+  const acceptAndMerge = (link, lease, sha, merged = true, work = {}) => {
     const id = lease.share.shareId;
     kitPlans.report(link, H, id, lease.leaseId, lease.share.turn, { stage: "review", message: "리뷰", review: REVIEW });
     kitPlans.review(ctx.pl, id, lease.share.turn, "accept", null);
     kitPlans.report(link, H, id, lease.leaseId, lease.share.turn + 1, { stage: "accepted", message: "수락", commit: sha });
-    if (merged) kitPlans.merged(link, H, id, lease.leaseId, { kind: "merged", prUrl: "https://github.example.com/team/x/pull/1", mergeCommit: SHA3 });
+    if (merged) kitPlans.merged(link, H, id, lease.leaseId, { kind: "merged", prUrl: "https://github.example.com/team/x/pull/1", mergeCommit: SHA3, ...work });
   };
   /** The start record done: the Story EEVEE-1, the shares' Tasks EEVEE-2, EEVEE-3 in order. */
   const recordStart = (id) => {
@@ -145,9 +145,8 @@ test("E5: the executor records its merge once; every share merged, the PL record
   w.kitPlans.recordResult(w.links.bFe, H, taken.recordId, taken.leaseId, { kind: "done", issues: ["EEVEE-2"] });
   w.tick(3 * 60 * 60_000);
   // The Office keeps its lease meanwhile (here: takes it again).
-  w.acceptAndMerge(w.links.bFe, w.kitPlans.shareNext(w.links.bFe, H), SHA1);
-  // T7 fills the work time; until then the merge goes without it.
-  w.db.prepare("UPDATE hub_kit_shares SET work_seconds=? WHERE id=?").run(3900, fe.share.shareId);
+  // T7: the executor's Office sends its kit turn time with the merge.
+  w.acceptAndMerge(w.links.bFe, w.kitPlans.shareNext(w.links.bFe, H), SHA1, true, { workSeconds: 3900 });
   const merged = w.kitPlans.recordNext(w.links.bFe, H);
   assert.deepEqual(merged.event, {
     kind: "share_merged", planId: id, shareId: fe.share.shareId, repo: "app-fe", taskKey: "EEVEE-2", endDate: trackerDay(1_000_000 + 3 * 60 * 60_000), workSeconds: 3900,
@@ -164,7 +163,7 @@ test("E5: the executor records its merge once; every share merged, the PL record
   assert.equal(w.kitPlans.recordNext(w.links.plBe, H).event.kind, "plan_done");
   const plDone = w.kitPlans.recordNext(w.links.plBe, H);
   assert.deepEqual(plDone.event, { kind: "plan_done", planId: id, storyKey: "EEVEE-1" });
-  // C's records: taken first (the oldest), then the merge without a work time yet.
+  // C's records: taken first (the oldest), then the merge without a work time (an Office that did not send one).
   const cTaken = w.kitPlans.recordNext(w.links.cBe, H);
   assert.equal(cTaken.event.kind, "share_taken");
   w.kitPlans.recordResult(w.links.cBe, H, cTaken.recordId, cTaken.leaseId, { kind: "done", issues: ["EEVEE-3"] });
@@ -172,6 +171,26 @@ test("E5: the executor records its merge once; every share merged, the PL record
   assert.deepEqual([cMerged.event.kind, cMerged.event.workSeconds], ["share_merged", null]);
   const records = w.db.prepare("SELECT kind,COUNT(*) n FROM hub_kit_records WHERE plan_id=? GROUP BY kind ORDER BY kind").all(id).map((r) => [r.kind, r.n]);
   assert.deepEqual(records, [["plan_done", 1], ["plan_started", 1], ["share_merged", 2], ["share_taken", 2]]);
+});
+
+test("tracker-records-kit-plans T7, E5: a work time the Hub cannot take is dropped, never a reason to refuse the merge", () => {
+  for (const bad of [-1, 1.5, "3900", KIT_PLAN_LIMITS.workSecondsMax + 1, null]) {
+    const w = world({ on: ["pl", "b", "c"] });
+    const id = w.running();
+    const fe = w.kitPlans.shareNext(w.links.bFe, H);
+    w.acceptAndMerge(w.links.bFe, fe, SHA1, true, { workSeconds: bad });
+    const row = w.db.prepare("SELECT merge,work_seconds FROM hub_kit_shares WHERE id=?").get(fe.share.shareId);
+    assert.deepEqual([JSON.parse(row.merge).state, row.work_seconds], ["merged", null], String(bad));
+    assert.equal(w.view(id).shares[0].merge.state, "merged");
+  }
+  // A failed merge keeps nothing; the merge after the PL's retry carries the time.
+  const w = world({ on: ["pl", "b", "c"] });
+  w.running();
+  const fe = w.kitPlans.shareNext(w.links.bFe, H);
+  w.acceptAndMerge(w.links.bFe, fe, SHA1, false);
+  w.kitPlans.merged(w.links.bFe, H, fe.share.shareId, fe.leaseId, { kind: "failed", reason: "보호 규칙", workSeconds: 60 });
+  assert.equal(w.db.prepare("SELECT work_seconds FROM hub_kit_shares WHERE id=?").get(fe.share.shareId).work_seconds, null);
+  assert.equal(KIT_PLAN_LIMITS.workSecondsMax, 366 * 24 * 60 * 60);
 });
 
 test("H4, E7: a share's executor with 작업 기록 off or no working token is skipped with the reason; an unknown token is not", () => {
