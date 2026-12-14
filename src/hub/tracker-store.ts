@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS hub_tracker_team(id INTEGER PRIMARY KEY CHECK(id=1),s
 CREATE TABLE IF NOT EXISTS hub_tracker_guides(project_id TEXT PRIMARY KEY REFERENCES hub_projects(id),guide TEXT NOT NULL,updated_by TEXT NOT NULL REFERENCES hub_members(id),updated_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS hub_tracker_members(member_id TEXT PRIMARY KEY REFERENCES hub_members(id),records_on INTEGER NOT NULL CHECK(records_on IN (0,1)),updated_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS hub_tracker_events(id INTEGER PRIMARY KEY AUTOINCREMENT,member_id TEXT NOT NULL REFERENCES hub_members(id),kind TEXT NOT NULL,detail TEXT,at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS hub_tracker_tokens(member_id TEXT PRIMARY KEY REFERENCES hub_members(id),state TEXT NOT NULL CHECK(state IN ('ok','refused','missing')),user TEXT,checked_at INTEGER NOT NULL);
 `;
 
 export const TRACKER_LIMITS = { server: 500, settingLines: 40, settingLine: 1000, tokenName: 64, guide: 4000 };
@@ -56,6 +57,12 @@ export type TrackerOfficeSettings = {
   guides: { projectId: string; guide: string }[];
 };
 export type TrackerEventKind = "records_on" | "records_off" | "settings_saved";
+/**
+ * What the Hub knows of a member's tracker token (T4 reads it, T5 reports it from the member's Office): `ok` the tracker
+ * took it, `refused` the tracker did not, `missing` the Office has none; `unknown` until an Office has said (no row).
+ * Only `refused` and `missing` count as "no working token" for H4.
+ */
+export type TrackerTokenState = "unknown" | "ok" | "refused" | "missing";
 export type TrackerEvent = { kind: string; detail: string | null; at: number };
 
 type Arg = string | number | null;
@@ -233,6 +240,20 @@ export class TrackerSettings {
   /** When the member last turned the switch, or null when they never did. */
   switchedAt(memberId: string): number | null {
     return this.#get<{ updated_at: number }>("SELECT updated_at FROM hub_tracker_members WHERE member_id=?", memberId)?.updated_at ?? null;
+  }
+
+  /** The member's token as the Hub last heard of it (TrackerTokenState); never the token itself. */
+  tokenState(memberId: string): TrackerTokenState {
+    return this.#get<{ state: TrackerTokenState }>("SELECT state FROM hub_tracker_tokens WHERE member_id=?", memberId)?.state ?? "unknown";
+  }
+  /** Keeps what a member's Office found of its token (T5 reports it; `user` is the tracker's id of the token's user). */
+  setTokenState(memberId: string, state: Exclude<TrackerTokenState, "unknown">, user: string | null): void {
+    if (!["ok", "refused", "missing"].includes(state)) invalid("토큰 상태는 ok, refused, missing 중 하나여야 합니다.");
+    this.#run(
+      `INSERT INTO hub_tracker_tokens(member_id,state,user,checked_at) VALUES (?,?,?,?)
+       ON CONFLICT(member_id) DO UPDATE SET state=excluded.state,user=excluded.user,checked_at=excluded.checked_at`,
+      memberId, state, state === "ok" ? user : null, this.#now(),
+    );
   }
 
   /** What a member's Office reads to record (T3, T4): see TrackerOfficeSettings. */

@@ -165,7 +165,8 @@ try {
   if (event.kind === "share_merged") {
     const task = await call("get_issue", { key: event.taskKey });
     await call("update_issue", { key: event.taskKey, endDate: event.endDate, status: "완료" });
-    if (!task.worklogs.some((w) => w.comment === marker(event.shareId)))
+    // A work time not known yet (null) is not logged, as the prompt says.
+    if (event.workSeconds !== null && !task.worklogs.some((w) => w.comment === marker(event.shareId)))
       await call("add_worklog", { key: event.taskKey, timeSpent: hm(Math.max(1, Math.ceil(event.workSeconds / 60))), started: event.endDate, comment: marker(event.shareId) });
     finish({ ok: true, issues: [event.taskKey] });
   }

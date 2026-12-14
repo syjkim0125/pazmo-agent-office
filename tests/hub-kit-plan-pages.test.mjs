@@ -4,6 +4,8 @@ import { startTestHub } from "./hub-fixture.mjs";
 import { KitPlanBoard } from "../src/hub/kit-plan-store.ts";
 import { KIT_REPORT_DOC_PATH, kitWa } from "../src/hub/kit-plan-protocol.ts";
 import { MAC_OFFLINE_MS } from "../src/hub/store.ts";
+import { teamTime } from "../src/hub/pages.ts";
+import { KIT_RECORD_LIMITS } from "../src/hub/tracker-protocol.ts";
 
 // The hubs these tests start never look for the kit on the network (hub-story-runs-on-kit D10).
 process.env.PAZMO_HUB_KIT_SOURCE = "off";
@@ -1137,4 +1139,81 @@ test("share-pool-distribution E7, E8: a merge that conflicts with a plan merged 
   assert.equal(w.view(y).state, "done");
   // The particle after a plan's title follows how its last letter is read.
   assert.deepEqual([kitWa("차단하기"), kitWa("차단 API 1"), kitWa("차단 API 2"), kitWa("쿠폰 만료 알림")], ["와", "과", "와", "과"]);
+});
+
+test("tracker-records-kit-plans S1, E3, E4, E5, E7, E8: the plan page shows the tracker's keys and each record's line; a plan without records shows none", async (t) => {
+  const IMAGE = `ghcr.io/team/tracker-mcp@sha256:${"a".repeat(64)}`;
+  const settings = (w) => w.board.tracker.save(w.admin.member, { server: IMAGE, settings: "", tokenName: "JIRA_PERSONAL_TOKEN", guides: { [w.projectId]: "안내" } });
+  // E7's last line and the Unchanged: a PL who has 작업 기록 off, or a Hub without a server, shows no tracker line.
+  const plain = await world(t);
+  settings(plain);
+  const untracked = plain.running();
+  office(plain, plain.linkOf(plain.c, plain.be));
+  assert.ok(!(await plain.page(untracked)).includes("트래커"));
+
+  let now = Date.now();
+  const w = await world(t, { now: () => now });
+  const k = w.kitPlans();
+  settings(w);
+  w.board.tracker.setRecords(w.pl.member, true);
+  w.board.tracker.setRecords(w.c.member, true);
+  const id = w.running();
+  let text = await w.page(id);
+  assert.ok(text.includes('<p class="wrap">트래커: 기록 전: 기획 시작</p>'), "기록 전");
+  const cBe = w.linkOf(w.c, w.be);
+  const oc = office(w, cBe);
+  const [be, fe] = w.view(id).shares;
+  text = await w.page(id);
+  assert.ok(text.includes('<div class="kittracker"><p class="wrap">기록 전: 맡음</p></div>'));
+
+  // E8: the start record failed: the reason, and that the Office tries again.
+  const start = k.recordNext(w.plBe, H);
+  k.recordResult(w.plBe, H, start.recordId, start.leaseId, { kind: "failed", code: "TRACKER", reason: "트래커가 응답하지 않습니다." });
+  text = await w.page(id);
+  assert.ok(text.includes('<p class="wrap">트래커: 기록하지 못했습니다: 트래커가 응답하지 않습니다. Office가 다시 시도합니다.</p>'), "기록하지 못함");
+  now += KIT_RECORD_LIMITS.retryMs[0];
+  const again = k.recordNext(w.plBe, H);
+  k.recordResult(w.plBe, H, again.recordId, again.leaseId, {
+    kind: "done", story: "EEVEE-1", tasks: [{ shareId: be.id, key: "EEVEE-2" }, { shareId: fe.id, key: "EEVEE-3" }], issues: ["EEVEE-1", "EEVEE-2", "EEVEE-3"],
+  });
+  // S1: the Story's key in the head, each Task's in its box (as text: the tracker gives keys, not addresses).
+  text = await w.page(id);
+  assert.ok(text.includes('<p class="wrap">트래커: <b>EEVEE-1</b></p>'));
+  assert.ok(text.includes('<div class="kittracker"><p class="wrap">트래커: <b>EEVEE-2</b></p><p class="wrap">기록 전: 맡음</p></div>'));
+  assert.ok(text.includes('<div class="kittracker"><p class="wrap">트래커: <b>EEVEE-3</b></p></div>'));
+
+  // E4: C's Office records the share taken.
+  const taken = k.recordNext(cBe, H);
+  k.recordResult(cBe, H, taken.recordId, taken.leaseId, { kind: "done", issues: ["EEVEE-2"] });
+  const at = w.view(id).tracker.shares[be.id].taken.at;
+  text = await w.page(id);
+  assert.ok(text.includes(`<p class="wrap">기록됨: 맡음 · ${teamTime(at)}</p>`), "기록됨: 맡음");
+
+  // E5: accepted and merged: the merge's line, 기록 전 until C's Office records it.
+  oc.report(1, { stage: "review", message: "리뷰", review: { path: "docs/r.md", text: "# 리뷰\n" } });
+  k.review(w.pl.member, be.id, 1, "accept", null);
+  oc.report(2, { stage: "accepted", message: "수락", commit: SHA });
+  k.merged(cBe, H, be.id, oc.lease.leaseId, { kind: "merged", prUrl: "https://github.example.com/team/app-be/pull/1", mergeCommit: "2".repeat(40) });
+  assert.ok((await w.page(id)).includes('<p class="wrap">기록 전: 머지</p>'));
+  const merged = k.recordNext(cBe, H);
+  k.recordResult(cBe, H, merged.recordId, merged.leaseId, { kind: "done", issues: ["EEVEE-2"] });
+  text = await w.page(id);
+  assert.ok(text.includes(`<p class="wrap">기록됨: 머지 · ${teamTime(w.view(id).tracker.shares[be.id].merged.at)}</p>`), "기록됨: 머지");
+
+  // E7: B (작업 기록 off) takes app-fe: its Task is there, B's records are not, said once.
+  const ob = office(w, w.linkOf(w.b, w.fe));
+  ob.report(1, { stage: "review", message: "리뷰", review: { path: "docs/r.md", text: "# 리뷰\n" } });
+  k.review(w.pl.member, fe.id, 1, "accept", null);
+  ob.report(2, { stage: "accepted", message: "수락", commit: SHA });
+  k.merged(w.linkOf(w.b, w.fe), H, fe.id, ob.lease.leaseId, { kind: "merged", prUrl: "https://github.example.com/team/app-fe/pull/2", mergeCommit: "3".repeat(40) });
+  text = await w.page(id);
+  const e7 = "담당 B는 작업 기록이 꺼져 있거나 토큰이 없어 담당·날짜·시간을 남기지 않았습니다.";
+  assert.ok(text.includes(`<div class="kittracker"><p class="wrap">트래커: <b>EEVEE-3</b></p><p class="wrap">${e7}</p></div>`), "E7");
+  assert.equal(count(text, e7), 1);
+  // Every share merged: the PL's Office records the Story done; until then nothing more in the head.
+  assert.ok(!text.includes("기록 전: 완료"));
+  const done = k.recordNext(w.plBe, H);
+  assert.equal(done.event.kind, "plan_done");
+  k.recordResult(w.plBe, H, done.recordId, done.leaseId, { kind: "done", issues: ["EEVEE-1"] });
+  assert.ok((await w.page(id)).includes(`<p class="wrap">기록됨: 완료 · ${teamTime(w.view(id).tracker.done.at)}</p>`));
 });

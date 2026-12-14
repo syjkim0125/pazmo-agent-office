@@ -31,6 +31,11 @@ export const CONTAINER_FILES: ContainerFiles = {
   companyCa: join(CONTAINER_SECRETS, "company-ca.pem"),
   caBundle: join(CONTAINER_SECRETS, "ca-bundle.pem"),
 };
+/**
+ * tracker-records-kit-plans (H8): the member's tracker token in the Office data volume, one line, mode 600. T5's
+ * `tracker login` writes it and `mac disconnect` / `uninstall` remove it; only the recording run reads it (T3, T4).
+ */
+export const CONTAINER_TRACKER_TOKEN = join(CONTAINER_SECRETS, "tracker-token");
 /** Where gh keeps its login in the image: with no keyring there, gh writes the token to this file. */
 export const CONTAINER_GH_HOSTS = join(CONTAINER_HOME, ".config", "gh", "hosts.yml");
 /** The public roots the image ships (Debian ca-certificates). */

@@ -14,6 +14,8 @@ import type { ProjectView } from "./story-store.ts";
 import { PLAN_LIMITS } from "./plan-protocol.ts";
 import { kitLines, stepsList } from "./plan-pages.ts";
 import type { KitLine } from "./kit.ts";
+import type { KitRecordView } from "./kit-tracker-records.ts";
+import { KIT_RECORD_NO_STORY, kitPlanRecordOffText, kitRecordFailedText, kitRecordOffText, kitWorkTime } from "./tracker-protocol.ts";
 
 /** The steps of a kit plan: the PL's words, the repo split, the shares one by one, every share accepted. */
 const KIT_STEPS = ["하고 싶은 일", "레포 나누기", "레포별 kit 진행", "모두 수락"] as const;
@@ -200,6 +202,26 @@ const verbatim = (text: string) => `<div class="kittext">${esc(text)}</div>`;
 const alertLine = (error?: string) => (error ? `<p class="alert" role="alert">${say(error)}</p>` : "");
 
 /**
+ * tracker-records-kit-plans T4: a tracker record's line on the plan page (E4, E5, E7, E8): 기록 전, 기록됨 with what and
+ * when, 기록하지 못했습니다 with the reason, or why it was not made. `what` names the event (맡음, 머지, 완료); `plan`: the
+ * plan's own record, whose H4 line names the PL.
+ */
+export function kitRecordLine(r: KitRecordView, what: string, plan = false): string {
+  switch (r.state) {
+    case "pending":
+      return `기록 전: ${what}`;
+    case "failed":
+      return kitRecordFailedText(r.reason ?? "", r.retrying);
+    case "skipped":
+      return r.code === "no_story" ? KIT_RECORD_NO_STORY : plan ? kitPlanRecordOffText(r.member.name) : kitRecordOffText(r.member.name);
+    case "done":
+      return r.kind === "share_merged" && r.workSeconds !== null
+        ? `기록됨: ${what} · 작업 시간 ${kitWorkTime(r.workSeconds)}`
+        : `기록됨: ${what} · ${teamTime(r.at)}`;
+  }
+}
+
+/**
  * The new Story page of a Hub with kit plans (E1, D6): the kit line, the title, what the PL wants and the 직접 수행
  * switch, off unless the PL turned it on before a refused send. No risk choice: the kit sizes the work.
  */
@@ -281,7 +303,16 @@ export function kitPlanPage(
       stateText = "취소됐습니다.";
       break;
   }
-  const head = `<section class="head"><p class="muted"><a href="/board">${esc(v.project.name)}</a> · 새 Story</p><h1>${esc(v.title)}</h1><p class="muted wrap">PL ${esc(v.pl.name)} · kit ${esc(v.kit.version)}${v.direct ? " · 직접 수행" : ""}${v.macName === null ? "" : ` · Mac ${esc(v.macName)}의 claude에서 시작`}</p>${stepsList(KIT_STEPS, step)}<p>${tonePill(planTone(v), kitPlanStateLabel(v.state, v.leased))} ${say(stateText)}</p>${macLine ? `<p>${say(macLine)}</p>` : ""}${alertLine(o.error)}<p class="muted"><a class="refresh" href="${esc(base)}">새로 고침</a><span class="live-note">저절로 업데이트</span></p></section>`;
+  // S1, E3, E6: the Story's key (tracker-records-kit-plans D12: the tracker gives keys, shown as text), or how its
+  // record stands; none for a plan without records (E7).
+  const t = v.tracker;
+  const planTracker = t
+    ? [
+        `<p class="wrap">트래커: ${t.story !== null ? `<b>${esc(t.story)}</b>` : esc(kitRecordLine(t.started, "기획 시작", true))}</p>`,
+        t.done && t.done.state !== "pending" ? `<p class="wrap">${esc(kitRecordLine(t.done, "완료", true))}</p>` : "",
+      ].join("")
+    : "";
+  const head = `<section class="head"><p class="muted"><a href="/board">${esc(v.project.name)}</a> · 새 Story</p><h1>${esc(v.title)}</h1><p class="muted wrap">PL ${esc(v.pl.name)} · kit ${esc(v.kit.version)}${v.direct ? " · 직접 수행" : ""}${v.macName === null ? "" : ` · Mac ${esc(v.macName)}의 claude에서 시작`}</p>${stepsList(KIT_STEPS, step)}<p>${tonePill(planTone(v), kitPlanStateLabel(v.state, v.leased))} ${say(stateText)}</p>${macLine ? `<p>${say(macLine)}</p>` : ""}${planTracker}${alertLine(o.error)}<p class="muted"><a class="refresh" href="${esc(base)}">새로 고침</a><span class="live-note">저절로 업데이트</span></p></section>`;
 
   // ---- The repo split: Office work, its failure, the proposal to confirm.
   const choiceOf = new Map(v.choices.map((c) => [c.repo.id, c]));
@@ -389,6 +420,16 @@ export function kitPlanPage(
     }
     return `${fixing}${lines.map((l) => `<p>${say(l)}</p>`).join("")}${behind}${off}`;
   };
+  /** S1, E4, E5, E7, E8: the share's Task key and its records' lines; the same line once (E7's for both records). */
+  const shareTracker = (s: KitShareView): string => {
+    const r = v.tracker?.shares[s.id];
+    if (!r) return "";
+    const lines = [
+      r.task !== null ? `트래커: <b>${esc(r.task)}</b>` : "",
+      ...[...new Set([r.taken ? kitRecordLine(r.taken, "맡음") : "", r.merged ? kitRecordLine(r.merged, "머지") : ""].filter(Boolean))].map(esc),
+    ].filter(Boolean);
+    return lines.length ? `<div class="kittracker">${lines.map((l) => `<p class="wrap">${l}</p>`).join("")}</div>` : "";
+  };
   const shareBox = (s: KitShareView): string => {
     const head = `<div class="kithead"><h3 id="share-${esc(s.id)}">${s.position}. ${esc(s.repo.name)}</h3><p>${stagePill(s, v.isPl)}</p><p class="muted wrap">실행 Office: ${esc(executorText(s.executor, s.pool, v.direct))}</p></div>${verbatim(s.text)}`;
     const asks = s.actions.send || s.actions.approve || s.actions.review;
@@ -452,7 +493,7 @@ export function kitPlanPage(
     // A finished share folds its conversation; the box keeps its head and result.
     const body = `${msgs}${planDoc}${reviewDoc}`;
     const shown = s.stage === "accepted" || s.stage === "cancelled" ? (s.messages.length || s.plan || s.review ? `<details><summary>kit 대화 보기</summary>${body}</details>` : "") : body;
-    return `<li class="kitshare${asks ? " asks" : ""}">${head}${shown}${shareNow(s)}${forms.join("")}${end}${record ? `<ul class="muted">${record}</ul>` : ""}</li>`;
+    return `<li class="kitshare${asks ? " asks" : ""}">${head}${shareTracker(s)}${shown}${shareNow(s)}${forms.join("")}${end}${record ? `<ul class="muted">${record}</ul>` : ""}</li>`;
   };
   const shares = v.shares.length
     ? `<section aria-labelledby="shares"><h2 id="shares">레포별 진행</h2><ol class="kitshares">${v.shares.map(shareBox).join("")}</ol></section>`

@@ -303,4 +303,20 @@ test("the prompt carries the guide, the event as data and the markers; durations
   assert.deepEqual([0, 45, 60, 90, 240, 84].map(duration), ["0m", "45m", "1h", "1h 30m", "4h", "1h 24m"]);
   assert.equal(eventProblem({ kind: "share_taken", planId: PLAN, shareId: "s1", repo: "web", taskKey: "A-1", startDate: "14/12/2026" }), "startDate");
   assert.equal(eventProblem({ kind: "nope" }), "kind");
+  // T4: a merge whose work time the Office has not reported yet (T7) is recorded without a work log.
+  const merged = { kind: "share_merged", planId: PLAN, shareId: "s1", repo: "web", taskKey: "A-1", endDate: "2026-12-15" };
+  assert.equal(eventProblem({ ...merged, workSeconds: null }), null);
+  assert.equal(eventProblem(merged), "workSeconds");
+  assert.match(trackerPrompt({ ...merged, workSeconds: null }, GUIDE), /Do not log work: its work time is not known\./);
+  assert.doesNotMatch(trackerPrompt({ ...merged, workSeconds: null }, GUIDE), /log work of/);
+});
+
+test("T4: a merge without a work time yet sets the end date and status and logs no work", async () => {
+  const fx = setup();
+  const plan = await fx.record(started());
+  const task = plan.tasks[0].key;
+  const event = { kind: "share_merged", planId: PLAN, shareId: "s1", repo: "web", taskKey: task, endDate: "2026-12-15", workSeconds: null };
+  assert.equal((await fx.record(event)).kind, "done");
+  const t = fx.state()[task];
+  assert.deepEqual([t.endDate, t.status, t.worklogs.length], ["2026-12-15", "완료", 0]);
 });

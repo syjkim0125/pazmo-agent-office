@@ -26,6 +26,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TrackerOfficeSettings } from "../hub/tracker-store.ts";
+import type { TrackerRecordEvent, TrackerShareInput } from "../hub/tracker-protocol.ts";
 import { verifyControllerBinary } from "../runners/codex-profile.ts";
 import type { ClaudeSelection } from "../runners/claude-controller.ts";
 import { isHookEvent } from "../runners/claude-profile.ts";
@@ -50,34 +51,12 @@ const RAW_LIMIT = 4 * 1024 * 1024;
 const REASON_MAX = 200;
 
 export type TrackerServer = NonNullable<TrackerOfficeSettings["server"]>;
-export type TrackerShare = { shareId: string; repo: string; estimateMinutes?: number | null };
-/** The events T4 (records) and T5 (token check) send. Dates are the real days (H3), YYYY-MM-DD. */
-export type TrackerEvent =
-  | { kind: "whoami" }
-  | {
-      kind: "plan_started";
-      planId: string;
-      title: string;
-      intent: string;
-      shares: TrackerShare[];
-      /** S3, E6: the Tasks go under this issue and no Story is made. */
-      existingIssue?: string | null;
-      /** Keys an earlier run already made for this plan: they are reused, never made again (E9). */
-      known?: { story?: string | null; tasks?: Record<string, string> };
-    }
-  | {
-      kind: "share_taken";
-      planId: string;
-      shareId: string;
-      repo: string;
-      taskKey: string;
-      /** The tracker user to assign; null or absent: the token's own user (whoami). */
-      assignee?: string | null;
-      startDate: string;
-      estimateMinutes?: number | null;
-    }
-  | { kind: "share_merged"; planId: string; shareId: string; repo: string; taskKey: string; endDate: string; workSeconds: number }
-  | { kind: "plan_done"; planId: string; storyKey: string };
+export type TrackerShare = TrackerShareInput;
+/**
+ * The events T4 (records, the Hub's `TrackerRecordEvent`) and T5 (token check) send. Dates are the real days (H3),
+ * YYYY-MM-DD. A merge's `workSeconds` is null until the Office reports the work time (T7): no work log then.
+ */
+export type TrackerEvent = { kind: "whoami" } | TrackerRecordEvent;
 
 export type TrackerRecordResult =
   | {
@@ -191,7 +170,7 @@ export function eventProblem(e: unknown): string | null {
       if (!str(v.repo, 200)) return "repo";
       if (!key(v.taskKey)) return "taskKey";
       if (typeof v.endDate !== "string" || !DATE.test(v.endDate)) return "endDate";
-      if (!Number.isSafeInteger(v.workSeconds) || (v.workSeconds as number) < 0) return "workSeconds";
+      if (v.workSeconds !== null && (!Number.isSafeInteger(v.workSeconds) || (v.workSeconds as number) < 0)) return "workSeconds";
       return null;
     case "plan_done":
       if (!str(v.planId, 64) || !ID.test(v.planId as string)) return "planId";
@@ -249,6 +228,8 @@ ${tasks}`;
       return `A share was taken: the Task ${e.taskKey} (repo ${e.repo}). Assign it to ${who}, set its start date to ${e.startDate} and move its status to the guide's in-progress status (진행 중).${estimate}`;
     }
     case "share_merged": {
+      if (e.workSeconds === null)
+        return `A share was merged: the Task ${e.taskKey} (repo ${e.repo}). Set its end date to ${e.endDate} and move its status to the guide's done status (완료). Do not log work: its work time is not known.`;
       const work = duration(Math.max(1, Math.ceil(e.workSeconds / 60)));
       return `A share was merged: the Task ${e.taskKey} (repo ${e.repo}). Set its end date to ${e.endDate}, log work of ${work} on it started on ${e.endDate} as the token's user, and move its status to the guide's done status (완료). Before logging work, read the Task: when a work log with the comment "${shareMarker(e.planId, e.shareId)}" is already there, do not log it again; give the work log that comment.`;
     }

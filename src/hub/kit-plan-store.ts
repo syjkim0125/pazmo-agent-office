@@ -33,6 +33,8 @@ import {
 import { HubError, MAC_OFFLINE_MS, type Link, type Member } from "./store.ts";
 import { DONE_SHOWN_MS, NOT_YOUR_MAC_MESSAGE, type Actor, type StoryBoard } from "./story-store.ts";
 import { isObject } from "./story-protocol.ts";
+import { KitTrackerRecords, type KitPlanTracker } from "./kit-tracker-records.ts";
+import type { KitRecordLease } from "./tracker-protocol.ts";
 
 /** The kit new plans start on: `HubKit` in the Hub, a fake in tests. */
 export type KitSource = { current(): { version: string; commit: string } | null };
@@ -163,6 +165,11 @@ export type KitPlanView = {
   updatedAt: number;
   isPl: boolean;
   actions: KitPlanActions;
+  /**
+   * tracker-records-kit-plans T4: the plan's tracker records (the Story's and each share's Task's keys, each record's
+   * state), or null for a plan without them (its PL had 작업 기록 off at 이대로 시작, or the Hub had no tracker server).
+   */
+  tracker: KitPlanTracker | null;
 };
 export type KitPlanCard = {
   id: string;
@@ -455,6 +462,8 @@ export class KitPlanBoard {
   #board: StoryBoard;
   #kit: KitSource;
   #now: () => number;
+  /** tracker-records-kit-plans T4: the plans' tracker records, on the same db. */
+  readonly tracker: KitTrackerRecords;
   constructor(db: DatabaseSync, board: StoryBoard, kit: KitSource, now: () => number = Date.now) {
     this.#db = db;
     this.#board = board;
@@ -465,6 +474,13 @@ export class KitPlanBoard {
     if (!shareColumns.has("assigned")) db.exec("ALTER TABLE hub_kit_shares ADD COLUMN assigned INTEGER");
     if (!shareColumns.has("running")) db.exec("ALTER TABLE hub_kit_shares ADD COLUMN running INTEGER");
     if (!shareColumns.has("conflict")) db.exec("ALTER TABLE hub_kit_shares ADD COLUMN conflict TEXT");
+    // tracker-records-kit-plans: what the records carry, null until the tasks that fill them (T6 the estimate, T7 the
+    // work time, T8 the existing issue).
+    if (!shareColumns.has("estimate_minutes")) db.exec("ALTER TABLE hub_kit_shares ADD COLUMN estimate_minutes INTEGER");
+    if (!shareColumns.has("work_seconds")) db.exec("ALTER TABLE hub_kit_shares ADD COLUMN work_seconds INTEGER");
+    const planColumns = new Set(db.prepare("PRAGMA table_info(hub_kit_plans)").all().map((c) => (c as { name: string }).name));
+    if (!planColumns.has("tracker_issue")) db.exec("ALTER TABLE hub_kit_plans ADD COLUMN tracker_issue TEXT");
+    this.tracker = new KitTrackerRecords(db, board.tracker, now);
     // D4's tie-break reads the latest `share_assigned` of a member.
     db.exec("CREATE INDEX IF NOT EXISTS hub_kit_plan_events_member ON hub_kit_plan_events(kind,member_id)");
     transaction(db, () => {
@@ -886,6 +902,8 @@ export class KitPlanBoard {
       );
     });
     const revision = this.#advancePlan(row, memberId, kind, { state: "running" }, split.map((s) => s.repo.name).join(","));
+    // E3: a plan its PL records gets its Story and Tasks recorded (E7: none for a PL who has 작업 기록 off).
+    this.tracker.onPlanStarted(row.id, row.pl_member_id);
     this.#settle(null);
     return revision;
   }
@@ -1224,6 +1242,7 @@ export class KitPlanBoard {
         retry: pl && row.state === "failed",
         cancel: (pl || a.member.admin) && !FINISHED.includes(row.state),
       },
+      tracker: this.tracker.plan(row.id),
     };
   }
   #card(row: NamedPlanRow): KitPlanCard {
@@ -1518,6 +1537,8 @@ export class KitPlanBoard {
       if (free.started_at === null) {
         const plan = this.#plan(free.plan_id)!;
         this.#event(free.plan_id, free.id, l.member.id, "session_started", JSON.stringify({ repo: free.repo_name, executor: l.member.id, kitVersion: plan.kit_version }));
+        // E4: the Office that took the share records it (again on another member's Office after a start over).
+        this.tracker.onShareTaken(free.plan_id, free.id, l.member.id, now);
       }
       return { leaseId, share: this.#record(this.#share(free.id)!) };
     });
@@ -1673,9 +1694,24 @@ export class KitPlanBoard {
       this.#setShare(share, { merge: JSON.stringify(merge), ...SHARE_LEASE_CLEARED });
       this.#event(plan.id, share.id, l.member.id, merge.state === "merged" ? "merged" : "merge_failed", merge.state === "merged" ? merge.prUrl : merge.reason);
       // A merged share no longer counts for its executor (D2, E4).
-      if (merge.state === "merged") this.#settle({ memberId: l.member.id, repoId: l.repoId });
+      if (merge.state === "merged") {
+        // E5: its executor records the merge, and the PL the Story's end once every share is merged.
+        this.tracker.onShareMerged(plan.id, share.id, l.member.id, merge.at);
+        this.#settle({ memberId: l.member.id, repoId: l.repoId });
+      }
       return { ok: true as const, fixing: false };
     });
+  }
+  /**
+   * tracker-records-kit-plans T4: the next tracker record this link's member owes (the PL's Office the plan's records,
+   * the executor's Office the share's), for the Office instance `holder`, through any of the member's links.
+   */
+  recordNext(l: Link, holder: string): KitRecordLease | null {
+    return this.tracker.next(l.member.id, holderOf(holder));
+  }
+  /** What the Office made of a record it leased (KitTrackerRecords.result). */
+  recordResult(l: Link, holder: string, recordId: unknown, leaseId: unknown, result: unknown): { ok: true; state: string } {
+    return this.tracker.result(l.member.id, holderOf(holder), recordId, leaseId, result);
   }
   /**
    * S3b (E7, E8): the accepted share conflicts with its base branch now. Within L.conflictRoundsMax fixes, the share goes

@@ -53,6 +53,9 @@ import type { Presence } from "./mac-watch.ts";
 import { newPlanHolder, planLink } from "./plan-link.ts";
 import type { PlanLink } from "./plan-link.ts";
 import { createKitSplitter } from "./kit-splitter.ts";
+import { TRACKER_MODEL, createTrackerLane } from "./tracker-lane.ts";
+import type { TrackerLane } from "./tracker-lane.ts";
+import type { TrackerRecordInput, TrackerRecordResult } from "./tracker-record.ts";
 import { createPlanner, planGitOps } from "./planner.ts";
 import type { PlanGit, PlanLane } from "./planner.ts";
 import { assertReposPresent, readTeam, teamDir } from "./registry.ts";
@@ -172,6 +175,9 @@ export type TeamConfig = {
    * `createKitSessions` on the Office VM's docker and `createKitPublish` with `host`'s git and gh. */
   kitSessions?: Pick<KitSessions, "prepare" | "runTurn" | "drop">;
   kitPublish?: KitPublish;
+  /** Tests only: the tracker records' recording run (tracker-records-kit-plans T4); default `recordTrackerEvent` with
+   * the image's claude and the token file in the Office data volume. */
+  trackerRecord?: (input: TrackerRecordInput) => Promise<TrackerRecordResult>;
   /** The gh login for a Git host; default: `gh auth status --hostname` with `host`'s PATH and HOME. */
   ghOf?: (host: string) => Promise<GhResult>;
   /** The person's own HOME and PATH (and ssh agent) for the host git and gh of a Story Task; default: this
@@ -409,6 +415,8 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
   let devWork: StoryDev | undefined;
   /** The executor's kit shares (hub-story-runs-on-kit T7), made with the planner (live only). */
   let kitLane: KitLane | undefined;
+  /** The tracker records this member owes (tracker-records-kit-plans T4), live only. */
+  let trackerLane: TrackerLane | undefined;
   const timers: ReturnType<typeof setInterval>[] = [];
   let stopped = false;
   let store: TeamStore | undefined;
@@ -434,6 +442,7 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
       planner?.stop();
       kitSplitter?.stop();
       kitLane?.stop();
+      trackerLane?.stop();
       gate.stop();
       let failure: unknown;
       for (const result of await Promise.allSettled(engines.map(async (engine) => engine.office?.close())))
@@ -754,6 +763,7 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
     !planner?.active() &&
     !kitSplitter?.active() &&
     !kitLane?.active() &&
+    !trackerLane?.active() &&
     !checker?.active() &&
     !finisher?.active() &&
     !devWork?.active() &&
@@ -763,7 +773,7 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
    * Task's open record waits for its PL and runs nothing, so it does not keep the Office on its old version. */
   const updateIdle = (): boolean => {
     if (stopped || claimTicking || ex.busy() || gate.busy()) return false;
-    if (planner?.active() || kitSplitter?.active() || kitLane?.active() || checker?.active() || finisher?.active() || devWork?.active()) return false;
+    if (planner?.active() || kitSplitter?.active() || kitLane?.active() || trackerLane?.active() || checker?.active() || finisher?.active() || devWork?.active()) return false;
     const open = teamStore.openClaim();
     return open === null || open.phase === "failed";
   };
@@ -1050,6 +1060,21 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
       now: c.now,
     });
   }
+  // The tracker records this member owes (tracker-records-kit-plans T4), only when live: one at a time in the background,
+  // through any of the member's links; work never waits for them.
+  if (live)
+    trackerLane = createTrackerLane({
+      link: () => planLanes()[0]?.link ?? null,
+      claude: async () => {
+        const install = (await discovery.load(imageHome, imagePath)).installs.claude;
+        return install.status === "ready" && !install.blocked && install.path && install.sha256
+          ? { binary: install.path, sha256: install.sha256, model: TRACKER_MODEL }
+          : null;
+      },
+      canStart: () => live && !held() && !stopped && runnersUsable(),
+      ...(c.trackerRecord ? { record: c.trackerRecord } : {}),
+      log,
+    });
   /** The kit session runner on the Office VM's docker (only in the Office image: elsewhere a turn says so). */
   function defaultKitSessions(kitLanes: () => KitLaneRepo[]): KitSessions {
     let client: ReturnType<typeof dockerClient> | null = null;
@@ -1130,6 +1155,8 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
       // Then a kit share this Office executes: its turn or merge only starts here and runs in the background, so the
       // claim goes on in the same tick.
       if (kitLane) await kitLane.tick();
+      // Then a tracker record this member owes, the same way (tracker-records-kit-plans T4).
+      if (trackerLane) await trackerLane.tick();
       if (stopped) return;
       return await scheduler.tick();
     } finally {
@@ -1221,6 +1248,7 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
       planner?.stop();
       kitSplitter?.stop();
       kitLane?.stop();
+      trackerLane?.stop();
       checker?.stop();
       finisher?.stop();
       devWork?.stop();
