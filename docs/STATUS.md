@@ -1,3 +1,16 @@
+# 2026-12-14 Mac의 Claude Code에 허브 주소를 말하면 컨테이너 Office가 설치됩니다 ([Story](stories/claude-plugin-installs-office.md), [최종 리뷰](stories/claude-plugin-installs-office.review.md), [결정](stories/claude-plugin-installs-office.decisions.md))
+
+- 이 공개 레포가 Claude Code 마켓플레이스 `pazmo-agent-office`이고, 플러그인 `pazmo-office`가 생겼습니다. 팀원이 "`https://<허브>` 허브에 Office 설치해줘"라고 하면 플러그인이 Apple Silicon·Homebrew·그 허브의 설치 한 줄을 확인한 뒤 새 터미널 창을 열어 지금과 똑같은 설치 한 줄을 돌립니다. 로그인 코드와 Mac 허용 주소는 그 창에만 나옵니다(S1a). 끝나면 설치 확인 네 칸을, 멈추면 멈춘 단계와 이유·고치는 법을 말하고, "다시 시작할까요?"에 그렇다고 할 때만 다시 엽니다.
+- `/mac`의 설치 한 줄 아래에 "Claude Code로 설치하기"(플러그인 설치 명령 두 줄, Claude에 붙여 넣을 문장, 각 [복사])가, 초대 링크 화면에 "함께 보낼 말:"과 [복사]가 생겼습니다. 둘 다 설치 한 줄을 주는 허브에서만 보입니다.
+- Mac 명령에 `mac status`(허브의 설치 확인 네 칸과 Office 버전 줄; 허브에는 Mac 토큰으로 읽는 `GET /api/mac/setup`)와 `mac restart`가 생겼고, 설치 한 줄은 단계 기록 `~/.pazmo/install-status`를 남깁니다. 터미널 출력은 그대로입니다.
+- 플러그인이 허브 올리기·결과 승인 안내를 담습니다(Mac 명령의 `--guide`를 따름). 플러그인이 켜진 Mac에서는 설치 한 줄·로그인 갱신·`mac connect`가 `~/.claude/skills`에 안내를 두지 않고 고치지 않은 예전 안내를 지웁니다. 사람이 고친 안내는 둡니다. 플러그인이 없는 Mac은 그대로입니다.
+- "Office 상태 봐줘", "Office 다시 켜줘", "이 Mac 연결 해제해줘"(한 번 묻고)도 대화로 합니다. 해제는 지금의 `mac disconnect`라 Office 컨테이너도 지웁니다(사용자가 그대로 두기로 함).
+- 앞 Story hub-story-runs-on-kit의 "팀원 Mac에는 claude 플러그인을 설치하지 않는다"는 "팀원 Mac의 claude에 kit를 설치하지 않는다"로 좁혔습니다(H3).
+- story-to-dev 0.5.3 `/story`(큰 작업, Epic)로 만들었습니다.
+- **확인:** 로컬 허브와 QA 허브(이 브랜치 배포, 시험 홈의 Colima VM, `claude -p --plugin-dir`, 터미널 창 대역)에서 E1~E9 모두 통과(마지막 실행 로컬 68 PASS, QA 허브 87 PASS). 전체 시험 2507/2512(Node 24, 건너뜀 1), 새로 깨짐 0, 기준 커밋에서도 실패 4. 보안 지적 없음(스캐너 3회 끝까지). 리뷰 5건 중 3건 고침.
+- **남은 것:** 진짜 터미널 창과 진짜 로그인 코드, 실제 브라우저 클립보드의 [복사], 화면 읽기 프로그램은 사람이 확인합니다. E1의 두 명령은 main에 머지된 뒤에 동작합니다. 플러그인 감지는 Claude Code 2.1.346에서만 봤습니다. 회사 허브 배포는 머지 뒤 따로입니다.
+- **승인:** 사용자가 2026-12-14 최종 리뷰에 "수락"을 골랐습니다.
+
 # 2026-12-12 Mac의 claude 대화에서 "허브에 올려줘" 한마디로 kit 기획이 시작되고, 그 기획에 대화로 답합니다 ([Story](stories/mac-upload-starts-kit-plan.md), [최종 리뷰](stories/mac-upload-starts-kit-plan.review.md), [결정](stories/mac-upload-starts-kit-plan.decisions.md))
 
 - PL이 자기 Mac의 claude와 일을 얘기한 뒤 "허브에 올려줘"라고 하면, claude가 대화를 하고 싶은 일(무엇을 왜, 정한 것, 뺀 것, 남은 질문, 대화의 kit 계획 파일 중 대화에 있는 것만. 정한 것과 뺀 것은 PL이 말한 것만. 토큰·비밀번호·접속 정보·개인 정보는 빼고 뺐다고 적음)로 정리해 묻지 않고 허브에 kit 기획을 시작하고, 기획 주소와 올린 글을 보여 줍니다. "직접 수행으로 허브에 올려줘"면 직접 수행입니다. 올릴 프로젝트를 정할 수 없을 때만 한 번 묻습니다. 같은 올리기가 다시 실행되면 "허브에 이미 같은 기획이 있습니다."와 함께 처음 기획을 돌려줍니다(취소된 것이면 새 기획). claude 자기 말은 PL의 언어로 합니다.

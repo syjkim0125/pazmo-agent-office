@@ -81,27 +81,27 @@ E9-restart E6-unasked E9-disconnect E6-secrets` (한 시간쯤, `oc login` 필�
 ## 3 결정
 - D13. 플러그인이 있는 Mac에서 설치 한 줄, 로그인 때 다시 놓기, `mac connect`가 `~/.claude/skills`의 고치지 않은
   `pazmo-hub-upload`·`pazmo-hub-finish`를 지우고 고친 것은 두기로 정함 (둘 다 두어 두 안내가 함께 보이게 하기 대신).
-  틀렸다면 사람이 고친 안내가 없어졌거나, 다시 설치한 뒤에도 고치지 않은 안내가 남음. 확인: 해 보기 8번.   유지 / 바꾸기
+  틀렸다면 사람이 고친 안내가 없어졌거나, 다시 설치한 뒤에도 고치지 않은 안내가 남음. 확인: 해 보기 8번.   유지
 - D16. Office 관리를 네 번째 스킬 `office-manage`와 그 실행기로 하고, 해제는 질문 "이 Mac의 허브 연결과 토큰을
   지웁니다. 진행할까요?" 한 번 뒤 지금의 `mac disconnect`(Office 컨테이너도 지움) 그대로 쓰기로 정함 (설치 실행기에
   함께 넣기, Claude가 Mac 명령을 직접 돌리기 대신). 틀렸다면 질문 없이 해제되거나, 질문이 말하지 않은 Office 지움이
-  문제가 됨(5절). 확인: 해 보기 9번.   유지 / 바꾸기
+  문제가 됨(5절). 확인: 해 보기 9번.   유지
 - D12. 플러그인이 있는지를 Claude Code가 남긴 `~/.claude/plugins/installed_plugins.json`, `settings.json`, 조직 설정으로
   보기로 정함 (`claude plugin list`, 플러그인이 쓰는 표시 파일 대신). Claude Code 2.1.346에서만 확인. 틀렸다면
   `claude plugin list`에 켜져 있는데 설치 창이 "…를 ~/.claude/skills/pazmo-hub-upload에 두었습니다"라고 함. 확인: 해 보기
-  8번.   유지 / 바꾸기
+  8번.   유지
 - D8. 플러그인과 마켓플레이스 항목에 `version`을 두지 않아 플러그인 폴더의 커밋이 버전이 되게 정함 (semver 문자열
   대신). 다른 마켓플레이스는 사람이 자동 업데이트를 켜지 않으면 스스로 바뀌지 않음. 틀렸다면 플러그인을 바꾼 뒤
-  `claude plugin update pazmo-office@pazmo-agent-office`가 이미 최신이라고 함. 확인: main에 머지한 뒤.   유지 / 바꾸기
+  `claude plugin update pazmo-office@pazmo-agent-office`가 이미 최신이라고 함. 확인: main에 머지한 뒤.   유지
 - D9. Claude가 하는 말은 실행기의 고정 문장 그대로이고, 스킬에 `allowed-tools`가 없어 실행마다 Claude Code가 묻게 정함
   (Claude가 말을 만들기, 미리 허락받기 대신). 틀렸다면 멈춘 이유가 창의 말과 다르거나 실행기가 묻지 않고 돎. 확인: 해
-  보기 3·4번.   유지 / 바꾸기
+  보기 3·4번.   유지
 - D15. `mac restart`가 꺼진 Office VM도 켜고, 허브의 `Office 켜짐: 통과`가 나올 때까지 10초마다 12번까지 묻기로 정함
   (컨테이너만 다시 켜기, 다시 켠 즉시 허브 칸 보이기 대신). 틀렸다면 "Office 켜짐: 통과" 뒤 몇 분 안에 /mac이 꺼짐을
-  보이거나, Task 중에 다시 켜짐. 확인: 해 보기 9번.   유지 / 바꾸기
+  보이거나, Task 중에 다시 켜짐. 확인: 해 보기 9번.   유지
 - D10. /mac의 "Claude Code로 설치하기"를 설치 한 줄 바로 아래(설치 확인 위), 설치 한 줄을 보이는 허브에서만, 두 [복사]는
   회색 보조 버튼으로 정함 (명령 줄마다 [복사], 설치 확인 전에만 보이기 대신). 틀렸다면 화면 낭독기로 세 [복사]를 구별할
-  수 없거나 사내 인증서 허브에 칸이 보임. 확인: 해 보기 1번.   유지 / 바꾸기
+  수 없거나 사내 인증서 허브에 칸이 보임. 확인: 해 보기 1번.   유지
 - 나머지: docs/stories/claude-plugin-installs-office.decisions.md (D1–D7, D11, D14)
 
 ## 4 근거
@@ -141,7 +141,7 @@ E9-restart E6-unasked E9-disconnect E6-secrets` (한 시간쯤, `oc login` 필�
   | E1 | script, agent | PASS [재실행] | local run (no-arg run.sh): `PASS E1: the plugin commands: "claude plugin marketplace add syjkim0125/pazmo-agent-office\|claude plugin install pazmo-office@pazmo-agent-office"`, `PASS E1: the sentence for Claude: "https://hub.example.test 허브에 Office 설치해줘"`, plus the order check (line, 복사, 이 명령이 하는 일, then the new section). Agent, built-in browser, member proxy /mac: each click copies its own block: copy-value -> "curl -fsSL https://hub.example.test/install.sh \| sh", copy-plugin -> the two plugin lines, copy-ask -> "https://hub.example.test 허브에 Office 설치해줘" (all 복사됨). The clipboard was stubbed because the pane denies clipboard access; a real Enter fell back to "선택됨 — Cmd+C로 복사". **[재실행 2]** 12 PASS. |
   | E2 | script | PASS [재실행] | QA Hub at 6be475c: `PASS E2: the window: the install line's steps in order: 필요한 프로그램 설치, Office 준비, Claude 로그인, GitHub 로그인, 내 Mac 연결`; `PASS E2: the conversation ... holds neither that code nor the allow address`. First 끝났어: `PASS E2: Claude: "Office 켜짐: 확인 중: Office가 켜지기를 기다리는 중입니다." (the hub's /mac: ... 확인 중 before the turn, 확인 중 after)` and no [허브로 가기]. Second 끝났어 (30 s later): all four rows `통과`, matching /mac, and `PASS E2: said "허브의 /mac에서 [허브로 가기]를 누르세요."`. **[재실행 2]** QA Hub at 8dd8f3d, 21 PASS: `PASS E2: said "<QA 허브>에 Office를 설치합니다. 새 터미널 창의 안내를 따라 주세요. 끝나면 알려 주세요."`, `PASS E2: said "허브의 /mac에서 [허브로 가기]를 누르세요."`; after the first 끝났어 Claude said the four rows only (재실행 1 had added "아직 Office가 켜지는 중이라 …" of its own). |
   | E3 | script | PASS [재실행, 고친 뒤] | `PASS E3: the install stopped: record state=stopped step=Office 준비 reason=Office 이미지를 받지 못했습니다. fix=이 Mac에서 ghcr.io에 닿는지(인터넷, 사내 VPN·프록시) 확인하세요.`; Claude said the step, 이유, 고치는 법 and "다시 시작할까요?"; no window before the yes, then `PASS E3: the yes opened a new terminal window (terminal windows opened: 2)`. **[재실행 1] FAIL**: `FAIL E3: the answer lacks "hub.example.test에 Office를 설치합니다. 새 터미널 창의 안내를 따라 주세요. 끝나면 알려 주세요.": 새 터미널 창에서 hub.example.test의 Office 설치를 시작했어요. …` (both launches). **[재실행 2, 8dd8f3d 뒤]** 15 PASS: `PASS E3: said "hub.example.test에 Office를 설치합니다. 새 터미널 창의 안내를 따라 주세요. 끝나면 알려 주세요."` (both launches), `PASS E3: said "고치는 법: 이 Mac에서 ghcr.io에 닿는지(인터넷, 사내 VPN·프록시) 확인하세요."`, `PASS E3: said "다시 시작할까요?"`. |
-  | E4 | script | PASS [재실행] | not a hub: `said "이 주소에서 설치 한 줄을 받지 못했습니다: https://127.0.0.1:62159. ..."`; Intel: `said "이 설치는 Apple Silicon Mac에서만 됩니다."`; no Homebrew: `said "Homebrew가 아직 없습니다. ..."` plus the command. 0 windows in each case. **[재실행 2]** 10 PASS, 0 windows in each case. |
+  | E4 | script | PASS [재실행] | not a hub: `said "이 주소에서 설치 한 줄을 받지 못했습니다: https://127.0.0.1:<포트>. ..."`; Intel: `said "이 설치는 Apple Silicon Mac에서만 됩니다."`; no Homebrew: `said "Homebrew가 아직 없습니다. ..."` plus the command. 0 windows in each case. **[재실행 2]** 10 PASS, 0 windows in each case. |
   | E5 | script | PASS [재실행] | QA Hub: `PASS E5: the window: 이미 이 허브에 연결된 Mac입니다(<Mac>, <member>) — 다시 짝짓지 않습니다`; `PASS E5: the window asked for no allow: no code and no allow address`; `PASS E5: the same Mac stays on the hub: the Office's Mac id is unchanged and /mac lists it`; four rows `통과` matching /mac, and `said "허브의 /mac에서 [허브로 가기]를 누르세요."`. **[재실행 2]** 15 PASS, the same lines, and `PASS E5: said "<QA 허브>에 Office를 설치합니다. 새 터미널 창의 안내를 따라 주세요. 끝나면 알려 주세요."`. |
   | E6 | script | PASS [재실행] | Both QA Hub runs. `PASS E6: none of 5 values (the claude and GitHub test tokens, the member's password, this Mac's token, the codes that allowed this Mac) is in the 47 conversation files` (29 files in the rerun), and the six shape checks are clean. Also passed: the container mounts only its volume and the VM socket; no kit; nothing ran unasked (status / "아니요"); `PASS E6: the install line in the person's terminal, without the plugin: exit 0`. **[재실행 2]** 18 PASS: `PASS E6: none of 5 values … is in the 33 conversation files`, `PASS E6: after "아니요" Claude ran nothing: 알겠습니다. Office는 그대로 두었습니다.` Not run: real login codes (6절). |
   | E7 | script, agent | PASS [재실행] | `PASS E7: the words to send: "초대 링크로 들어온 뒤 Mac의 Claude Code에서 \`https://hub.example.test 허브에 Office 설치해줘\`라고 하면 설치됩니다."`, both 복사 buttons, and the order check. Agent, browser, admin proxy, invite made on /members: copy-value -> "https://hub.example.test/invite/<43-character token>", copy-with -> the 함께 보낼 말 text. Each copy is identical to its block. **[재실행 2]** 9 PASS. |
@@ -222,7 +222,7 @@ E9-restart E6-unasked E9-disconnect E6-secrets` (한 시간쯤, `oc login` 필�
   다시 돌리지 않았습니다(고친 것은 실행기, 스킬, Office가 Mac에서 도는 `mac connect`의 읽기 오류뿐이고 설치 한 줄은 그대로).
 
 ## 7 판단
-수락 / 고쳐서 수락: <…> / 방향이 다름: <E# 또는 범위 항목>
+수락 (syjkim0125, 2026-12-14). 5절의 두 가지(해제가 Office도 지움, 실패할 때의 말)는 그대로 둔다. 모든 결정 유지.
 
 ---
-Status: Draft
+Status: Accepted
