@@ -6,7 +6,10 @@ import {
   KIT_HOLDER,
   KIT_PLAN_CHANGED,
   KIT_PLAN_LIMITS as L,
+  isKitEstimate,
   kitConflictGaveUpText,
+  kitEstimateMinutes,
+  kitEstimateRefused,
   kitHandoverText,
   kitVerdictText,
   type KitConflict,
@@ -39,9 +42,16 @@ import type { KitRecordLease } from "./tracker-protocol.ts";
 /** The kit new plans start on: `HubKit` in the Hub, a fake in tests. */
 export type KitSource = { current(): { version: string; commit: string } | null };
 export type KitRepo = { id: string; name: string; baseBranch: string };
+/** A split's repos in order, each with its line and its estimate in whole minutes (T6; null: none). */
+type Split = { repo: KitRepo; text: string; estimateMinutes: number | null }[];
 /** Who runs a share's kit session. `pl`: the PL's own Office (직접 수행, or the PL is the repo's only owner). */
 export type KitExecutor = { id: string; name: string; pl: boolean };
 export type KitPlanActions = { confirm: boolean; retry: boolean; cancel: boolean };
+/**
+ * A repo of the PL's 이대로 시작 (E2). `estimate` (T6, E3): what the PL typed in its 예상 시간 ("4시간", "90분",
+ * "1시간 30분", empty for none); absent when the form did not ask for it, which keeps the proposal's estimate.
+ */
+export type KitConfirmShare = { repoId: string; text: string; estimate?: string };
 /**
  * share-pool-distribution: why no owner can take a share now. `full`: every owner whose Mac is on with the repo connected
  * holds L.ownerSharesMax unfinished shares of the repo (E4; D7 for a mix with owners who are off). `off`: no owner's Mac
@@ -155,6 +165,11 @@ export type KitPlanView = {
   revision: number;
   /** The PL Office's proposal, in its order, while the plan is `proposed` (kept after for the record). */
   proposal: KitSplitShare[] | null;
+  /**
+   * tracker-records-kit-plans T6, E3: the split form asks for each repo's 예상 시간 (prefilled with the proposal's
+   * estimate) only while the plan's PL has 작업 기록 on on a Hub with a tracker server: the plan would have records.
+   */
+  asksEstimate: boolean;
   /** The project's repos now, each with the executor it would get: what the split form offers. */
   choices: KitChoice[];
   shares: KitShareView[];
@@ -871,12 +886,18 @@ export class KitPlanBoard {
    * repo must be the project's and the PL's; its base branch is fixed here. The first share starts, and goes to an
    * owner now if one can take it (share-pool-distribution D1).
    */
-  confirmSplit(member: Member, planId: string, revision: number, shares: KitSplitShare[]): { ok: true } {
+  confirmSplit(member: Member, planId: string, revision: number, shares: KitConfirmShare[]): { ok: true } {
     return transaction(this.#db, () => {
       const row = this.#plOf(member, planId);
       this.#assertRevision(row, revision);
       if (row.state !== "proposed") wrongState();
-      const split = this.#splitOf(row.project_id, shares);
+      // T6: the proposal's estimates (none in a proposal stored before T6), for the repos the form did not ask about.
+      const proposed = new Map((parsed<KitSplitShare[]>(row.proposal) ?? []).map((p) => [p.repoId, isKitEstimate(p.estimateMinutes) ? p.estimateMinutes : null]));
+      const split = this.#splitOf(row.project_id, shares, (s, repo) => {
+        if (typeof s.estimate !== "string") return proposed.get(repo.id) ?? null;
+        const minutes = kitEstimateMinutes(s.estimate);
+        return minutes === undefined ? invalid(kitEstimateRefused(repo.name)) : minutes;
+      });
       for (const s of split) if (!this.#ownsRepo(member.id, s.repo.id)) fail("FORBIDDEN", 403, `레포 ${s.repo.name}: ${MESSAGES.notOwner}`);
       this.#startShares(row, split, member.id, "split_confirmed");
       return { ok: true as const };
@@ -889,16 +910,16 @@ export class KitPlanBoard {
    * 이대로 시작, `split_started` (no member) where the Hub started a Mac plan's proposal itself (S1, E7). Answers the
    * plan's new revision.
    */
-  #startShares(row: PlanRow, split: { repo: KitRepo; text: string }[], memberId: string | null, kind: "split_confirmed" | "split_started"): number {
+  #startShares(row: PlanRow, split: Split, memberId: string | null, kind: "split_confirmed" | "split_started"): number {
     const now = this.#now();
     split.forEach((s, i) => {
       const executor = this.#nameFirst(row, s.repo.id);
       const first = i === 0;
       this.#run(
-        `INSERT INTO hub_kit_shares(id,plan_id,position,repo_id,repo_name,base_branch,text,executor_member_id,stage,turn,cause,waiting_on,assigned,created_at,updated_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?)`,
+        `INSERT INTO hub_kit_shares(id,plan_id,position,repo_id,repo_name,base_branch,text,executor_member_id,stage,turn,cause,waiting_on,assigned,estimate_minutes,created_at,updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?)`,
         randomUUID(), row.id, i + 1, s.repo.id, s.repo.name, s.repo.baseBranch, s.text, executor.id,
-        first ? "starting" : "waiting", first ? 1 : 0, first ? "start" : null, first ? "office" : null, now, now,
+        first ? "starting" : "waiting", first ? 1 : 0, first ? "start" : null, first ? "office" : null, s.estimateMinutes, now, now,
       );
     });
     const revision = this.#advancePlan(row, memberId, kind, { state: "running" }, split.map((s) => s.repo.name).join(","));
@@ -907,8 +928,11 @@ export class KitPlanBoard {
     this.#settle(null);
     return revision;
   }
-  /** A split as the project has it now: 1..sharesMax distinct repos of the project, each with one line. */
-  #splitOf(projectId: string, shares: unknown): { repo: KitRepo; text: string }[] {
+  /**
+   * A split as the project has it now: 1..sharesMax distinct repos of the project, each with one line and its estimate
+   * as `estimateOf` reads it from the share (T6): the Office's whole minutes, or what the PL typed.
+   */
+  #splitOf(projectId: string, shares: unknown, estimateOf: (s: Record<string, unknown>, repo: KitRepo) => number | null): Split {
     if (!Array.isArray(shares) || shares.length < 1 || shares.length > L.sharesMax)
       invalid(`레포를 1~${L.sharesMax}개 골라 주세요.`);
     const repos = new Map(this.#projectRepos(projectId).map((r) => [r.id, r]));
@@ -918,7 +942,8 @@ export class KitPlanBoard {
       const repo = repos.get(s.repoId) ?? invalid("이 프로젝트의 레포가 아닙니다. 화면을 새로 고쳐 확인하세요.");
       if (seen.has(repo.id)) invalid(`레포 ${repo.name}이(가) 두 번 들어 있습니다.`);
       seen.add(repo.id);
-      return { repo, text: shareText(s.text) };
+      const text = shareText(s.text);
+      return { repo, text, estimateMinutes: estimateOf(s, repo) };
     });
   }
 
@@ -1227,6 +1252,7 @@ export class KitPlanBoard {
       state: row.state,
       revision: row.revision,
       proposal: parsed<KitSplitShare[]>(row.proposal),
+      asksEstimate: this.tracker.wouldRecord(row.pl_member_id),
       choices: this.#projectRepos(row.project_id).map((repo) => {
         const { pool } = this.#pick(row, repo.id, null);
         return { repo, executor: pool.next ?? this.#nameFirst(row, repo.id), pool };
@@ -1423,8 +1449,16 @@ export class KitPlanBoard {
       const row = this.#heldSplit(l, holder, planId, leaseId);
       if (revision !== row.revision) stale();
       if (isObject(r) && r.kind === "proposal") {
-        const split = this.#splitOf(row.project_id, r.shares);
-        const shares = split.map((s) => ({ repoId: s.repo.id, text: s.text }));
+        // T6: an estimate in whole minutes, or none (an Office from before T6 sends none).
+        const split = this.#splitOf(row.project_id, r.shares, (s) => {
+          if (s.estimateMinutes === undefined || s.estimateMinutes === null) return null;
+          return isKitEstimate(s.estimateMinutes) ? s.estimateMinutes : invalid(`예상 시간은 1~${L.estimateMinutesMax}분의 정수여야 합니다.`);
+        });
+        const shares: KitSplitShare[] = split.map((s) => ({
+          repoId: s.repo.id,
+          text: s.text,
+          ...(s.estimateMinutes === null ? {} : { estimateMinutes: s.estimateMinutes }),
+        }));
         const proposed = this.#advancePlan(row, l.member.id, "proposal", { state: "proposed", proposal: JSON.stringify(shares), ...LEASE_CLEARED });
         if (this.#fromMac(row.id) && split.every((s) => this.#ownsRepo(row.pl_member_id, s.repo.id)))
           return { ok: true as const, revision: this.#startShares(this.#plan(row.id)!, split, null, "split_started") };

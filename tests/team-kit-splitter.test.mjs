@@ -8,6 +8,7 @@ import { loadRoleProfile } from "../src/runners/role-profiles.ts";
 import { SPLIT_LINE_MAX, acceptRepoSplit, repoSplitPacket, repoSplitPrompt } from "../src/runners/repo-split.ts";
 import { repoFolders } from "../src/runners/team-planning.ts";
 import { KitPlanBoard } from "../src/hub/kit-plan-store.ts";
+import { KIT_PLAN_LIMITS } from "../src/hub/kit-plan-protocol.ts";
 import { createKitSplitter } from "../src/team/kit-splitter.ts";
 import { planFailure, planLink } from "../src/team/plan-link.ts";
 import { startTestHub } from "./hub-fixture.mjs";
@@ -368,4 +369,37 @@ test("S4, E4 over a real Hub: a Korean request's English line reaches the propos
     ["app-be", "주문 내역 API를 더합니다.", "starting"],
     ["app-fe", "주문 내역 화면을 만듭니다.", "waiting"],
   ]);
+});
+
+test("tracker-records-kit-plans T6, E3: the split asks for each repo's estimate in whole minutes and posts it; none or null is taken without one, anything else fails", async (t) => {
+  const packet = repoSplitPacket({ planId: PLAN_ID, title: "주문 내역 화면", intent: splitPlan().intent, repos: repoFolders(REPOS) });
+  const prompt = repoSplitPrompt(packet);
+  assert.match(prompt, /shares:\[\{repo:"<folder>",text:"<one line>",estimateMinutes:<whole minutes>\}\]/);
+  assert.match(prompt, new RegExp(`- estimateMinutes: a whole number from 1 to ${KIT_PLAN_LIMITS.estimateMinutesMax}, .* in minutes \\(240 for 4 hours\\)\\.`));
+  assert.match(loadRoleProfile("split").files[0].content, /estimate the working time its share takes/);
+
+  const w = world(t, { answers: [{ shares: [{ ...PROPOSAL.shares[0], estimateMinutes: 240 }, { ...PROPOSAL.shares[1], estimateMinutes: 90 }] }] });
+  w.first.link.kitLease = leaseOf();
+  assert.deepEqual(await w.splitter.tick(), { ran: true, planId: PLAN_ID, posted: "proposal" });
+  assert.deepEqual(w.lastResult(), {
+    kind: "proposal",
+    shares: [
+      { repoId: BE, text: "주문 내역 API를 추가합니다.", estimateMinutes: 240 },
+      { repoId: FE, text: "주문 내역 화면에서 그 API를 부릅니다.", estimateMinutes: 90 },
+    ],
+  });
+
+  const folders = repoFolders(REPOS);
+  const accept = (share) => acceptRepoSplit(packet, turn(packet, { shares: [share] }), folders);
+  assert.deepEqual(accept({ repo: "app-fe", text: "화면", estimateMinutes: null }), [{ repoId: FE, text: "화면" }], "null: no estimate");
+  assert.deepEqual(accept({ repo: "app-fe", text: "화면" }), [{ repoId: FE, text: "화면" }], "absent: no estimate");
+  assert.deepEqual(accept({ repo: "app-fe", text: "화면", estimateMinutes: KIT_PLAN_LIMITS.estimateMinutesMax }), [
+    { repoId: FE, text: "화면", estimateMinutes: KIT_PLAN_LIMITS.estimateMinutesMax },
+  ]);
+  for (const bad of [0, -30, 1.5, "240", "4시간", KIT_PLAN_LIMITS.estimateMinutesMax + 1, { hours: 4 }]) {
+    const f = world(t, { answers: [{ shares: [{ ...PROPOSAL.shares[0], estimateMinutes: bad }] }] });
+    f.first.link.kitLease = leaseOf();
+    assert.deepEqual(await f.splitter.tick(), { ran: true, planId: PLAN_ID, posted: "failed" }, String(bad));
+    assert.match(f.lastResult().reason, /report\.shares\[0\]\.estimateMinutes: not a whole number of minutes/, String(bad));
+  }
 });

@@ -774,10 +774,15 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
               const on = new Set(form.getAll("repo"));
               const rows = form.getAll("row").map((repoId, i) => {
                 const order = f(`order-${repoId}`);
-                return { repoId, on: on.has(repoId), text: f(`text-${repoId}`), order: /^\d+$/.test(order) ? Number(order) : i + 1, i };
+                // T6: 예상 시간 when the form asked for it (a form without it keeps the proposal's estimate).
+                const asked = form.has(`estimate-${repoId}`);
+                return { repoId, on: on.has(repoId), text: f(`text-${repoId}`), order: /^\d+$/.test(order) ? Number(order) : i + 1, estimate: f(`estimate-${repoId}`), asked, i };
               });
-              kept = { split: rows.map(({ i: _, ...r }) => r) };
-              const shares = rows.filter((r) => r.on).sort((a, b) => a.order - b.order || a.i - b.i).map((r) => ({ repoId: r.repoId, text: r.text }));
+              kept = { split: rows.map(({ i: _, asked: __, ...r }) => r) };
+              const shares = rows
+                .filter((r) => r.on)
+                .sort((a, b) => a.order - b.order || a.i - b.i)
+                .map((r) => ({ repoId: r.repoId, text: r.text, ...(r.asked ? { estimate: r.estimate } : {}) }));
               kitPlans.confirmSplit(me, id, revisionOf(f("revision")), shares);
             } else if (action === "retry") kitPlans.retrySplit(me, id, revisionOf(f("revision")));
             else {

@@ -1,7 +1,7 @@
 import { fail } from "../cli/project.ts";
 import { digest, verifyCandidate } from "../core/candidates.ts";
 import type { Candidate } from "../core/candidates.ts";
-import { KIT_PLAN_LIMITS } from "../hub/kit-plan-protocol.ts";
+import { KIT_PLAN_LIMITS, isKitEstimate } from "../hub/kit-plan-protocol.ts";
 import type { KitSplitShare } from "../hub/kit-plan-protocol.ts";
 import { isBaseBranchName } from "../hub/story-protocol.ts";
 import type { CommandResult } from "./command.ts";
@@ -12,7 +12,8 @@ import type { TeamRepoFolder } from "./team-planning.ts";
 /**
  * The repo split of a team kit plan (hub-story-runs-on-kit D4): one Office turn, outside the kit, in the read-only
  * planning container over the project's repo snapshots, that names the repos the request needs, in the order their
- * kit sessions run, with one short line each. The PL confirms or changes it on the Hub.
+ * kit sessions run, with one short line each and an estimate of each repo's work in whole minutes
+ * (tracker-records-kit-plans T6, H2). The PL confirms or changes it on the Hub.
  */
 
 /** One repo's line: short enough to read at a glance in the split form (the Hub keeps up to 500). */
@@ -82,10 +83,11 @@ export function repoSplitPrompt(packet: RepoSplitPacket, context?: Candidate): s
     [
       "The project's repositories, one readonly snapshot folder each at the tip of its base branch:",
       ...packet.repos.map((r) => `- /candidate/tree/${r.folder}: repository ${r.name} (folder ${r.folder}), base branch ${r.baseBranch}`),
-      'Return {version:1,inputDigest,shares:[{repo:"<folder>",text:"<one line>"}]}.',
+      'Return {version:1,inputDigest,shares:[{repo:"<folder>",text:"<one line>",estimateMinutes:<whole minutes>}]}.',
       "Output limits (Office rejects the whole response if any limit is exceeded):",
       `- shares: 1-${n} items in the order the repositories run; repo is a folder of packet.repos, each at most once.`,
       `- text: one line of at most ${SPLIT_LINE_MAX} characters, no line breaks, tabs or other control characters.`,
+      `- estimateMinutes: a whole number from 1 to ${KIT_PLAN_LIMITS.estimateMinutesMax}, your estimate of the working time that repository's share takes, in minutes (240 for 4 hours).`,
       "- Use exactly the keys of the schema; no extra or missing keys.",
       `Each text is written in ${korean(packet.request) ? "Korean, the language of the request" : "the language of the request"}.`,
     ].join("\n"),
@@ -95,9 +97,9 @@ export function repoSplitPrompt(packet: RepoSplitPacket, context?: Candidate): s
 
 /**
  * A repo split's closed turn: 1..n shares, each a folder of the packet's repos at most once, in the order given (the
- * order the sessions run), with one line of at most SPLIT_LINE_MAX characters. The line's language is asked for, not
- * checked (kit-flow-followups D6): a line in another language than the request reaches the PL as written, who may
- * change it. The folders become the Hub's repo ids. Anything else is PlanningInvalid; a runner that failed before any
+ * order the sessions run), with one line of at most SPLIT_LINE_MAX characters and its estimate in whole minutes
+ * (absent or null: none). The line's language is asked for, not checked (kit-flow-followups D6): a line in another
+ * language than the request reaches the PL as written, who may change it. The folders become the Hub's repo ids. Anything else is PlanningInvalid; a runner that failed before any
  * output is PlanningInvalid of origin `runner`.
  */
 export function acceptRepoSplit(
@@ -115,11 +117,17 @@ export function acceptRepoSplit(
       value.shares,
       "report.shares",
       (v, at) => {
-        const s = object(v, ["repo", "text"], at);
+        // T6: the estimate is asked for; a line without it (or null) is taken without one, never with a guess.
+        const keyed = !!v && typeof v === "object" && Object.hasOwn(v, "estimateMinutes");
+        const s = object(v, keyed ? ["repo", "text", "estimateMinutes"] : ["repo", "text"], at);
         if (typeof s.repo !== "string" || !byFolder.has(s.repo)) invalid(`${at}.repo: not a folder of packet.repos`);
         if (seen.has(s.repo)) invalid(`${at}.repo: named twice`);
         seen.add(s.repo);
-        return { repoId: byFolder.get(s.repo)!.repoId, text: text(s.text, `${at}.text`, SPLIT_LINE_MAX) };
+        const share: KitSplitShare = { repoId: byFolder.get(s.repo)!.repoId, text: text(s.text, `${at}.text`, SPLIT_LINE_MAX) };
+        if (s.estimateMinutes === undefined || s.estimateMinutes === null) return share;
+        if (!isKitEstimate(s.estimateMinutes))
+          invalid(`${at}.estimateMinutes: not a whole number of minutes 1-${KIT_PLAN_LIMITS.estimateMinutesMax}`);
+        return { ...share, estimateMinutes: s.estimateMinutes };
       },
       packet.repos.length,
     );

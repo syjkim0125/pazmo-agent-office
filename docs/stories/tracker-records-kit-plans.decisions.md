@@ -189,6 +189,22 @@ D22. `~/.pazmo/bin/pazmo-office tracker login` takes no argument; it reads the t
 - To reverse: cheap
 - Kept true by: tests/hub-installer.test.mjs "tracker-records-kit-plans T5…", tests/container-setup.test.mjs "forgetContainerLogins removes…"
 
+D23. The split form's 예상 시간 field shows on each repo line only while the plan's PL has 작업 기록 on and the Hub has a tracker server; it is prefilled with the AI's estimate (`4시간`, `1시간 30분`, `45분`) and takes `<n>시간`, `<n>분` or `<n>시간 <n>분` up to 999시간, or empty for no estimate; anything else is refused with `레포 <repo>의 예상 시간은 4시간, 90분, 1시간 30분처럼 999시간까지 적거나 비워 두세요.` and what was typed stays     Status: proposed
+- Chosen: the field only for a plan that would have records (the same rule as `onPlanStarted`); a form without the field (the PL off, or an older page) keeps the AI's estimate for the proposed repos and none for a repo the PL added.
+- Instead of: the field for every PL (changes the split form of PLs who are off); free text passed to the tracker; hours only.
+- Because: E3 (a PL with 작업 기록 on sees the AI's value and may change it), H2, and the plan's Unchanged (the form of a PL who is off, or on a Hub without a server).
+- You would notice it is wrong if: a PL who turns 작업 기록 on after the proposal came expects the field before reloading the page, or types `4h` / `반나절` and expects it taken.
+- To reverse: cheap
+- Kept true by: tests/hub-kit-plan-pages.test.mjs "tracker-records-kit-plans T6, E3…", tests/hub-kit-records.test.mjs "T6: a form that did not ask…"
+
+D24. The repo split's AI answers `estimateMinutes` per share, a whole number of minutes 1–59940 (split role `pazmo-split@1.1.0`); the proposal keeps it, the share stores it in `hub_kit_shares.estimate_minutes` at 이대로 시작 (or when the Hub starts a Mac plan's proposal as it came), and the plan-started and share-taken records carry it     Status: proposed
+- Chosen: an integer the Office checks strictly (a non-integer, zero or more than 999시간 fails the split as any broken rule does); a share with the key absent or null is taken without an estimate; a proposal stored before T6, or from an older Office, confirms with none.
+- Instead of: a duration string from the AI (needs parsing of model text); failing a split that gives no estimate (the estimate matters only for records).
+- Because: H2 (the AI proposes per share) and E3 (each Task's estimate is the confirm screen's value).
+- You would notice it is wrong if: a Mac plan's Tasks carry estimates the PL never saw (Mac plans start without the confirm screen, so they take the AI's), or a split fails with `estimateMinutes: not a whole number of minutes`.
+- To reverse: cheap
+- Kept true by: tests/team-kit-splitter.test.mjs "tracker-records-kit-plans T6, E3…", tests/hub-kit-records.test.mjs "tracker-records-kit-plans T6, E3…", tests/hub-kit-plan-store.test.mjs "tracker-records-kit-plans T6: a Mac plan…"
+
 ## Flags
 
 F1. Company certificate for the tracker MCP container (from T3)

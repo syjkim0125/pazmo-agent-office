@@ -4,6 +4,8 @@ import { setup } from "./hub-story-fixture.mjs";
 import { startTestHub } from "./hub-fixture.mjs";
 import { KitPlanBoard } from "../src/hub/kit-plan-store.ts";
 import { trackerDay } from "../src/hub/kit-tracker-records.ts";
+import { KIT_PLAN_LIMITS } from "../src/hub/kit-plan-protocol.ts";
+const KIT_PLAN_LIMITS_ESTIMATE = KIT_PLAN_LIMITS.estimateMinutesMax;
 import { KIT_RECORD_LIMITS, kitEun, kitRecordFailedText, kitRecordOffText, kitWorkTime } from "../src/hub/tracker-protocol.ts";
 
 // tracker-records-kit-plans T4: the Hub's record queue for kit plans, as KitPlanBoard and the Offices' link routes use it.
@@ -330,4 +332,65 @@ test("link API: kit-record-next and kit-record-result over a real Hub", async (t
   const r = bare.store.addRepo(m, "app-x", "git@github.example.com:team/app-x.git");
   const other = bare.store.pair(bare.store.createLinkCode(m, r), "https://github.example.com/team/app-x").token;
   assert.equal((await bare.api("POST", "/api/link/story/kit-record-next", { token: other, protocol: "3", body: { holder: H } })).status, 404);
+});
+
+test("tracker-records-kit-plans T6, E3: the split's estimates go with the shares to the plan's start and the share's taking; the PL's 예상 시간 wins, an empty one is none", () => {
+  const w = world({ on: ["pl", "b"] });
+  const id = w.kitPlans.createPlan(w.pl, { projectId: w.projectId, title: "쿠폰 발급", intent: "쿠폰을 한 번에 발급하고 싶어요.", direct: false }).planId;
+  const lease = w.kitPlans.splitNext(w.links.plBe, H);
+  const propose = (shares) => w.kitPlans.splitResult(w.links.plBe, H, id, lease.leaseId, lease.revision, { kind: "proposal", shares });
+  // The Office's estimate is whole minutes within the limit, or none.
+  for (const bad of [0, 1.5, "240", KIT_PLAN_LIMITS_ESTIMATE + 1])
+    assert.throws(() => propose([{ repoId: w.fe, text: "발급 버튼", estimateMinutes: bad }]), code("INVALID"), String(bad));
+  propose([{ repoId: w.fe, text: "발급 버튼", estimateMinutes: 240 }, { repoId: w.be, text: "발급 API", estimateMinutes: null }]);
+  let v = w.view(id);
+  assert.deepEqual(v.proposal, [{ repoId: w.fe, text: "발급 버튼", estimateMinutes: 240 }, { repoId: w.be, text: "발급 API" }], "stored as it came; none stays absent");
+  assert.equal(v.asksEstimate, true, "the PL records and the Hub has a server");
+
+  // What the PL typed is refused with the repo's name unless it is a time.
+  const confirm = (shares) => w.kitPlans.confirmSplit(w.pl, id, w.view(id).revision, shares);
+  for (const typed of ["4", "네 시간", "4h", "0분", "1000시간", "1시간 30분 쯤"])
+    assert.throws(() => confirm([{ repoId: w.fe, text: "발급 버튼", estimate: typed }]), (e) => e.code === "INVALID" && e.message === "레포 app-fe의 예상 시간은 4시간, 90분, 1시간 30분처럼 999시간까지 적거나 비워 두세요.", typed);
+  assert.equal(w.view(id).state, "proposed", "nothing started");
+  confirm([{ repoId: w.fe, text: "발급 버튼", estimate: "1시간 30분" }, { repoId: w.be, text: "발급 API", estimate: "" }]);
+  v = w.view(id);
+  const stored = () => w.db.prepare("SELECT repo_name,estimate_minutes FROM hub_kit_shares WHERE plan_id=? ORDER BY position").all(id).map((r) => [r.repo_name, r.estimate_minutes]);
+  assert.deepEqual(stored(), [["app-fe", 90], ["app-be", null]]);
+
+  // The plan's start carries each share's estimate; the share's taking carries its own (E3, E4).
+  const start = w.kitPlans.recordNext(w.links.plBe, H);
+  assert.deepEqual(start.event.shares.map((s) => [s.repo, s.estimateMinutes]), [["app-fe", 90], ["app-be", null]]);
+  const tasks = v.shares.map((s, i) => ({ shareId: s.id, key: `EEVEE-${i + 2}` }));
+  w.kitPlans.recordResult(w.links.plBe, H, start.recordId, start.leaseId, { kind: "done", story: "EEVEE-1", tasks, issues: ["EEVEE-1", "EEVEE-2", "EEVEE-3"], skipped: [] });
+  w.kitPlans.shareNext(w.links.bFe, H);
+  assert.equal(w.kitPlans.recordNext(w.links.bFe, H).event.estimateMinutes, 90);
+});
+
+test("T6: a form that did not ask keeps the AI's estimate, a proposal stored without estimates still confirms, and the form asks only a PL who records on a Hub with a server", () => {
+  const w = world({ on: ["pl"] });
+  const plan = (shares) => {
+    const id = w.kitPlans.createPlan(w.pl, { projectId: w.projectId, title: "쿠폰 발급", intent: "쿠폰을 한 번에 발급하고 싶어요.", direct: false }).planId;
+    const lease = w.kitPlans.splitNext(w.links.plBe, H);
+    w.kitPlans.splitResult(w.links.plBe, H, id, lease.leaseId, lease.revision, { kind: "proposal", shares });
+    return id;
+  };
+  const stored = (id) => w.db.prepare("SELECT estimate_minutes FROM hub_kit_shares WHERE plan_id=? ORDER BY position").all(id).map((r) => r.estimate_minutes);
+  const kept = plan([{ repoId: w.fe, text: "발급 버튼", estimateMinutes: 300 }]);
+  w.kitPlans.confirmSplit(w.pl, kept, w.view(kept).revision, [{ repoId: w.fe, text: "발급 버튼" }, { repoId: w.be, text: "발급 API" }]);
+  assert.deepEqual(stored(kept), [300, null], "the AI's for the proposed repo, none for the one the PL added");
+
+  // A proposal from before T6 (an older Office, or stored before): no estimate, no error.
+  const old = plan([{ repoId: w.fe, text: "발급 버튼" }]);
+  w.db.prepare("UPDATE hub_kit_plans SET proposal=? WHERE id=?").run(JSON.stringify([{ repoId: w.fe, text: "발급 버튼" }]), old);
+  w.kitPlans.confirmSplit(w.pl, old, w.view(old).revision, [{ repoId: w.fe, text: "발급 버튼" }]);
+  assert.deepEqual(stored(old), [null]);
+
+  // Unchanged: the PL with 작업 기록 off, or a Hub without a tracker server, is not asked.
+  const off = plan([{ repoId: w.fe, text: "발급 버튼", estimateMinutes: 60 }]);
+  assert.equal(w.view(off).asksEstimate, true);
+  w.tracker.setRecords(w.pl, false);
+  assert.equal(w.view(off).asksEstimate, false);
+  const bare = world({ server: false, on: ["pl"] });
+  const id = bare.kitPlans.createPlan(bare.pl, { projectId: bare.projectId, title: "쿠폰 발급", intent: "쿠폰", direct: false }).planId;
+  assert.equal(bare.view(id).asksEstimate, false);
 });

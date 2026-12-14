@@ -1217,3 +1217,41 @@ test("tracker-records-kit-plans S1, E3, E4, E5, E7, E8: the plan page shows the 
   k.recordResult(w.plBe, H, done.recordId, done.leaseId, { kind: "done", issues: ["EEVEE-1"] });
   assert.ok((await w.page(id)).includes(`<p class="wrap">기록됨: 완료 · ${teamTime(w.view(id).tracker.done.at)}</p>`));
 });
+
+test("tracker-records-kit-plans T6, E3: the split form has 예상 시간 per repo, filled with the AI's, for a PL who records on a Hub with a server; what is refused comes back with the reason", async (t) => {
+  const IMAGE = `ghcr.io/team/tracker-mcp@sha256:${"a".repeat(64)}`;
+  const w = await world(t);
+  const FIELD = (repo, value) => `<label>예상 시간 <span class="muted">(예: 4시간, 90분, 1시간 30분)</span><input name="estimate-${repo}" maxlength="20" value="${value}"></label>`;
+  const proposed = () => {
+    const id = w.create();
+    w.propose(id, [{ repoId: w.be, text: "발급 API", estimateMinutes: 240 }, { repoId: w.fe, text: "발급 버튼", estimateMinutes: 90 }]);
+    return id;
+  };
+  // Unchanged: no server, or the PL has 작업 기록 off: the form as before.
+  const before = proposed();
+  assert.ok(!(await w.page(before)).includes("예상 시간"));
+  w.board.tracker.save(w.admin.member, { server: IMAGE, settings: "", tokenName: "JIRA_PERSONAL_TOKEN", guides: { [w.projectId]: "안내" } });
+  assert.ok(!(await w.page(before)).includes("예상 시간"), "the PL has 작업 기록 off");
+
+  w.board.tracker.setRecords(w.pl.member, true);
+  const id = proposed();
+  let text = await w.page(id);
+  assert.ok(text.includes(`maxlength="500" value="발급 API"></label>${FIELD(w.be, "4시간")}<p class="muted wrap">실행 Office`), "the AI's, as a time");
+  assert.ok(text.includes(FIELD(w.fe, "1시간 30분")));
+  assert.ok(text.includes("<p>예상 시간은 AI가 제안한 값입니다. 고친 값이 트래커의 Task에 남습니다.</p>"));
+  assert.ok(!(await w.page(id, w.c)).includes("예상 시간"), "others only read the proposal");
+
+  const form = hidden(text, `/plans/${id}/confirm`);
+  const rows = (fields) => [["revision", form.revision], ["row", w.be], ["row", w.fe], ["repo", w.be], ["repo", w.fe], [`text-${w.be}`, "발급 API"], [`text-${w.fe}`, "발급 버튼"], [`order-${w.be}`, "1"], [`order-${w.fe}`, "2"], ...fields];
+  let res = await w.post(w.pl, `/plans/${id}/confirm`, rows([[`estimate-${w.be}`, "4시간"], [`estimate-${w.fe}`, "반나절"]]));
+  assert.equal(res.status, 400);
+  assert.ok(res.text.includes("레포 app-fe의 예상 시간은 4시간, 90분, 1시간 30분처럼 999시간까지 적거나 비워 두세요."));
+  assert.ok(res.text.includes(FIELD(w.fe, "반나절")), "what was typed stays");
+  assert.ok(res.text.includes(FIELD(w.be, "4시간")));
+  res = await w.post(w.pl, `/plans/${id}/confirm`, rows([[`estimate-${w.be}`, "5시간"], [`estimate-${w.fe}`, "45분"]]));
+  assert.equal(res.status, 303);
+  // Stored with the shares: the plan's start record carries the PL's values.
+  const start = w.kitPlans().recordNext(w.plBe, H);
+  assert.equal(start.event.planId, id);
+  assert.deepEqual(start.event.shares.map((s) => [s.repo, s.estimateMinutes]), [["app-be", 300], ["app-fe", 45]]);
+});

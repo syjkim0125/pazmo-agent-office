@@ -7,7 +7,7 @@
  * an older tab changes nothing.
  */
 import { ago, csrfField, esc, info, layout, lns, say, teamShortDay, teamTime, tonePill, type Chrome, type Tone } from "./pages.ts";
-import { KIT_NO_OWNER, KIT_PLAN_LIMITS as L, kitHandoverText, kitWa, type KitMessageKind, type KitPlanState, type KitShareStage } from "./kit-plan-protocol.ts";
+import { KIT_NO_OWNER, KIT_PLAN_LIMITS as L, isKitEstimate, kitEstimateText, kitHandoverText, kitWa, type KitMessageKind, type KitPlanState, type KitShareStage } from "./kit-plan-protocol.ts";
 import type { KitChoice, KitExecutor, KitPlanCard, KitPlanView, KitPool, KitPoolWait, KitShareView, KitShownMessage } from "./kit-plan-store.ts";
 import type { MacBadge, Member } from "./store.ts";
 import type { ProjectView } from "./story-store.ts";
@@ -239,8 +239,11 @@ export function newKitStoryPage(
   return layout("새 Story", me, `<section><p class="muted"><a href="/board">${esc(project.name)}</a> · 레포: ${repos}</p><h1>새 Story</h1>${stepsList(KIT_STEPS, 0)}${o.kit ? kitLines(o.kit) : ""}${alertLine(o.error)}${form}</section>`, chrome);
 }
 
-/** A row of the split form: a repo of the project, whether it is in, its one line and its place. */
-export type KitSplitRow = { repoId: string; on: boolean; text: string; order: number };
+/**
+ * A row of the split form: a repo of the project, whether it is in, its one line, its place and its 예상 시간 as typed
+ * (T6; shown only when the plan asks for it).
+ */
+export type KitSplitRow = { repoId: string; on: boolean; text: string; order: number; estimate: string };
 /** What the PL typed, put back after a refused send: an answer or a final review note of a share, or the split. */
 export type KitKept = { shareId?: string; answer?: string; note?: string; split?: KitSplitRow[] };
 
@@ -333,18 +336,31 @@ export function kitPlanPage(
       const rows: KitSplitRow[] =
         kept.split ??
         [
-          ...proposal.map((p, i) => ({ repoId: p.repoId, on: true, text: p.text, order: i + 1 })),
-          ...v.choices.filter((c) => !inProposal.has(c.repo.id)).map((c, i) => ({ repoId: c.repo.id, on: false, text: "", order: proposal.length + i + 1 })),
+          ...proposal.map((p, i) => ({
+            repoId: p.repoId,
+            on: true,
+            text: p.text,
+            order: i + 1,
+            estimate: isKitEstimate(p.estimateMinutes) ? kitEstimateText(p.estimateMinutes) : "",
+          })),
+          ...v.choices
+            .filter((c) => !inProposal.has(c.repo.id))
+            .map((c, i) => ({ repoId: c.repo.id, on: false, text: "", order: proposal.length + i + 1, estimate: "" })),
         ];
       placed ||= !!kept.split;
       const n = rows.length;
+      // T6, E3: the share's 예상 시간 for the tracker's Task, only for a plan that will have records.
+      const estimate = (c: KitChoice, r: KitSplitRow) =>
+        v.asksEstimate
+          ? `<label>예상 시간 <span class="muted">(예: 4시간, 90분, 1시간 30분)</span><input name="estimate-${esc(c.repo.id)}" maxlength="20" value="${esc(r.estimate)}"></label>`
+          : "";
       const row = (r: KitSplitRow) => {
         const c = choiceOf.get(r.repoId);
         if (!c) return "";
         const options = Array.from({ length: n }, (_, i) => `<option value="${i + 1}"${r.order === i + 1 ? " selected" : ""}>${i + 1}</option>`).join("");
-        return `<fieldset class="splitrow"><legend>${esc(c.repo.name)}</legend><input type="hidden" name="row" value="${esc(c.repo.id)}"><div class="row"><label><input type="checkbox" name="repo" value="${esc(c.repo.id)}"${r.on ? " checked" : ""}> 이 레포 넣기</label><label class="order">순서 <select name="order-${esc(c.repo.id)}">${options}</select></label></div><label>이 레포에서 할 몫 <span class="muted">(${L.shareTextMax}자까지 한 줄)</span><input name="text-${esc(c.repo.id)}" maxlength="${L.shareTextMax}" value="${esc(r.text)}"></label><p class="muted wrap">실행 Office: ${esc(executorText(c.executor, c.pool, v.direct))}${inProposal.has(c.repo.id) ? "" : " · AI 제안에 없던 레포"}</p>${splitMac(c)}</fieldset>`;
+        return `<fieldset class="splitrow"><legend>${esc(c.repo.name)}</legend><input type="hidden" name="row" value="${esc(c.repo.id)}"><div class="row"><label><input type="checkbox" name="repo" value="${esc(c.repo.id)}"${r.on ? " checked" : ""}> 이 레포 넣기</label><label class="order">순서 <select name="order-${esc(c.repo.id)}">${options}</select></label></div><label>이 레포에서 할 몫 <span class="muted">(${L.shareTextMax}자까지 한 줄)</span><input name="text-${esc(c.repo.id)}" maxlength="${L.shareTextMax}" value="${esc(r.text)}"></label>${estimate(c, r)}<p class="muted wrap">실행 Office: ${esc(executorText(c.executor, c.pool, v.direct))}${inProposal.has(c.repo.id) ? "" : " · AI 제안에 없던 레포"}</p>${splitMac(c)}</fieldset>`;
       };
-      split = `<section class="decide" aria-labelledby="split"><h2 id="split">레포 나누기</h2><p class="do">레포 나누기 확인</p><p>${say("AI가 제안한 레포와 순서입니다. 넣을 레포를 고르고, 레포마다 할 몫을 한 줄로 적고, 순서를 정하세요. 순서대로 한 레포씩 kit 세션이 돌고, 다음 레포는 앞 레포의 수락된 결과를 봅니다.")}</p>${planForm("confirm", `${rows.map(row).join("")}<div class="row"><button>이대로 시작</button></div>`)}</section>`;
+      split = `<section class="decide" aria-labelledby="split"><h2 id="split">레포 나누기</h2><p class="do">레포 나누기 확인</p><p>${say("AI가 제안한 레포와 순서입니다. 넣을 레포를 고르고, 레포마다 할 몫을 한 줄로 적고, 순서를 정하세요. 순서대로 한 레포씩 kit 세션이 돌고, 다음 레포는 앞 레포의 수락된 결과를 봅니다.")}</p>${v.asksEstimate ? `<p>${say("예상 시간은 AI가 제안한 값입니다. 고친 값이 트래커의 Task에 남습니다.")}</p>` : ""}${planForm("confirm", `${rows.map(row).join("")}<div class="row"><button>이대로 시작</button></div>`)}</section>`;
     } else {
       const items = proposal.map((p) => {
         const c = choiceOf.get(p.repoId)!;

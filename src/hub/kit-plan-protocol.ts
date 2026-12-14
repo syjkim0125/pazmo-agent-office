@@ -69,6 +69,8 @@ export const KIT_PLAN_LIMITS = {
   conflictFilesMax: 200,
   conflictPathMax: 500,
   conflictCommitsMax: 200,
+  /** tracker-records-kit-plans T6: a share's 예상 시간, in whole minutes (999시간 at most). */
+  estimateMinutesMax: 999 * 60,
 } as const;
 
 /** `splitting` is Office work; `proposed` waits for the PL; `running` has shares; `done` and `cancelled` are finished. */
@@ -115,7 +117,37 @@ export type KitConflict = { round: number; open: boolean; with: { planId: string
 
 // ---- The repo-split step, for the PL's Office.
 
-export type KitSplitShare = { repoId: string; text: string };
+/**
+ * A repo's line of the split. `estimateMinutes` (tracker-records-kit-plans T6, H2): the AI's estimate of the share's
+ * work in whole minutes, 1..KIT_PLAN_LIMITS.estimateMinutesMax; absent or null when there is none (an older Office, a
+ * proposal stored before T6). An older Hub ignores it.
+ */
+export type KitSplitShare = { repoId: string; text: string; estimateMinutes?: number | null };
+/** Whether `v` is a share's estimate: whole minutes within KIT_PLAN_LIMITS.estimateMinutesMax. */
+export const isKitEstimate = (v: unknown): v is number =>
+  Number.isSafeInteger(v) && (v as number) >= 1 && (v as number) <= KIT_PLAN_LIMITS.estimateMinutesMax;
+/** T6, E3: an estimate as the split form shows it: "4시간", "1시간 30분", "45분". */
+export function kitEstimateText(minutes: number): string {
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return h === 0 ? `${m}분` : m === 0 ? `${h}시간` : `${h}시간 ${m}분`;
+}
+const ESTIMATE = /^(?:(\d{1,4})\s*시간)?\s*(?:(\d{1,5})\s*분)?$/u;
+/**
+ * T6, E3: what the PL typed in a repo's 예상 시간: "4시간", "90분" or "1시간 30분" (spaces optional) is that many
+ * minutes, an empty field null (no estimate), and anything else, zero or more than estimateMinutesMax undefined.
+ */
+export function kitEstimateMinutes(typed: string): number | null | undefined {
+  const t = typed.trim();
+  if (t === "") return null;
+  const m = ESTIMATE.exec(t);
+  if (!m || (m[1] === undefined && m[2] === undefined)) return undefined;
+  const total = Number(m[1] ?? 0) * 60 + Number(m[2] ?? 0);
+  return isKitEstimate(total) ? total : undefined;
+}
+/** T6: the reason a repo's 예상 시간 is refused, with the repo's name. */
+export const kitEstimateRefused = (repo: string) =>
+  `레포 ${repo}의 예상 시간은 4시간, 90분, 1시간 30분처럼 ${KIT_PLAN_LIMITS.estimateMinutesMax / 60}시간까지 적거나 비워 두세요.`;
 export type KitSplitResult = { kind: "proposal"; shares: KitSplitShare[] } | { kind: "failed"; reason: string };
 /** Everything the PL's Office needs to propose the split. `repos` is the project's repos now, each with its base branch. */
 export type KitSplitRecord = {

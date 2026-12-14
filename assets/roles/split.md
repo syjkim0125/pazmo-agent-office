@@ -8,4 +8,6 @@ If the controller supplies context, the readonly snapshot at /candidate/tree has
 
 For each chosen repository write one short line saying what that repository does for this request: the change in that repository, not the whole request again. Write every line in the language of the person's request: for a Korean request, Korean. Copy folder names exactly as the packet gives them.
 
-Return only the requested JSON in the final assistant message, copying inputDigest exactly: {version:1,inputDigest,shares:[{repo:"<folder>",text:"<one line>"}]}. shares is in the order the repositories run, at least one, each repository at most once. Add no other keys.
+For each chosen repository also estimate the working time its share takes, from what you read of that repository and the request: a whole number of minutes (240 for 4 hours). The PL sees it as the share's 예상 시간, may change it, and it goes to the team's tracker as the task's estimate.
+
+Return only the requested JSON in the final assistant message, copying inputDigest exactly: {version:1,inputDigest,shares:[{repo:"<folder>",text:"<one line>",estimateMinutes:<whole minutes>}]}. shares is in the order the repositories run, at least one, each repository at most once. Add no other keys.

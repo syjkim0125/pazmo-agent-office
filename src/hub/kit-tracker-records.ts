@@ -25,8 +25,8 @@ import {
  * Every outcome is also a plan event (`tracker_recorded`, `tracker_failed`, `tracker_skipped`) with its reason: the
  * plan's Events to record.
  *
- * T6, T7 and T8 fill the values the events carry from the plan's and shares' columns (`estimate_minutes`,
- * `work_seconds`, `tracker_issue`), read when a record is leased: null until those tasks fill them.
+ * T6, T7 and T8 fill the values the events carry from the plan's and shares' columns (`estimate_minutes`, set at
+ * 이대로 시작 from the split; `work_seconds`, `tracker_issue`), read when a record is leased: null until filled.
  */
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS hub_kit_records(id TEXT PRIMARY KEY,plan_id TEXT NOT NULL REFERENCES hub_kit_plans(id),share_id TEXT REFERENCES hub_kit_shares(id),subject TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('plan_started','share_taken','share_merged','plan_done')),member_id TEXT NOT NULL REFERENCES hub_members(id),state TEXT NOT NULL CHECK(state IN ('pending','done','failed','skipped')),at INTEGER NOT NULL,code TEXT,reason TEXT,keys TEXT,attempts INTEGER NOT NULL,first_failed_at INTEGER,next_at INTEGER,lease_id TEXT,leased_at INTEGER,holder TEXT,done_at INTEGER,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,UNIQUE(plan_id,subject,kind));
@@ -172,9 +172,16 @@ export class KitTrackerRecords {
 
   // ---- Where the events happen (KitPlanBoard, inside its transactions).
 
+  /**
+   * Whether a plan of `plMemberId` started now would have records: its PL has 작업 기록 on and the Hub has a tracker
+   * server. The split form asks for 예상 시간 only then (T6).
+   */
+  wouldRecord(plMemberId: string): boolean {
+    return this.#tracker.team().kind !== null && this.#tracker.recordsOn(plMemberId);
+  }
   /** 이대로 시작 (E3): the plan's records start if its PL records and the Hub has a tracker server (E7's last line). */
   onPlanStarted(planId: string, plMemberId: string) {
-    if (this.#tracked(planId) || this.#tracker.team().kind === null || !this.#tracker.recordsOn(plMemberId)) return;
+    if (this.#tracked(planId) || !this.wouldRecord(plMemberId)) return;
     this.#insert(planId, null, "plan_started", plMemberId, this.#now());
   }
   /**

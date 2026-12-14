@@ -1799,3 +1799,14 @@ test("share-pool-distribution S3b: an earlier share of a plan fixing its conflic
   w.kitPlans.report(w.links.cBe, H, be.share.shareId, be.leaseId, 2, { stage: "accepted", message: "수락", commit: SHA2 });
   assert.equal(w.view(id).state, "done");
 });
+
+test("tracker-records-kit-plans T6: a Mac plan, started without 이대로 시작, keeps the AI's estimate on each share", () => {
+  const w = macWorld();
+  const id = w.start().planId;
+  w.split(id, [{ repoId: w.be, text: "발급 API", estimateMinutes: 240 }, { repoId: w.fe, text: "발급 버튼" }]);
+  assert.equal(w.view(id).state, "running");
+  assert.deepEqual(
+    w.db.prepare("SELECT repo_name,estimate_minutes FROM hub_kit_shares WHERE plan_id=? ORDER BY position").all(id).map((r) => [r.repo_name, r.estimate_minutes]),
+    [["app-be", 240], ["app-fe", null]],
+  );
+});
