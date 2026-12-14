@@ -3,7 +3,7 @@
   "base": "6382c15ba8f57b97f06906527f3382f00b714497",
   "examples": {
     "E1": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E2": {
@@ -91,11 +91,11 @@
         "E1",
         "Unchanged"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "6301ee1"
       ],
-      "note": null
+      "note": "QA (E1): passed, script 12/12 and the 복사 clicks in the browser pane (clipboard refused there; the select fallback ran). A person clicks the new 복사 in a real browser at the final review."
     },
     {
       "id": "T5",
