@@ -7,7 +7,7 @@
       "rounds": 0
     },
     "E2": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E3": {
@@ -26,8 +26,9 @@
       "note": "workSeconds sent through the link API; the Office measuring real kit turns is unit-tested only"
     },
     "E6": {
-      "status": "todo",
-      "rounds": 0
+      "status": "passed",
+      "rounds": 0,
+      "note": "link part is F2 (keys bold text)"
     },
     "E7": {
       "status": "passed",
@@ -39,8 +40,9 @@
       "note": "only 접속 안 됨 exercised"
     },
     "E9": {
-      "status": "todo",
-      "rounds": 0
+      "status": "failed",
+      "rounds": 0,
+      "note": "duplicate Story after an Office restart mid start record; kit session bullets not run"
     }
   },
   "tasks": [

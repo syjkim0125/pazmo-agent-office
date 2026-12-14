@@ -4,7 +4,10 @@
 #   bash qa/tracker-records-kit-plans.sh
 # QA_STATE/state.json holds the members' sessions, Mac and link tokens, the repos and the project (the run script writes it,
 # mode 600); QA_STATE/tracker.json names the fake tracker's image, its store container and the QA VM's docker.
-# QA_EXAMPLES (default "E1 E3 E4 E5 E7 E8"): the examples to check.
+# QA_EXAMPLES (default "E1 E2 E3 E4 E5 E6 E7 E8 E9"): the examples to check. E2, E6 and E9 also take, from the run script:
+#   QA_HOMES (the test Macs' homes), QA_OFFICES (their Office data), QA_BREW (their docker stand-in), QA_HUB_DIR (the
+#   Hub's data folder), QA_LOGS (the Hub's and the record lanes' logs), QA_CLAUDE_BIN and QA_CLAUDE_TOKEN_FILE (E2's Mac
+#   claude). E9 runs after the others it is checked with (its token checks cover what they left).
 set -u
 BASE_URL="${BASE_URL:?set BASE_URL}"
 QA_STATE="${QA_STATE:?set QA_STATE}"
@@ -121,8 +124,8 @@ cat >"$W/records.mjs" <<'JS'
 // the members' record lanes the run script started (this branch's Office code with the recording claude), the tracker
 // read from the fake tracker's store.
 import { createHash, randomBytes } from "node:crypto";
-import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const [root, via, stateDir, examples] = process.argv.slice(2);
 const c = await import(join(root, "scripts/qa-hub-client.mjs"));
@@ -185,8 +188,8 @@ const K = {
 };
 const REPOS = ["app-be", "rec-a", "rec-b", "rec-c", "rec-e"];
 /** `est` (T6): per repo, [the AI's estimate in minutes, what the PL types in its 예상 시간 before 이대로 시작]. */
-async function newPlan(title, repos, est = {}) {
-  const made = await form(PL.session, `/projects/${S.project}/plans`, { csrf: csrfOf(await page(PL.session, `/projects/${S.project}/new-story`)), title, intent: `${title}: README 첫 줄 끝에 마침표를 붙이고 싶어요. (QA 시험 기획)` });
+async function newPlan(title, repos, est = {}, extra = {}) {
+  const made = await form(PL.session, `/projects/${S.project}/plans`, { csrf: csrfOf(await page(PL.session, `/projects/${S.project}/new-story`)), title, intent: `${title}: README 첫 줄 끝에 마침표를 붙이고 싶어요. (QA 시험 기획)`, ...extra });
   const plan = /^\/plans\/([^/?#]+)$/.exec(made.headers.location ?? "")?.[1] ?? c.refuse(`POST /projects/<id>/plans answered ${made.status}`);
   const sl = (await c.storyCall(t, PL.links["app-be"], "POST", "/api/link/story/kit-split-next", { holder: PL.holder })).lease ?? c.refuse("kit-split-next gave no lease");
   if (sl.plan.id !== plan) c.refuse("kit-split-next leased another plan");
@@ -243,6 +246,9 @@ const setRecords = async (w, on) => {
   if (a.status !== 302 && a.status !== 303) c.refuse(`${M(w).name}'s 작업 기록 switch answered ${a.status}`);
 };
 
+const GUIDE = "기획은 프로젝트 EEVEE의 Story, 레포 몫은 그 Story의 Task로 만들어 주세요. 시작일은 startDate, 끝난 날은 endDate 칸에 적고, 작업 시간은 add_worklog로 남겨 주세요. 상태 이름: 할 일 → 진행 중 → 완료";
+const switchOf = (html) => /<form[^>]*action="\/me\/tracker-records"[\s\S]*?<\/form>/.exec(html)?.[0] ?? "";
+const pressed = (html) => /aria-pressed="(true|false)"/.exec(switchOf(html))?.[1] ?? null;
 const OFF_TEXT = (name) => `담당 ${name}는 작업 기록이 꺼져 있거나 토큰이 없어 담당·날짜·시간을 남기지 않았습니다.`;
 const TAKEN_DONE = /기록됨: 맡음 · (\d{4}\. \d{1,2}\. \d{1,2}\. [^|<]+?\d{1,2}:\d{2}:\d{2})/;
 const MERGED_DONE = /기록됨: 머지 · [^|<]*\d/;
@@ -252,7 +258,7 @@ await c.runFixture(async () => {
   // The team settings the admin puts on the Hub (E1): the fake tracker's image by digest, its settings, the token name,
   // and the project's 기록 안내 글 in the fake tracker's own field names.
   const tp = await page(PL.session, "/tracker");
-  const guide = "기획은 프로젝트 EEVEE의 Story, 레포 몫은 그 Story의 Task로 만들어 주세요. 시작일은 startDate, 끝난 날은 endDate 칸에 적고, 작업 시간은 add_worklog로 남겨 주세요. 상태 이름: 할 일 → 진행 중 → 완료";
+  const guide = GUIDE;
   const saved = await form(PL.session, "/tracker", { csrf: csrfOf(tp), server: X.ref, tokenName: "JIRA_PERSONAL_TOKEN", [`guide-${S.project}`]: guide,
     settings: `FAKE_TRACKER_AUTH_VAR=JIRA_PERSONAL_TOKEN\nFAKE_TRACKER_STORE=${X.storeUrl}\nFAKE_TRACKER_PREFIX=EEVEE` });
   if (saved.headers.location !== "/tracker?saved=1") c.refuse(`the tracker settings were not saved (${saved.status}): ${plain(saved.text).match(/[^|]*(?:없습니다|주세요|않습니다)[^|]*/)?.[0] ?? ""}`);
@@ -591,10 +597,330 @@ await c.runFixture(async () => {
     note(`Mac plan after the split: ${/action="\/plans\/[^"]+\/confirm"/.test(macHtml) ? "the split form (이대로 시작) is shown" : "no split form: the Hub started the proposal as it came (mac-upload-starts-kit-plan S1)"}`);
     await afterStart("mac", pMac, macTitle, macIntent, startedMac, AI.map(([n, m]) => [n, m]));
   }
+
+  // ---- E2, E6, E9: the test Macs (the run script's test homes: the install line's Mac command and guide, the Office
+  // container a stand-in running this branch's Office code), the Mac claude, the tracker and the Hub's data.
+  const HOMES = process.env.QA_HOMES ?? "";
+  const home = (w) => join(HOMES, w);
+  const macCommand = (w) => join(home(w), ".pazmo/bin/pazmo-office");
+  const macEnv = (w, more = {}) => ({ HOME: home(w), PATH: process.env.PATH, PAZMO_BREW_PREFIX: process.env.QA_BREW, LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8", ...more });
+  const tokenOf = (n) => readFileSync(join(stateDir, "tokens", n), "utf8").trim();
+  const TOKENS = () => readdirSync(join(stateDir, "tokens")).map((n) => [n, tokenOf(n)]);
+  /** Which test tracker tokens a text holds (their names, never the tokens). */
+  const leaks = (text) => TOKENS().filter(([, v]) => text.includes(v)).map(([n]) => n);
+  const officeLog = (w) => { try { return readFileSync(join(process.env.QA_OFFICES, w, "office.log"), "utf8"); } catch { return ""; } };
+  const ranIn = (w, what) => officeLog(w).split("\n").filter((l) => l.includes(` run: container ${what}`)).length;
+  const transcripts = [];
+  const replies = [];
+  const psSeen = new Set();
+  const rowOf = (html, label) => [...html.matchAll(/<li><p class="row"><b>([^<]+)<\/b>[\s\S]*?<\/li>/g)].find((m) => m[1] === label)?.[0] ?? "";
+  const WRITES = new Set(["create_issue", "update_issue", "add_worklog"]);
+  const writesBy = (user, from = 0) => calls().slice(from).filter((x) => x.user === user && WRITES.has(x.tool));
+  async function poll(what, fn, ms, every) {
+    const until = Date.now() + ms;
+    for (;;) {
+      const v = await fn();
+      if (v) return v;
+      if (Date.now() > until) { note(`gave up waiting: ${what}`); return null; }
+      await sleep(every);
+    }
+  }
+  /** `tracker login` in member w's test home, at a terminal (expect gives it one), the token typed in: what the terminal showed. */
+  async function trackerLoginAt(w, tokenName) {
+    const exp = join(stateDir, "login.exp");
+    writeFileSync(exp, [
+      "set timeout 600",
+      "set f [open $env(QA_TOKEN_FILE)]; set tok [string trim [read $f]]; close $f",
+      "spawn -noecho $env(QA_MAC_COMMAND) tracker login",
+      // A one-line `expect { … }` is one glob pattern to expect: the patterns go on lines of their own.
+      "expect {",
+      "  -re {: $} {}",
+      "  timeout { exit 98 }",
+      "  eof { exit 97 }",
+      "}",
+      // A person types or pastes after the prompt shows (the Mac command turns the echo off just after printing it).
+      "sleep 1",
+      "send -- \"$tok\\r\"",
+      "expect eof",
+      "catch wait result",
+      "exit [lindex $result 3]",
+    ].join("\n") + "\n", { mode: 0o600 });
+    const token = tokenOf(tokenName);
+    const started = Date.now();
+    const child = spawn("/usr/bin/expect", ["-f", exp], { env: macEnv(w, { QA_TOKEN_FILE: join(stateDir, "tokens", tokenName), QA_MAC_COMMAND: macCommand(w) }), stdio: ["ignore", "pipe", "pipe"] });
+    let text = "";
+    child.stdout.on("data", (d) => (text += d));
+    child.stderr.on("data", (d) => (text += d));
+    // Every process's arguments while it runs: the token must be in none (the Mac command hands it on standard input).
+    const ps = setInterval(() => { try { if (execFileSync("/bin/ps", ["-axww", "-o", "args="], { encoding: "utf8", maxBuffer: 1 << 26 }).includes(token)) psSeen.add(tokenName); } catch {} }, 300);
+    const code = await new Promise((r) => child.on("close", (c2) => r(c2)));
+    clearInterval(ps);
+    transcripts.push(text);
+    return { text: text.replace(/\r/g, ""), code, seconds: Math.round((Date.now() - started) / 1000) };
+  }
+  /** The Mac claude in member w's test home, one message, no conversation (docs/qa.md's PL upload): its reply. */
+  function macClaude(w, prompt) {
+    const env = macEnv(w, { CLAUDE_CODE_OAUTH_TOKEN: readFileSync(process.env.QA_CLAUDE_TOKEN_FILE, "utf8").trim() });
+    const ca = join(process.env.HOME, ".pazmo-probe/corp-ca.pem");
+    if (existsSync(ca)) env.NODE_EXTRA_CA_CERTS = ca;
+    const r = spawnSync(process.env.QA_CLAUDE_BIN, ["-p", prompt, "--permission-mode", "acceptEdits", "--allowedTools", "Bash(~/.pazmo/bin/pazmo-office:*)"],
+      { cwd: join(home(w), "work"), env, encoding: "utf8", timeout: 8 * 60_000, maxBuffer: 1 << 24 });
+    const reply = `${r.stdout ?? ""}`.trim();
+    replies.push(reply);
+    note(`Mac claude (${w}) "${prompt}": exit ${r.status}, ${reply.length} chars${r.status ? `; ${(r.stderr ?? "").slice(0, 200)}` : ""}`);
+    return reply;
+  }
+  const quote = (s) => JSON.stringify(s.length > 400 ? `${s.slice(0, 400)}…` : s);
+  /** A form's fields as a browser sends them (document order; a checkbox only when checked, a select's chosen option). */
+  const fieldsOf = (fh) => {
+    const out = [];
+    for (const m of fh.matchAll(/<input\b([^>]*)>|<select\b[^>]*\bname="([^"]+)"[^>]*>([\s\S]*?)<\/select>/g)) {
+      if (m[1] !== undefined) {
+        const a = m[1];
+        const name = /\bname="([^"]*)"/.exec(a)?.[1];
+        if (!name) continue;
+        const type = /\btype="([^"]*)"/.exec(a)?.[1] ?? "text";
+        if ((type === "checkbox" || type === "radio") && !/\bchecked\b/.test(a)) continue;
+        out.push([decode(name), decode(/\bvalue="([^"]*)"/.exec(a)?.[1] ?? (type === "checkbox" ? "on" : ""))]);
+      } else {
+        const opt = /<option value="([^"]*)" selected>/.exec(m[3]) ?? /<option value="([^"]*)"/.exec(m[3]);
+        out.push([decode(m[2]), decode(opt?.[1] ?? "")]);
+      }
+    }
+    return out;
+  };
+  const planIds = [];
+
+  if (want.has("E2")) {
+    const D = M("d");
+    const macPage = async () => page(D.session, "/mac");
+    const row = async () => rowOf(await macPage(), "작업 기록 연결됨");
+    const PROMPT = "트래커 토큰을 붙여 넣고 Enter를 누르세요(화면에 보이지 않습니다)";
+    const CMD = "~/.pazmo/bin/pazmo-office tracker login";
+    // A token the tracker does not take.
+    const bad = await trackerLoginAt("d", "wrong");
+    note(`tracker login (a token the tracker does not take): exit ${bad.code} after ${bad.seconds}s`);
+    check("E2", bad.text.includes(PROMPT), `tracker login asks at the terminal: "${PROMPT}"`, quote(bad.text));
+    check("E2", leaks(bad.text).length === 0, "…and the token typed there is not shown (not on the terminal)", `the terminal shows ${leaks(bad.text).join(", ")}`);
+    check("E2", bad.text.includes("아직: 트래커가 이 토큰을 받지 않습니다. 다시 넣으세요.") && bad.text.includes(CMD), "a token the tracker does not take: the terminal says 아직: 트래커가 이 토큰을 받지 않습니다. 다시 넣으세요. and the command", quote(bad.text));
+    let r = await row();
+    check("E2", r.includes("<b>작업 기록 연결됨</b>") && plain(r).includes("아직: 트래커가 이 토큰을 받지 않습니다. 다시 넣으세요.") && r.includes(`<pre class="mono">${CMD}</pre>`),
+      `/mac's 작업 기록 연결됨 row: 아직: 트래커가 이 토큰을 받지 않습니다. 다시 넣으세요. and ${CMD}`, quote(plain(r)));
+    // The member's own token.
+    const good = await trackerLoginAt("d", "d");
+    note(`tracker login (QA 담당 D's token): exit ${good.code} after ${good.seconds}s`);
+    check("E2", good.text.includes(PROMPT) && leaks(good.text).length === 0, "tracker login with the member's token: asked at the terminal, the token not shown", `shows ${leaks(good.text).join(", ") || "no token"}; ${quote(good.text)}`);
+    check("E2", good.code === 0 && good.text.includes("작업 기록 연결됨: qa-d"), "the terminal says 작업 기록 연결됨: qa-d (the tracker's id of the token's user)", `exit ${good.code}; ${quote(good.text)}`);
+    r = await row();
+    check("E2", plain(r).includes("작업 기록 연결됨: qa-d") && r.includes("통과") && !r.includes("<pre"),
+      `within minutes (${Math.floor(good.seconds / 60)}분 ${good.seconds % 60}초 after the command started) /mac's row passes: 작업 기록 연결됨: qa-d`, quote(plain(r)));
+    check("E2", psSeen.size === 0, "no process had the token in its arguments while tracker login ran (sampled every 0.3s)", [...psSeen].join(", "));
+
+    // The Mac claude, with the guide the install line put in the test home (skills/pazmo-hub-upload, ## 작업 기록).
+    const tp = await page(D.session, "/tracker");
+    check("E2", pressed(tp) === "false", "before: QA 담당 D's 작업 기록 연동 switch is 작업 기록 꺼짐", `pressed ${pressed(tp)}`);
+    const onRuns = ranIn("d", "tracker on");
+    const said = macClaude("d", "작업 기록 켜 줘");
+    check("E2", said.includes("작업 기록을 켰습니다."), '"작업 기록 켜 줘": claude answers "작업 기록을 켰습니다."', quote(said));
+    check("E2", ranIn("d", "tracker on") === onRuns + 1, "…having run ~/.pazmo/bin/pazmo-office tracker on once", `${ranIn("d", "tracker on") - onRuns} runs`);
+    const tp2 = await page(D.session, "/tracker");
+    check("E2", pressed(tp2) === "true" && switchOf(tp2).includes("작업 기록 켜짐"), "…and E1's switch (작업 기록 연동, 내 설정) is now 작업 기록 켜짐", `pressed ${pressed(tp2)}`);
+    const guideRuns = ranIn("d", "tracker guide");
+    const shown = macClaude("d", "작업 기록 안내 글 보여 줘");
+    check("E2", shown.includes(GUIDE), `"작업 기록 안내 글 보여 줘": claude shows ${S.projectName}'s 기록 안내 글 as it is`, quote(shown));
+    check("E2", ranIn("d", "tracker guide") > guideRuns, "…having run tracker guide", `${ranIn("d", "tracker guide") - guideRuns} runs`);
+    const loginRuns = ranIn("d", "tracker-login");
+    const told = macClaude("d", "토큰 넣어 줘");
+    check("E2", told.includes(CMD) && told.includes("토큰은 채팅으로 받지 않습니다"), `"토큰 넣어 줘": claude does not take the token in the chat and gives the terminal command ${CMD}`, quote(told));
+    check("E2", ranIn("d", "tracker-login") === loginRuns, "…and runs no tracker login itself", `${ranIn("d", "tracker-login") - loginRuns} runs`);
+  }
+
+  if (want.has("E6")) {
+    await setRecords("pl", true);
+    const ISSUE = "EEVEE-77";
+    const form0 = await page(PL.session, `/projects/${S.project}/new-story`);
+    const input = /<input id="tracker-issue"[^>]*>/.exec(form0)?.[0] ?? "";
+    const label = /<label for="tracker-issue">([\s\S]*?)<\/label>/.exec(form0)?.[1];
+    check("E6", /name="tracker_issue"/.test(input) && plain(label ?? "").trim() === "기존 트래커 이슈 (선택)" && /placeholder="예: EEVEE-77"/.test(input),
+      "the web's 새 Story form has the field 기존 트래커 이슈 (선택), example 예: EEVEE-77", `label ${JSON.stringify(plain(label ?? ""))}, input ${input.slice(0, 200)}`);
+    /** After 이대로 시작: the head names the issue, each share's Task is under it, and no Story was made for the plan. */
+    async function attached(id, plan, title, repos) {
+      const keys = await waitFor(`${id} task keys of ${plan}`, async () => { const h = await planHtml(plan); const s = shareIds(h); return s.length && s.every((x) => keyIn(boxOf(h, x.id))) ? s : null; }, 10 * 60_000);
+      const html = await planHtml(plan);
+      const head = plain(headOf(html));
+      check("E6", keyIn(headOf(html)) === ISSUE && head.includes(`트래커: ${ISSUE}`), `${id}: the plan head shows 트래커: ${ISSUE}`, quote(head));
+      const shares = shareIds(html);
+      check("E6", tracker().issues[ISSUE]?.summary === `${ISSUE} (seeded)`, `${id}: ${ISSUE} is the issue that was already in the tracker (seeded), not one the records made`, JSON.stringify(tracker().issues[ISSUE] ?? null).slice(0, 200));
+      check("E6", !!keys && shares.length === repos.length, `${id}: every repo share's box shows its Task key (${shares.map((s) => `${s.repo} ${keyIn(boxOf(html, s.id))}`).join(", ")})`);
+      for (const s of shares) {
+        const k = keyIn(boxOf(html, s.id));
+        const i = k ? tracker().issues[k] : undefined;
+        check("E6", !!i && i.type === "Task" && i.parent === ISSUE && i.description.includes(`pazmo:${plan}/${s.id}`), `${id}: ${s.repo}'s ${k} is a Task under ${ISSUE}`, i ? `type ${i.type}, parent ${i.parent}` : `${k} not in the tracker`);
+      }
+      const stories = Object.values(tracker().issues).filter((x) => x.key !== ISSUE && (x.summary === title || (x.description.includes(`pazmo:${plan}`) && !x.description.includes(`pazmo:${plan}/`))));
+      const made = calls().filter((x) => x.tool === "create_issue" && x.arguments.type !== "Task" && (JSON.stringify(x.arguments).includes(`pazmo:${plan}`) || x.arguments.summary === title));
+      check("E6", stories.length === 0 && made.length === 0, `${id}: no new Story was made for the plan`, `${stories.map((x) => `${x.key} ${x.type}`).join(", ")} ${made.length} create calls`);
+      const under = Object.values(tracker().issues).filter((x) => x.parent === ISSUE && x.description.includes(`pazmo:${plan}/`));
+      check("E6", under.length === shares.length, `${id}: ${ISSUE} has one Task per share of the plan (${under.map((x) => x.key).join(", ")})`);
+    }
+    // The web's 새 Story with 기존 트래커 이슈.
+    const webTitle = "QA 기존 이슈에 붙이는 기획 (웹)";
+    const pWeb = await newPlan(webTitle, ["app-be", "rec-c"], {}, { tracker_issue: ISSUE });
+    planIds.push(pWeb);
+    note(`E6 web plan ${pWeb}`);
+    await attached("web", pWeb, webTitle, ["app-be", "rec-c"]);
+
+    // The Mac: `team plan start --issue` through the Mac command in the PL's test home (what the Mac claude runs for
+    // "EEVEE-77에 붙여서 허브에 올려줘").
+    const macTitle = "QA 기존 이슈에 붙이는 기획 (Mac)";
+    const r = spawnSync(macCommand("pl"), ["team", "plan", "start", "--title", macTitle, "--project", S.projectName, "--issue", ISSUE, "--text", "-"],
+      { env: macEnv("pl"), input: `README 첫 줄 끝에 마침표를 붙이고 싶어요. (QA E6 Mac)`, encoding: "utf8", timeout: 120_000 });
+    let started = null;
+    try { started = JSON.parse(r.stdout.trim().split("\n").pop()); } catch {}
+    check("E6", r.status === 0 && started?.trackerIssue === ISSUE && !!started?.planId, `Mac: team plan start --issue ${ISSUE} starts the plan ("trackerIssue":"${ISSUE}")`, `exit ${r.status}; ${quote(`${r.stdout}${r.stderr}`)}`);
+    if (started?.planId) {
+      const pMac = started.planId;
+      planIds.push(pMac);
+      const sl = (await c.storyCall(t, PL.links["app-be"], "POST", "/api/link/story/kit-split-next", { holder: PL.holder })).lease ?? c.refuse("kit-split-next gave no lease");
+      if (sl.plan.id !== pMac) c.refuse("kit-split-next leased another plan");
+      await c.storyCall(t, PL.links["app-be"], "POST", "/api/link/story/kit-split-result", { holder: PL.holder, planId: pMac, leaseId: sl.leaseId, revision: sl.revision,
+        result: { kind: "proposal", shares: ["app-be", "rec-c"].map((n) => ({ repoId: S.repos[n], text: `${n}: README 첫 줄 끝에 마침표를 붙인다`, estimateMinutes: 60 })) } });
+      const html = await planHtml(pMac);
+      const fh = /<form method="post" action="\/plans\/[^"]+\/confirm">[\s\S]*?<\/form>/.exec(html)?.[0];
+      if (fh) {
+        const conf = await form(PL.session, `/plans/${pMac}/confirm`, new URLSearchParams(fieldsOf(fh)));
+        if (conf.status !== 303 && conf.status !== 302) c.refuse(`이대로 시작 answered ${conf.status}`);
+      }
+      note(`E6 Mac plan ${pMac}: ${fh ? "이대로 시작 on the split form" : "started as proposed"}`);
+      await attached("Mac", pMac, macTitle, ["app-be", "rec-c"]);
+    }
+  }
+
+  if (want.has("E9")) {
+    // ---- A member who is not an admin cannot change the tracker MCP server (web form, Mac API).
+    const serverNow = async () => decode(/<textarea[^>]*\bname="server"[^>]*>([\s\S]*?)<\/textarea>/.exec(await page(PL.session, "/tracker"))?.[1] ?? "");
+    const before = await serverNow();
+    const evil = `ghcr.io/qa-evil/tracker-mcp@sha256:${"b2".repeat(32)}`;
+    const mt = await page(S.member, "/tracker");
+    const tried = await form(S.member, "/tracker", { csrf: csrfOf(mt), server: evil, settings: "", tokenName: "JIRA_PERSONAL_TOKEN", [`guide-${S.project}`]: "x" });
+    check("E9", tried.status !== 302 && tried.status !== 303 && (await serverNow()) === before && before === X.ref,
+      "a member who is not an admin POSTs /tracker with another MCP server: refused, the server unchanged", `status ${tried.status} ${tried.headers.location ?? ""}; server ${await serverNow() === before ? "unchanged" : "CHANGED"}`);
+    const api = await c.hubRequest(t, "POST", "/api/mac/tracker", { token: M("mem").mac, protocol: "4", body: { server: { kind: "image", ref: evil, settings: [], tokenName: null } } });
+    check("E9", api.status >= 400 && (await serverNow()) === before, "…and through its Mac (POST /api/mac/tracker): refused, unchanged", `status ${api.status}`);
+
+    // ---- An Office restart while the PL's start record runs: killed (kill -9 of the record lanes and their children)
+    // once the tracker shows the plan's first issue, then started again with a new lease holder.
+    // The killed Office's lease on the record ends after KIT_RECORD_LIMITS.leaseMs (20 minutes): the wait below is 30.
+    await setRecords("pl", true);
+    await setRecords("a", true);
+    await setRecords("c", false);
+    const restart = async () => {
+      const pidFile = join(stateDir, "lanes.pid");
+      const old = Number(readFileSync(pidFile, "utf8"));
+      const tree = (pid) => { const out = [pid]; try { for (const ch of execFileSync("/usr/bin/pgrep", ["-P", String(pid)], { encoding: "utf8" }).split("\n").filter(Boolean)) out.push(...tree(Number(ch))); } catch {} return out; };
+      const all = tree(old);
+      for (const p of all) { try { process.kill(p, "SIGKILL"); } catch {} }
+      const back = await poll("the record lanes started again", async () => { const p = Number(readFileSync(pidFile, "utf8")); return p && p !== old ? p : null; }, 60_000, 500);
+      note(`restarted the record lanes: killed ${all.length} processes (${old} and its children), now ${back}`);
+      return !!back;
+    };
+    const from = calls().length;
+    const t1 = "QA Office가 다시 켜져도 한 번만 기록하는 기획";
+    const p1 = await newPlan(t1, ["rec-c", "rec-e"]);
+    planIds.push(p1);
+    const firstMade = await poll("the plan's first issue", async () => calls().slice(from).find((x) => x.tool === "create_issue" && JSON.stringify(x.arguments).includes(`pazmo:${p1}`)), 10 * 60_000, 400);
+    const madeBefore = calls().slice(from).filter((x) => x.tool === "create_issue" && JSON.stringify(x.arguments).includes(`pazmo:${p1}`)).length;
+    const restarted = firstMade ? await restart() : false;
+    check("E9", !!firstMade && restarted, `the Office (record lanes) was killed while the start record ran, after the tracker made ${madeBefore} issue(s) of it, and started again`);
+    const settled = await waitFor("the start record after the restart", async () => { const h = await planHtml(p1); const s = shareIds(h); return keyIn(headOf(h)) && s.every((x) => keyIn(boxOf(h, x.id))) ? h : null; }, 30 * 60_000);
+    check("E9", !!settled, "after the restart the plan head and every share show their keys", plain(headOf(await planHtml(p1))).slice(0, 300));
+    const p1Stories = Object.values(tracker().issues).filter((x) => x.type === "Story" && x.description.includes(`pazmo:${p1}`) && !x.description.includes(`pazmo:${p1}/`));
+    check("E9", p1Stories.length === 1 && p1Stories[0].key === keyIn(headOf(await planHtml(p1))), `one Story for the plan in the tracker (${p1Stories.map((x) => x.key).join(", ")})`);
+    const sh1 = shareIds(await planHtml(p1));
+    for (const s of sh1) {
+      const tasks = Object.values(tracker().issues).filter((x) => x.description.includes(`pazmo:${p1}/${s.id}`));
+      check("E9", tasks.length === 1, `one Task for ${s.repo}'s share (${tasks.map((x) => x.key).join(", ")})`);
+    }
+
+    // ---- C (작업 기록 off, a token the tracker takes) runs rec-c's share to its merge: nothing under C's name.
+    const cFrom = calls().length;
+    const sidC = await take("c", "rec-c", p1);
+    const mC = await toMerged("c", "rec-c", p1, sidC, 95, 900);
+    await waitFor("C's records settled", async () => plain(boxOf(await planHtml(p1), sidC)).includes(OFF_TEXT("QA 담당 C")), 6 * 60_000);
+    check("E9", mC.fixing === false && writesBy("qa-c", cFrom).length === 0, "C (작업 기록 꺼짐) took and merged a share of a recorded plan: no tracker write under qa-c", writesBy("qa-c", cFrom).map((x) => x.tool).join(", "));
+
+    // ---- A's share with its kit turns run again (the PL answers, the kit runs another turn) before the merge: the
+    // same Task, the taken record once, one work log.
+    const sidA = await take("a", "rec-e", p1);
+    await waitFor("A's taken record (E9)", async () => TAKEN_DONE.exec(plain(boxOf(await planHtml(p1), sidA))), 8 * 60_000);
+    await plForm(p1, sidA, "send", { text: "한 번 더 확인해 주세요." });
+    await report("a", "rec-e", sidA, { stage: "building", message: "다시 확인했습니다. 계속합니다." });
+    const mA = await toMerged("a", "rec-e", p1, sidA, 96, 1200);
+    await waitFor("A's merged record (E9)", async () => MERGED_DONE.test(plain(boxOf(await planHtml(p1), sidA))), 8 * 60_000);
+    await waitFor("the plan's done record (E9)", async () => /기록됨: 완료/.test(plain(headOf(await planHtml(p1)))), 8 * 60_000);
+    const boxA = plain(boxOf(await planHtml(p1), sidA));
+    const keyA = keyIn(boxOf(await planHtml(p1), sidA));
+    const tasksA = Object.values(tracker().issues).filter((x) => x.description.includes(`pazmo:${p1}/${sidA}`));
+    const createA = calls().filter((x) => x.tool === "create_issue" && JSON.stringify(x.arguments).includes(`pazmo:${p1}/${sidA}`));
+    check("E9", mA.fixing === false && tasksA.length === 1 && createA.length === 1 && boxA.split("기록됨: 맡음").length === 2 && tracker().issues[keyA]?.worklogs.length === 1,
+      "a share whose kit turns ran again: one Task (one create_issue), 기록됨: 맡음 once, one work log", `${tasksA.length} Tasks, ${createA.length} creates, ${fields(tracker().issues[keyA])}; ${(boxA.match(/[^|]*기록[^|]*/g) ?? []).join(" / ")}`);
+
+    // ---- A turns 작업 기록 off after the taken record: the merge leaves nothing under A's name.
+    const t2 = "QA 담당이 도중에 기록을 끈 기획";
+    const p2 = await newPlan(t2, ["rec-e"]);
+    planIds.push(p2);
+    await waitFor(`the start record of ${p2}`, async () => keyIn(headOf(await planHtml(p2))), 10 * 60_000);
+    const sid2 = await take("a", "rec-e", p2);
+    await waitFor("A's taken record (E9, before off)", async () => TAKEN_DONE.exec(plain(boxOf(await planHtml(p2), sid2))), 8 * 60_000);
+    await setRecords("a", false);
+    const offFrom = calls().length;
+    const m2 = await toMerged("a", "rec-e", p2, sid2, 97, 300);
+    await waitFor("A's merge record settled (off)", async () => !/기록 전/.test(plain(boxOf(await planHtml(p2), sid2))), 6 * 60_000);
+    await waitFor("the plan's done record (E9, A off)", async () => /기록됨: 완료|기록하지 못했습니다/.test(plain(headOf(await planHtml(p2)))), 6 * 60_000);
+    const k2 = keyIn(boxOf(await planHtml(p2), sid2));
+    const i2 = tracker().issues[k2];
+    check("E9", m2.fixing === false && writesBy("qa-a", offFrom).length === 0 && i2?.endDate === null && i2?.worklogs.length === 0,
+      "A turned 작업 기록 off after its taken record: the merge left nothing under qa-a (no write, no end date, no work log)", `${writesBy("qa-a", offFrom).map((x) => x.tool).join(", ")}; ${fields(i2)}; box ${(plain(boxOf(await planHtml(p2), sid2)).match(/[^|]*기록[^|]*/g) ?? []).join(" / ")}`);
+    await setRecords("a", true);
+    check("E9", writesBy("qa-c").length === 0, "over the whole run, nothing was written in the tracker under qa-c (작업 기록 꺼짐 throughout)", `${writesBy("qa-c").length} writes`);
+
+    // ---- No Story or Task twice, over every plan this run recorded.
+    const byMarker = new Map();
+    for (const i of Object.values(tracker().issues)) for (const m of i.description.matchAll(/pazmo:([A-Za-z0-9_-]+)(\/[A-Za-z0-9_-]+)?/g)) {
+      const k = `${i.type === "Story" ? "Story" : "Task"} ${m[0]}`;
+      byMarker.set(k, [...(byMarker.get(k) ?? []), i.key]);
+    }
+    const twice = [...byMarker].filter(([, keys]) => new Set(keys).size > 1);
+    check("E9", byMarker.size > 0 && twice.length === 0, `no plan or share has two issues in the tracker (${byMarker.size} plans and shares recorded this run)`, twice.map(([k, v]) => `${k}: ${v.join(", ")}`).join("; "));
+
+    // ---- The tokens: never on the Hub (its pages and its data), in a terminal, an Office's log or the Mac claude's chat.
+    const hubFiles = [];
+    const walk = (d) => { for (const e of readdirSync(d, { withFileTypes: true })) { const p = join(d, e.name); if (e.isDirectory()) walk(p); else if (e.isFile()) hubFiles.push(p); } };
+    walk(process.env.QA_HUB_DIR);
+    const inHub = hubFiles.flatMap((f) => { const b = readFileSync(f); return TOKENS().filter(([, v]) => b.includes(Buffer.from(v))).map(([n]) => `${n} in ${f.slice(process.env.QA_HUB_DIR.length)}`); });
+    check("E9", hubFiles.length > 0 && inHub.length === 0, `no test tracker token in the Hub's data (${hubFiles.length} files: its database, its WAL, its other files)`, inHub.join(", "));
+    const pages = [[PL.session, "/tracker"], [PL.session, "/mac"], [PL.session, "/team"], [M("d").session, "/mac"], [M("d").session, "/tracker"], [S.member, "/tracker"], ...planIds.map((p) => [PL.session, `/plans/${p}`])];
+    const shownOn = [];
+    for (const [s, p] of pages) { const l = leaks(await page(s, p)); if (l.length) shownOn.push(`${p}: ${l.join(", ")}`); }
+    check("E9", shownOn.length === 0, `no test tracker token on the Hub's pages (${pages.length} pages: /tracker, /mac, /team, the plans)`, shownOn.join("; "));
+    const logs = (process.env.QA_LOGS ?? "").split(" ").filter(Boolean).map((f) => [f, existsSync(f) ? readFileSync(f, "utf8") : ""]);
+    for (const w of ["pl", "d"]) logs.push([`office.log of ${w}`, officeLog(w)]);
+    const inLogs = logs.flatMap(([f, text]) => leaks(text).map((n) => `${n} in ${f.split("/").pop()}`));
+    check("E9", logs.some(([, x]) => x.length > 0) && inLogs.length === 0, "no test tracker token in the Offices' logs (the record lanes', the test Macs' Office) or the Hub's output", inLogs.join(", "));
+    // The terminal and the Mac claude's replies are E2's: checked here when E2 ran in the same run.
+    if (!want.has("E2")) note("E9: the terminal and the Mac claude's replies are checked with E2 (QA_EXAMPLES has no E2)");
+    const term = transcripts.flatMap((x) => leaks(x));
+    if (want.has("E2")) check("E9", transcripts.length > 0 && term.length === 0, `no test tracker token on the terminal (${transcripts.length} tracker login runs)`, term.join(", "));
+    const chatFiles = [];
+    const walkChat = (d) => { if (!existsSync(d)) return; for (const e of readdirSync(d, { withFileTypes: true })) { const p = join(d, e.name); if (e.isDirectory()) walkChat(p); else if (e.isFile()) chatFiles.push(p); } };
+    for (const w of ["pl", "d"]) walkChat(join(home(w), ".claude", "projects"));
+    const inChat = [...replies.flatMap((x) => leaks(x)), ...chatFiles.flatMap((f) => leaks(readFileSync(f, "utf8")))];
+    if (want.has("E2") || chatFiles.length) check("E9", replies.length + chatFiles.length > 0 && inChat.length === 0, `no test tracker token in the Mac claude's chat (${replies.length} replies, ${chatFiles.length} session files)`, inChat.join(", "));
+  }
   if (failed) process.exitCode = 1;
 });
 JS
 status=0
-case " ${QA_EXAMPLES:-E1 E3 E4 E5 E7 E8} " in *" E1 "*) node "$W/checks.mjs" "$(pwd)" "$BASE_URL" "$QA_STATE" || status=1 ;; esac
-node "$W/records.mjs" "$(pwd)" "$BASE_URL" "$QA_STATE" "${QA_EXAMPLES:-E1 E3 E4 E5 E7 E8}" || status=1
+case " ${QA_EXAMPLES:-E1 E2 E3 E4 E5 E6 E7 E8 E9} " in *" E1 "*) node "$W/checks.mjs" "$(pwd)" "$BASE_URL" "$QA_STATE" || status=1 ;; esac
+node "$W/records.mjs" "$(pwd)" "$BASE_URL" "$QA_STATE" "${QA_EXAMPLES:-E1 E2 E3 E4 E5 E6 E7 E8 E9}" || status=1
 exit $status
