@@ -11,8 +11,9 @@
       "rounds": 0
     },
     "E3": {
-      "status": "todo",
-      "rounds": 0
+      "status": "failed",
+      "rounds": 0,
+      "note": "only the link part fails: keys are bold text (F2, needs the person). Everything else passes on both entrances. Mac entrance has no confirm screen (F3)."
     },
     "E4": {
       "status": "passed",
