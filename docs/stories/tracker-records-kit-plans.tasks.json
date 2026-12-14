@@ -163,8 +163,10 @@
         "E2",
         "E9"
       ],
-      "status": "todo",
-      "commits": [],
+      "status": "built",
+      "commits": [
+        "8ed6d1d"
+      ],
       "note": null
     }
   ]
