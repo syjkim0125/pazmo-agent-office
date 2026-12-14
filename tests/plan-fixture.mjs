@@ -188,16 +188,17 @@ export function fakePlanLink(repoId, calls, name = repoId) {
       await link.on.kitSplitResult?.(r);
       link.kitLease = null;
     },
-    // A kit share (hub-story-runs-on-kit T7): recorded in `shareCalls`. `kitShare` is what `kitShareNext` answers.
+    // A kit share (hub-story-runs-on-kit T7): recorded in `shareCalls`. `kitShare` is what `kitShareNext` answers,
+    // whatever the Office says it holds (share-pool-distribution D10: as a Hub that gives one share per link).
     kitShare: null,
     shareCalls: [],
-    async kitShareNext() {
-      link.shareCalls.push(["kitShareNext"]);
+    async kitShareNext(held) {
+      link.shareCalls.push(["kitShareNext", held]);
       await link.on.kitShareNext?.();
       return link.kitShare;
     },
-    async kitShareHeartbeat(shareId, leaseId) {
-      link.shareCalls.push(["kitShareHeartbeat", shareId, leaseId]);
+    async kitShareHeartbeat(shareId, leaseId, running) {
+      link.shareCalls.push(["kitShareHeartbeat", shareId, leaseId, running]);
       await link.on.kitShareHeartbeat?.();
       const s = link.kitShare?.share;
       return { turn: s?.turn ?? 0, waitingOn: s?.waitingOn ?? null, work: s?.work ?? "wait" };

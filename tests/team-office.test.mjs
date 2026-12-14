@@ -1963,11 +1963,15 @@ test("hub-story-runs-on-kit E3 (T7): a live Office's claim tick starts a kit sha
   t.mock.timers.tick(30000);
   await until(() => claims(f) === 1, "the claim in the same tick");
   assert.deepEqual(turns.map((x) => x.shareId), ["share-1"], "the kit turn runs on the beta repo's lease");
-  assert.deepEqual(pb.shareCalls, [["kitShareNext"]]);
+  // share-pool-distribution D10, D11: the Office says what it holds on the link, and the Hub hears at once which runs.
+  assert.deepEqual(pb.shareCalls, [["kitShareNext", []], ["kitShareHeartbeat", "share-1", "S1", true]]);
   assert.equal(office.status().idle, false);
   // The turn is still running: it is the lease's heartbeat that goes on, not a second turn.
   t.mock.timers.tick(60000);
-  await until(() => pb.shareCalls.some(([what]) => what === "kitShareHeartbeat"), "the share's heartbeat");
+  await until(() => pb.shareCalls.filter(([what]) => what === "kitShareHeartbeat").length === 2, "the share's heartbeat");
+  assert.deepEqual(pb.shareCalls.filter(([what]) => what === "kitShareHeartbeat").at(-1), ["kitShareHeartbeat", "share-1", "S1", true], "still the one running");
+  // The claim ticks meanwhile ask for one more share, listing the one held (a Hub giving one per link hands it back).
+  assert.ok(pb.shareCalls.some(([what, held]) => what === "kitShareNext" && held?.join() === "share-1"));
   assert.equal(turns.length, 1);
   finish({ ended: true, message: "크기: 작음. Q1?", request: "/pazmo-story-to-dev:story 주문 내역 API", stage: "talking", plan: null, review: null, branch: "main", commit: "b".repeat(40), code: null, reason: null });
   await until(() => pb.shareCalls.some(([what]) => what === "kitShareReport"), "the report");

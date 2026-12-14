@@ -14,11 +14,16 @@ import type { ContainerRunnerDeps, ContainerRunnerKind } from "../runtime/contai
 import type { RunnerCatalog } from "../runtime/runner-settings.ts";
 import {
   STORY_CHECKOUT,
+  bundleKitBase,
   checkoutStoryBase,
+  commitsTouching,
   extractTree,
   fetchInto,
+  fetchKitBaseInto,
   fetchKitBundle,
   isAncestor,
+  markedFiles,
+  mergeConflicts,
   prepareStoryMerge,
   pushDevBranch,
   pushKitBranch,
@@ -1028,6 +1033,11 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
             fetchKitBundle: (target, bundle) => fetchKitBundle(target, bundle, hostEnv),
             isAncestor: (dir, a, b) => isAncestor(dir, a, b, hostEnv),
             pushKitBranch: (dir, url, sha, branch) => pushKitBranch(dir, url, sha, branch, hostEnv),
+            fetchKitBaseInto: (dir, url, branch) => fetchKitBaseInto(dir, url, branch, hostEnv),
+            mergeConflicts: (dir, ours, theirs) => mergeConflicts(dir, ours, theirs, hostEnv),
+            markedFiles: (dir, sha, files) => markedFiles(dir, sha, files, hostEnv),
+            commitsTouching: (dir, ours, base, files) => commitsTouching(dir, ours, base, files, hostEnv),
+            bundleKitBase: (dir, ours, file) => bundleKitBase(dir, ours, file, hostEnv),
           },
           pr: {
             ensure: (remote, p) => ensureKitPr(remote, p, hostEnv),

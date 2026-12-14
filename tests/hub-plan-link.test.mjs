@@ -345,3 +345,24 @@ test("planLink.cancel reaches the existing Story cancel route: the PL's draft St
   await planLink(fakeCfg, call).cancel("s-1");
   assert.deepEqual(calls[0], [fakeCfg, "POST", "/api/link/story/cancel", { storyId: "s-1" }, "3"]);
 });
+
+test("share-pool-distribution D10, D11: kit-share-next sends the shares the Office holds and kit-share-heartbeat whether that share runs; neither when not given", async () => {
+  const { call, calls } = fakeCall((cfg, method, path) =>
+    path.endsWith("kit-share-next") ? { lease: null } : { ok: true, turn: 2, waitingOn: "office", work: "turn" },
+  );
+  const link = planLink(fakeCfg, call, H);
+  assert.equal(await link.kitShareNext(["s-1", "s-2"]), null);
+  assert.equal(await link.kitShareNext([]), null);
+  assert.equal(await link.kitShareNext(), null);
+  assert.deepEqual(await link.kitShareHeartbeat("s-1", "l-1", true), { turn: 2, waitingOn: "office", work: "turn" });
+  await link.kitShareHeartbeat("s-2", "l-2", false);
+  await link.kitShareHeartbeat("s-2", "l-2");
+  assert.deepEqual(calls.map((c) => [c[2], c[3]]), [
+    ["/api/link/story/kit-share-next", { holder: H, held: ["s-1", "s-2"] }],
+    ["/api/link/story/kit-share-next", { holder: H, held: [] }],
+    ["/api/link/story/kit-share-next", { holder: H }],
+    ["/api/link/story/kit-share-heartbeat", { shareId: "s-1", leaseId: "l-1", holder: H, running: true }],
+    ["/api/link/story/kit-share-heartbeat", { shareId: "s-2", leaseId: "l-2", holder: H, running: false }],
+    ["/api/link/story/kit-share-heartbeat", { shareId: "s-2", leaseId: "l-2", holder: H }],
+  ]);
+});

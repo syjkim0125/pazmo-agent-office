@@ -183,12 +183,14 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
   /** The one-line command a Mac runs to install, on a hub that serves the installer; null elsewhere. */
   const installLine = () => (installer === null ? null : `curl -fsSL ${base}/install.sh | sh`);
   // One limiter per hub: two hubs in a process never share a client's count.
+  const kitBoard = c.kitPlans;
   const mac = macApi(c.store, {
     base: () => base,
     clientKey,
     startLimit: createRateLimit(START_LIMIT, START_WINDOW_MS),
     officeCommit,
     install: installLine,
+    ...(kitBoard ? { beat: () => kitBoard.assignWaiting() } : {}),
   });
   /** hub-setup-first: a hub that installs a Mac in one line holds a member at /mac until they pass the setup check. A hub
    * on its own certificate cannot pair a Mac, so it gates nobody. */
