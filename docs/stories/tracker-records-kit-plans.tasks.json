@@ -18,11 +18,12 @@
     "E4": {
       "status": "passed",
       "rounds": 0,
-      "note": "record lanes run by a host driver with fixture mode, not inside an Office container; estimate (T6) and work time (T7) parts not yet built"
+      "note": "rerun with T6: estimate at take passes; records by a host driver, not inside an Office container"
     },
     "E5": {
-      "status": "todo",
-      "rounds": 0
+      "status": "passed",
+      "rounds": 0,
+      "note": "workSeconds sent through the link API; the Office measuring real kit turns is unit-tested only"
     },
     "E6": {
       "status": "todo",
@@ -137,7 +138,7 @@
       "serves": [
         "E5"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "8939bbe"
       ],
