@@ -3,39 +3,42 @@
   "base": "6382c15ba8f57b97f06906527f3382f00b714497",
   "examples": {
     "E1": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E2": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E3": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E4": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E5": {
-      "status": "todo",
-      "rounds": 0
+      "status": "passed",
+      "rounds": 0,
+      "note": "Hub side passed (Office played through the link API); the real Office container side not run (needs the QA Hub deploy, a test Office VM and merges into the test repo main, not allowed for this story)"
     },
     "E6": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E7": {
-      "status": "todo",
-      "rounds": 0
+      "status": "passed",
+      "rounds": 0,
+      "note": "Hub side passed (Office played through the link API); the real Office container side not run (needs the QA Hub deploy, a test Office VM and merges into the test repo main, not allowed for this story)"
     },
     "E8": {
-      "status": "todo",
-      "rounds": 0
+      "status": "passed",
+      "rounds": 0,
+      "note": "Hub side passed (Office played through the link API); the real Office container side not run (needs the QA Hub deploy, a test Office VM and merges into the test repo main, not allowed for this story)"
     },
     "E9": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     }
   },
@@ -51,7 +54,7 @@
         "E9",
         "Unchanged"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "2bebfbe"
       ],
@@ -65,7 +68,7 @@
         "E5",
         "E9"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "cbab98d"
       ],
@@ -80,9 +83,10 @@
       ],
       "status": "built",
       "commits": [
-        "90197e8"
+        "90197e8",
+        "d9bb121"
       ],
-      "note": null
+      "note": "Review fixes d9bb121 (D22). Kept built: its examples passed on the Hub side only; the real Office lane was not run."
     },
     {
       "id": "T4",
@@ -93,7 +97,7 @@
         "E5",
         "E6"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "e056c76"
       ],
@@ -110,9 +114,10 @@
       ],
       "status": "built",
       "commits": [
-        "85f5100"
+        "85f5100",
+        "d9bb121"
       ],
-      "note": "F1 (hand recovery after E8) open for the final review"
+      "note": "F1 (hand recovery after E8) open for the final review. Review fixes d9bb121 (D22). Kept built: its examples passed on the Hub side only; the real Office lane was not run."
     },
     {
       "id": "T6",
@@ -120,7 +125,7 @@
       "serves": [
         "Unchanged"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "81424f8"
       ],
