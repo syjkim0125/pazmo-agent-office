@@ -27,7 +27,7 @@
       "rounds": 0
     },
     "E7": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E8": {
@@ -104,11 +104,11 @@
         "E7",
         "Unchanged"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "6652ee4"
       ],
-      "note": null
+      "note": "QA (E7): passed, script 8/8 and the browser pane (clipboard-write denied there; the select fallback ran). A person clicks 복사 in a real browser at the final review."
     },
     {
       "id": "T6",
