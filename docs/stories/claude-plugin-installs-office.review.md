@@ -163,9 +163,9 @@ E9-restart E6-unasked E9-disconnect E6-secrets` (한 시간쯤, `oc login` 필�
 - 테스트: 전체 2507/2512 (건너뜀 1), 새로 깨짐 0 (기준 0), 기준 커밋에서도 실패 4 [8dd8f3d에서. 9be11e0과 6771c7d에서도
   같은 2507/2512와 4개. 4개는 그 파일만 따로 돌려도 실패하고, 6382c15의 사본에서도 실패함: 6절]
 - 보안: 고침 0 / 사람 0 / 남김 0, "지적 없음"; 스캐너 ran (기준 6382c15: complete, 새 항목 0; 리뷰 수정 뒤 기준 9be11e0:
-  complete, 새 항목 0; 스킬 수정과 이 리뷰 파일 뒤 기준 53a319e: __SCAN3__), security-review ran (신뢰도 기준을 넘은 항목 0. 셸 문자열 탈출, 설치 한 줄을 받을 때의 TLS,
-  `.command` 파일 권한, 단계 기록의 비밀값, Claude Code 설정 읽기, 안내 지울 때의 경로, `GET /api/mac/setup`의 토큰
-  검사, 새 칸의 XSS를 보고 기각)
+  complete, 새 항목 0; 스킬 수정과 이 리뷰 파일 뒤 기준 53a319e: complete, 새 항목 0), security-review ran (신뢰도
+  기준을 넘은 항목 0. 셸 문자열 탈출, 설치 한 줄을 받을 때의 TLS, `.command` 파일 권한, 단계 기록의 비밀값, Claude Code
+  설정 읽기, 안내 지울 때의 경로, `GET /api/mac/setup`의 토큰 검사, 새 칸의 XSS를 보고 기각)
 - 리뷰: (code-review medium, 기준 6382c15) 고침 3 / 사람 1 / 남김 1
   - 고침: src/cli/mac.ts:321, `installed_plugins.json`의 `installPath`가 이 사용자가 열 수 없는 폴더(EACCES)나 파일을
     지나는 경로(ENOTDIR, Node 22)면 `statSync`가 던져 `mac connect`가 "claude용 허브 올리기 안내를 두지 못했습니다"로
