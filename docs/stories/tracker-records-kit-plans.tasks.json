@@ -41,7 +41,7 @@
     },
     "E9": {
       "status": "failed",
-      "rounds": 0,
+      "rounds": 1,
       "note": "duplicate Story after an Office restart mid start record; kit session bullets not run"
     }
   },
@@ -88,7 +88,8 @@
       ],
       "status": "built",
       "commits": [
-        "9a4f719"
+        "9a4f719",
+        "1b1c540"
       ],
       "note": "real-model record not run by the builder (claude usage limit); fake claude only"
     },
