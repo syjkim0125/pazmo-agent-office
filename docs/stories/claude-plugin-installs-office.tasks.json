@@ -31,7 +31,7 @@
       "rounds": 0
     },
     "E8": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E9": {
@@ -122,7 +122,7 @@
       "commits": [
         "e612153"
       ],
-      "note": null
+      "note": "QA (E8): passed on the QA Hub deployed from b2815c8, 34 PASS. Stand-ins: plugin from this checkout as the marketplace, qa-fake-terminal, scripted 이 Mac 허용. The same run showed the four rows 통과 and the /mac sentence after a full install (E2 evidence, not its formal run)."
     },
     {
       "id": "T7",
