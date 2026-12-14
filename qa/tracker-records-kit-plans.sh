@@ -4,7 +4,7 @@
 #   bash qa/tracker-records-kit-plans.sh
 # QA_STATE/state.json holds the members' sessions, Mac and link tokens, the repos and the project (the run script writes it,
 # mode 600); QA_STATE/tracker.json names the fake tracker's image, its store container and the QA VM's docker.
-# QA_EXAMPLES (default "E1 E3 E4 E7 E8"): the examples to check.
+# QA_EXAMPLES (default "E1 E3 E4 E5 E7 E8"): the examples to check.
 set -u
 BASE_URL="${BASE_URL:?set BASE_URL}"
 QA_STATE="${QA_STATE:?set QA_STATE}"
@@ -117,7 +117,7 @@ check("E1", pressed(adminStill.text) === "false", "the member's switch leaves th
 process.exit(failed);
 JS
 cat >"$W/records.mjs" <<'JS'
-// E4, E7, E8: kit plans of a PL who records, the kit played through the link API as the Offices do, the records made by
+// E4, E5, E7, E8: kit plans of a PL who records, the kit played through the link API as the Offices do, the records made by
 // the members' record lanes the run script started (this branch's Office code with the recording claude), the tracker
 // read from the fake tracker's store.
 import { createHash, randomBytes } from "node:crypto";
@@ -152,7 +152,7 @@ const today = trackerDay(Date.now());
 const dk = (...args) => execFileSync("/opt/homebrew/bin/docker", ["--config", X.dockerConfig, "--host", `unix://${X.dockerSock}`, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 const tracker = () => { try { return JSON.parse(dk("exec", X.store, "cat", "/tmp/state.json")); } catch { return { issues: {} }; } };
 const calls = () => { try { return dk("exec", X.store, "cat", "/tmp/calls.jsonl").split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
-const fields = (i) => i ? JSON.stringify({ assignee: i.assignee, startDate: i.startDate, endDate: i.endDate, status: i.status, worklogs: i.worklogs.length }) : "none";
+const fields = (i) => i ? JSON.stringify({ assignee: i.assignee, startDate: i.startDate, endDate: i.endDate, status: i.status, estimate: i.estimate?.text ?? null, worklogs: i.worklogs.length }) : "none";
 
 // ---- The plan page.
 const planHtml = (id) => page(PL.session, `/plans/${id}`);
@@ -184,19 +184,21 @@ const K = {
   report: "## 보고\nREADME 첫 줄에 마침표를 붙였습니다. 테스트: `npm test` 통과.\n남은 것: 없음.",
 };
 const REPOS = ["app-be", "rec-a", "rec-b", "rec-c", "rec-e"];
-async function newPlan(title, repos) {
+/** `est` (T6): per repo, [the AI's estimate in minutes, what the PL types in its 예상 시간 before 이대로 시작]. */
+async function newPlan(title, repos, est = {}) {
   const made = await form(PL.session, `/projects/${S.project}/plans`, { csrf: csrfOf(await page(PL.session, `/projects/${S.project}/new-story`)), title, intent: `${title}: README 첫 줄 끝에 마침표를 붙이고 싶어요. (QA 시험 기획)` });
   const plan = /^\/plans\/([^/?#]+)$/.exec(made.headers.location ?? "")?.[1] ?? c.refuse(`POST /projects/<id>/plans answered ${made.status}`);
   const sl = (await c.storyCall(t, PL.links["app-be"], "POST", "/api/link/story/kit-split-next", { holder: PL.holder })).lease ?? c.refuse("kit-split-next gave no lease");
   if (sl.plan.id !== plan) c.refuse("kit-split-next leased another plan");
   const text = (n) => `${n}: README 첫 줄 끝에 마침표를 붙인다`;
-  await c.storyCall(t, PL.links["app-be"], "POST", "/api/link/story/kit-split-result", { holder: PL.holder, planId: plan, leaseId: sl.leaseId, revision: sl.revision, result: { kind: "proposal", shares: repos.map((n) => ({ repoId: S.repos[n], text: text(n) })) } });
+  await c.storyCall(t, PL.links["app-be"], "POST", "/api/link/story/kit-split-result", { holder: PL.holder, planId: plan, leaseId: sl.leaseId, revision: sl.revision, result: { kind: "proposal", shares: repos.map((n) => ({ repoId: S.repos[n], text: text(n), ...(est[n] ? { estimateMinutes: est[n][0] } : {}) })) } });
   const html = await planHtml(plan);
   const f = [["csrf", csrfOf(html)], ["revision", /name="revision" value="(\d+)"/.exec(html)?.[1]]];
   REPOS.forEach((n, i) => {
     f.push(["row", S.repos[n]]);
     if (repos.includes(n)) f.push(["repo", S.repos[n]]);
     f.push([`text-${S.repos[n]}`, text(n)], [`order-${S.repos[n]}`, String(i + 1)]);
+    if (est[n]) f.push([`estimate-${S.repos[n]}`, est[n][1]]);
   });
   const conf = await form(PL.session, `/plans/${plan}/confirm`, new URLSearchParams(f));
   if (conf.status !== 303 && conf.status !== 302) c.refuse(`이대로 시작 answered ${conf.status}: ${plain(conf.text).slice(0, 200)}`);
@@ -222,15 +224,18 @@ async function plForm(plan, sid, action, extra) {
   const a = await form(PL.session, `/plans/${plan}/shares/${sid}/${action}`, { csrf: csrfOf(html), turn: /name="turn" value="(\d+)"/.exec(f)?.[1], ...extra });
   if (a.status !== 303 && a.status !== 302) c.refuse(`POST /plans/<id>/shares/<id>/${action} answered ${a.status}`);
 }
-/** The share from its first turn to merged: the kit's report, the PL's 수락, the executor's merge. Answers the merge reply. */
-async function toMerged(w, repo, plan, sid, n) {
+/**
+ * The share from its first turn to merged: the kit's report, the PL's 수락, the executor's merge. Answers the merge reply.
+ * `work` (T7): the share's kit turn time the executor Office sends with the merge (`workSeconds`), when given.
+ */
+async function toMerged(w, repo, plan, sid, n, work) {
   await plForm(plan, sid, "send", { text: "계속해 주세요." });
   await report(w, repo, sid, { stage: "review", message: K.report, review: { path: "kit의 보고(최종 리뷰 파일 없음)", text: K.report } });
   await plForm(plan, sid, "review", { verdict: "accept" });
   await report(w, repo, sid, { stage: "accepted", message: "수락을 받았습니다.", commit: sha(`accepted ${sid}`) });
   const fresh = (await next(w, repo)) ?? c.refuse("no lease to merge");
   return c.storyCall(t, M(w).links[repo], "POST", "/api/link/story/kit-share-merged", { holder: M(w).holder, shareId: sid, leaseId: fresh.leaseId,
-    result: { kind: "merged", prUrl: `https://example.test/team/${repo}/pull/${n}`, mergeCommit: sha(`merge ${sid}`) } });
+    result: { kind: "merged", prUrl: `https://example.test/team/${repo}/pull/${n}`, mergeCommit: sha(`merge ${sid}`), ...(work === undefined ? {} : { workSeconds: work }) } });
 }
 const setRecords = async (w, on) => {
   const html = await page(M(w).session, "/tracker");
@@ -255,21 +260,33 @@ await c.runFixture(async () => {
   for (const w of ["a", "a2", "b"]) await setRecords(w, true);
   await setRecords("c", false);
 
-  // E4, E7 and E8's plans, made only when one of them is checked.
-  let pOff = "", pE4 = "", pE7 = "", pE8 = "", offShare = "";
-  if (["E4", "E7", "E8"].some((e) => want.has(e))) {
-    // E7's last line: a plan its PL started with 작업 기록 off (QA 팀원 runs it).
+  // E4, E5, E7 and E8's plans, each made only when its example is checked.
+  let pOff = "", pFirst = "", mFirst = "", pE4 = "", pE7 = "", pE8 = "", offShare = "";
+  // E4 (T6): the AI's estimate for rec-a and the 예상 시간 the PL types instead (3시간 30분 = 210분).
+  const E4_EST = { "rec-a": [240, "3시간 30분"] };
+  const E4_MINUTES = 210;
+  if (["E4", "E5", "E7", "E8"].some((e) => want.has(e))) {
+    // Plans whose PL has 작업 기록 off, made before any recorded plan (the switch off skips the PL's pending records):
+    // E7's last line (QA 팀원 runs it), and E5's plan merged first into rec-e (its conflict is with that merge).
     await setRecords("pl", false);
-    pOff = await newPlan("QA 기록을 끈 PL의 기획", ["app-be"]);
+    if (want.has("E7")) pOff = await newPlan("QA 기록을 끈 PL의 기획", ["app-be"]);
+    if (want.has("E5")) pFirst = await newPlan("QA 먼저 머지된 기획", ["rec-e"]);
     await setRecords("pl", true);
-    pE4 = await newPlan("QA 맡음을 기록하는 기획", ["rec-a"]);
-    pE7 = await newPlan("QA 담당이 기록하지 않는 기획", ["rec-b", "rec-c"]);
-    pE8 = await newPlan("QA 트래커가 끊기는 기획", ["rec-e"]);
-    note(`plans: off ${pOff}, E4 ${pE4}, E7 ${pE7}, E8 ${pE8}`);
-    offShare = await take("mem", "app-be", pOff);
+    if (want.has("E4")) pE4 = await newPlan("QA 맡음을 기록하는 기획", ["rec-a"], E4_EST);
+    if (want.has("E7")) pE7 = await newPlan("QA 담당이 기록하지 않는 기획", ["rec-b", "rec-c"]);
+    if (want.has("E8")) pE8 = await newPlan("QA 트래커가 끊기는 기획", ["rec-e"]);
+    note(`plans: off ${pOff}, first ${pFirst}, E4 ${pE4}, E7 ${pE7}, E8 ${pE8}`);
+    if (pOff) offShare = await take("mem", "app-be", pOff);
+    // E5's first merge into rec-e (A's Office; not recorded: its PL had 작업 기록 off), before E8's share of rec-e.
+    if (pFirst) {
+      const sid = await take("a", "rec-e", pFirst);
+      const m = await toMerged("a", "rec-e", pFirst, sid, 90);
+      if (m.fixing !== false) c.refuse("the first plan's share did not merge");
+      mFirst = sha(`merge ${sid}`);
+    }
 
     // The PL's Office records each plan's start (E3): the Story and one Task per share. Their keys are what E4–E8 read.
-    for (const p of [pE4, pE7, pE8]) {
+    for (const p of [pE4, pE7, pE8].filter(Boolean)) {
       const k = await waitFor(`the start record of ${p}`, async () => keyIn(headOf(await planHtml(p))), 10 * 60_000);
       if (!k) c.refuse(`the PL's Office did not record the start of plan ${p}: ${plain(headOf(await planHtml(p))).slice(0, 300)}`);
       note(`plan ${p}: Story ${k}`);
@@ -301,6 +318,10 @@ await c.runFixture(async () => {
     check("E4", i?.assignee === "qa-a", "the Task's assignee is A (the tracker user of A's token)", fields(i));
     check("E4", i?.startDate === today, `the Task's start date is the day A's Office took it (${today})`, fields(i));
     check("E4", i?.status === "진행 중", "the Task's status is 진행 중", fields(i));
+    // T6: the Task's estimate is the 예상 시간 the PL typed at 이대로 시작, set again by A's record at the taking.
+    check("E4", i?.estimate?.seconds === E4_MINUTES * 60, `the Task's estimate is the PL's 예상 시간 ${E4_EST["rec-a"][1]} (${E4_MINUTES}분)`, fields(i));
+    const estByA = calls().filter((x) => x.user === "qa-a" && !x.isError && x.tool === "update_issue" && x.arguments.key === task && x.arguments.estimate != null);
+    check("E4", estByA.length > 0, "A's taken record set the estimate (update_issue by qa-a with estimate)", estByA.map((x) => JSON.stringify(x.arguments.estimate)).join(", ") || "no such call");
     // S6c: A no longer owns rec-a; the share starts over on A2's Office, which records the same again.
     const repos = await page(PL.session, "/repos");
     const rm = await form(PL.session, `/repos/${S.repos["rec-a"]}/owners/${M("a").id}/remove`, { csrf: csrfOf(repos) });
@@ -318,6 +339,7 @@ await c.runFixture(async () => {
     check("E4", !!again, "after the change of executor the box says 기록됨: 맡음 · <a later time>", `${before} → ${plain(boxOf(html, sid)).match(/기록[^|]*/g)?.join(" / ")}`);
     const j = tracker().issues[task];
     check("E4", j?.assignee === "qa-a2" && j?.startDate === today && j?.status === "진행 중", "the same Task now has assignee A2, the start date of A2's taking and 진행 중", fields(j));
+    check("E4", j?.estimate?.seconds === E4_MINUTES * 60, `…and still the estimate ${E4_MINUTES}분`, fields(j));
     const tasks = Object.values(tracker().issues).filter((x) => x.description.includes(`pazmo:${pE4}/${sid}`));
     check("E4", tasks.length === 1, "one Task for the share in the tracker (not made again)", tasks.map((x) => x.key).join(", "));
     const byA2 = calls().filter((x) => x.user === "qa-a2" && !x.isError && x.tool === "update_issue" && x.arguments.key === task);
@@ -384,6 +406,80 @@ await c.runFixture(async () => {
     const key = keyIn(boxOf(await planHtml(pE8), sid));
     const i = tracker().issues[key];
     check("E8", i?.assignee === "qa-a" && i?.startDate === today && i?.endDate === today && i?.status === "완료", "the Task got the missing values: assignee A, start and end date, 완료", fields(i));
+  }
+
+  // ---- E5: a plan of rec-c (C, 작업 기록 off) then rec-e (A). A's share is accepted, its merge conflicts with the
+  // first plan's merge into rec-e (merge_conflict_fix), the kit fixes it, the PL accepts again and it merges. A's Office
+  // sends the share's kit turn time with the merge (T7 workSeconds: the turns before the conflict and the fix turn).
+  if (want.has("E5")) {
+    const WORK = 6290; // 1h 44m 50s of kit turns: shown and logged as 1시간 45분 (whole minutes, up)
+    const pE5 = await newPlan("QA 머지를 기록하는 기획", ["rec-c", "rec-e"], { "rec-c": [60, "1시간"], "rec-e": [120, "2시간"] });
+    const story = await waitFor(`the start record of ${pE5}`, async () => keyIn(headOf(await planHtml(pE5))), 10 * 60_000);
+    if (!story) c.refuse(`the PL's Office did not record the start of plan ${pE5}: ${plain(headOf(await planHtml(pE5))).slice(0, 300)}`);
+    note(`plan E5 ${pE5}: Story ${story}`);
+    const shares = shareIds(await planHtml(pE5));
+    const sidC = shares.find((s) => s.repo === "rec-c")?.id ?? c.refuse("no rec-c share");
+    const sidE = shares.find((s) => s.repo === "rec-e")?.id ?? c.refuse("no rec-e share");
+    const storyDone = () => calls().filter((x) => !x.isError && x.tool === "update_issue" && x.arguments.key === story && x.arguments.status === "완료");
+    // The first share (C) merges: the Story is not done while A's share is not merged.
+    const cLease = await next("c", "rec-c");
+    if (!cLease || cLease.share.shareId !== sidC) c.refuse(`C's Office did not get the rec-c share (${cLease ? cLease.share.shareId : "none"})`);
+    await report("c", "rec-c", sidC, { stage: "building", message: K.small, request: kitFirstRequest(cLease.share) });
+    await toMerged("c", "rec-c", pE5, sidC, 91, 1800);
+    // A's share: taken (its taken record done first, as an Office's lane would by then), accepted, the plan done.
+    const sid = await take("a", "rec-e", pE5);
+    if (sid !== sidE) c.refuse("A's Office took another share");
+    await waitFor("A's taken record (E5)", async () => TAKEN_DONE.exec(plain(boxOf(await planHtml(pE5), sid))), 8 * 60_000);
+    const task = keyIn(boxOf(await planHtml(pE5), sid));
+    await plForm(pE5, sid, "send", { text: "계속해 주세요." });
+    await report("a", "rec-e", sid, { stage: "review", message: K.report, review: { path: "kit의 보고(최종 리뷰 파일 없음)", text: K.report } });
+    await plForm(pE5, sid, "review", { verdict: "accept" });
+    await report("a", "rec-e", sid, { stage: "accepted", message: "수락을 받았습니다.", commit: sha(`accepted ${sid}`) });
+    // GitHub refuses the merge; the trial merge conflicts with the first plan's merge commit (share-pool-distribution S3b).
+    let fresh = (await next("a", "rec-e")) ?? c.refuse("no lease to merge");
+    const conflict = await c.storyCall(t, M("a").links["rec-e"], "POST", "/api/link/story/kit-share-merged", { holder: M("a").holder, shareId: sid, leaseId: fresh.leaseId,
+      result: { kind: "conflict", files: ["README.md"], commits: [mFirst] } });
+    let html = await planHtml(pE5);
+    let box = plain(boxOf(html, sid));
+    check("E5", conflict.fixing === true && box.includes("먼저 머지된") && box.includes("충돌해 kit가"), "the merge conflicted with the first plan's merge and went back to the kit (merge_conflict_fix)", `fixing ${conflict.fixing}; ${(box.match(/[^|]*충돌[^|]*/g) ?? []).join(" / ").slice(0, 200)}`);
+    // Nothing is recorded for a merge that did not happen.
+    await sleep(20_000);
+    html = await planHtml(pE5);
+    box = plain(boxOf(html, sid));
+    let i = tracker().issues[task];
+    check("E5", !/기록 전: 머지|기록됨: 머지/.test(box) && i?.endDate === null && i?.worklogs.length === 0 && i?.status === "진행 중",
+      "while the kit fixes the conflict: no merge record, the Task has no end date, no work log and stays 진행 중", `${(box.match(/[^|]*기록[^|]*/g) ?? []).join(" / ")}; ${fields(i)}`);
+    check("E5", storyDone().length === 0 && !/기록됨: 완료|기록 전: 완료/.test(plain(headOf(html))) && tracker().issues[story]?.status !== "완료",
+      "…and the Story is not done (rec-e is not merged)", `${plain(headOf(html)).slice(0, 200)}; Story status ${tracker().issues[story]?.status}`);
+    // The fix turn: the kit's new final review, the PL's 수락 again, the merge with the share's kit turn time.
+    await report("a", "rec-e", sid, { stage: "review", message: "main을 합쳐 충돌을 풀고 다시 확인했습니다. 최종 리뷰를 다시 썼습니다.", review: { path: "kit의 보고(최종 리뷰 파일 없음)", text: K.report } });
+    await plForm(pE5, sid, "review", { verdict: "accept" });
+    await report("a", "rec-e", sid, { stage: "accepted", message: "수락을 받았습니다.", commit: sha(`accepted again ${sid}`) });
+    fresh = (await next("a", "rec-e")) ?? c.refuse("no lease to merge again");
+    const merged = await c.storyCall(t, M("a").links["rec-e"], "POST", "/api/link/story/kit-share-merged", { holder: M("a").holder, shareId: sid, leaseId: fresh.leaseId,
+      result: { kind: "merged", prUrl: "https://example.test/team/rec-e/pull/92", mergeCommit: sha(`merge ${sid}`), workSeconds: WORK } });
+    check("E5", merged.fixing === false, "the fixed share merged (workSeconds 6290 sent with the merge)", JSON.stringify(merged));
+    const WORK_TEXT = "기록됨: 머지 · 작업 시간 1시간 45분";
+    const done = await waitFor("A's merged record (E5)", async () => plain(boxOf(await planHtml(pE5), sid)).includes(WORK_TEXT), 8 * 60_000);
+    html = await planHtml(pE5);
+    box = plain(boxOf(html, sid));
+    check("E5", !!done && box.split("기록됨: 머지").length === 2, `within minutes the share's box says "${WORK_TEXT}" (once)`, (box.match(/[^|]*기록[^|]*/g) ?? []).join(" / "));
+    i = tracker().issues[task];
+    check("E5", i?.endDate === today, `the Task's end date is the day it merged (${today})`, fields(i));
+    check("E5", i?.status === "완료", "the Task's status is 완료", fields(i));
+    const logs = i?.worklogs ?? [];
+    check("E5", logs.length === 1 && logs[0].timeSpentSeconds === 105 * 60 && logs[0].author === "qa-a" && logs[0].started.slice(0, 10) === today,
+      "one work log of 1h 45m (the kit turns' 6290 s, the fix turn in it) under A's name, started the merge day", JSON.stringify(logs.map((l) => ({ author: l.author, timeSpent: l.timeSpent, seconds: l.timeSpentSeconds, started: l.started }))));
+    const worklogCalls = calls().filter((x) => !x.isError && x.tool === "add_worklog" && x.arguments.key === task);
+    check("E5", worklogCalls.length === 1 && worklogCalls[0].user === "qa-a", "the merge was logged once, with A's token (one add_worklog, by qa-a)", worklogCalls.map((x) => `${x.user} ${x.arguments.timeSpent}`).join(", "));
+    // Every share merged: the Story is done (the PL's record).
+    const sdone = await waitFor("the Story's done record (E5)", async () => /기록됨: 완료/.test(plain(headOf(await planHtml(pE5)))), 8 * 60_000);
+    html = await planHtml(pE5);
+    const st = tracker().issues[story];
+    check("E5", !!sdone && st?.status === "완료", `once every share merged, the Story ${story} is 완료 and the head says 기록됨: 완료`, `${plain(headOf(html)).match(/[^|]*기록[^|]*/g)?.join(" / ")}; Story status ${st?.status}`);
+    check("E5", storyDone().length >= 1 && storyDone().every((x) => x.user === "qa-pl"), "…moved by the PL's token (update_issue status 완료 by qa-pl)", storyDone().map((x) => x.user).join(", "));
+    const cBox = plain(boxOf(html, sidC));
+    note(`rec-c (C, 작업 기록 off): ${(cBox.match(/[^|]*(기록|작업 기록)[^|]*/g) ?? []).join(" / ")}`);
   }
 
   // ---- E3: the PL (작업 기록 on) starts a plan on the web's 새 Story, and through `team plan start` (this branch's
@@ -499,6 +595,6 @@ await c.runFixture(async () => {
 });
 JS
 status=0
-case " ${QA_EXAMPLES:-E1 E3 E4 E7 E8} " in *" E1 "*) node "$W/checks.mjs" "$(pwd)" "$BASE_URL" "$QA_STATE" || status=1 ;; esac
-node "$W/records.mjs" "$(pwd)" "$BASE_URL" "$QA_STATE" "${QA_EXAMPLES:-E1 E3 E4 E7 E8}" || status=1
+case " ${QA_EXAMPLES:-E1 E3 E4 E5 E7 E8} " in *" E1 "*) node "$W/checks.mjs" "$(pwd)" "$BASE_URL" "$QA_STATE" || status=1 ;; esac
+node "$W/records.mjs" "$(pwd)" "$BASE_URL" "$QA_STATE" "${QA_EXAMPLES:-E1 E3 E4 E5 E7 E8}" || status=1
 exit $status

@@ -7,7 +7,7 @@ set -u
 #   not an admin "QA 팀원" (app-be), and the executors "QA 담당 A" (rec-a, rec-e), "QA 담당 A2" (rec-a), "QA 담당 B"
 #   (rec-b) and "QA 담당 C" (rec-c), each with a paired test Mac and the links of the repos they own; one project
 #   "QA 기록 프로젝트" of app-be and rec-a, rec-b, rec-c, rec-e.
-#   The tracker (E4, E7, E8): the fake tracker MCP server (tests/fixtures/fake-tracker-mcp), built on the QA Colima VM
+#   The tracker (E3, E4, E5, E7, E8): the fake tracker MCP server (tests/fixtures/fake-tracker-mcp), built on the QA Colima VM
 #   (profile pazmo-probe; started here when it is stopped, and stopped again at the end), pushed to a throwaway registry
 #   in that VM to get the digest the Hub's 트래커 MCP 서버 field takes, and its store (`serve`) as a container there whose
 #   stop is "트래커 접속 안 됨". Test tracker tokens are random, mode 600, never printed; the tracker knows only their
@@ -18,7 +18,7 @@ set -u
 #   ~/.pazmo-probe/claude-token; never printed) and the QA VM's docker; it also sends each Mac's heartbeat. The kit
 #   turns and merges are played through the link API (no kit session, no GitHub).
 #   --serve: the Hub with the test data and the record lanes, behind a sign-in proxy as the admin, until stopped.
-# Needs an agent: none (E1, E3, E4, E7, E8); the recording claude runs on the claude test token (real model calls).
+# Needs an agent: none (E1, E3, E4, E5, E7, E8); the recording claude runs on the claude test token (real model calls).
 # Test passwords are random, kept in the temp folder and never printed; Mac and link tokens stay in a mode 600 file.
 cd "$(git rev-parse --show-toplevel)" || exit 1
 ROOT=$(pwd)
