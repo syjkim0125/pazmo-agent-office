@@ -631,9 +631,10 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
       return redirect(res, path === "/mac/approve" ? "/mac?approved=1" : "/mac");
     }
     if ((m = new RegExp(`^/macs/${ID}/revoke$`).exec(path))) {
-      const { memberId, ended } = c.store.revokeMac(me, m[1]);
-      // tracker-records-kit-plans D21: as `mac disconnect` (/api/mac/revoke), a Mac ended here takes its token state along.
-      if (ended) c.board?.tracker.forgetToken(memberId);
+      const { memberId } = c.store.revokeMac(me, m[1]);
+      // tracker-records-kit-plans D21: as `mac disconnect` (/api/mac/revoke), a Mac ended here takes its token state
+      // along, once the member has no connected Mac left (ending an old, already retired Mac leaves the new one's).
+      if (c.store.macs(memberId).length === 0) c.board?.tracker.forgetToken(memberId);
       // An admin who ended someone else's Mac came from the member list.
       return redirect(res, me.admin && memberId !== me.id ? "/members" : "/mac");
     }
