@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+set -u
 # QA checks for docs/stories/claude-plugin-installs-office.md.
 # Run: BASE_URL=<the hub address the person says> QA_HOME=<test home> bash qa/claude-plugin-installs-office.sh <check>...
 #   E4-not-a-hub          BASE_URL: a hub that gives no install line (this Mac's company-certificate hub copy, 127.0.0.1)
@@ -7,12 +8,13 @@
 #   E3                    the same BASE_URL; the install line runs in the window stand-in and stops at a step
 #   E1                    the same BASE_URL; /mac as a member before the setup check, whose pazmo_hub session is the
 #                         one-line file QA_SESSION (mode 600, never printed); no claude, no token
+#   E7                    the same BASE_URL; the admin, whose session is the one-line file QA_ADMIN_SESSION (mode 600,
+#                         never printed), makes an invite on the team page (/members); no claude, no token
 # Each other check is the person's conversation with this Mac's claude and this branch's plugin (claude -p --plugin-dir), in the
 # test home QA_HOME (HOME of the conversation; its .curlrc may route the hub's name), with the window stand-in
 # scripts/qa-fake-terminal and the QA names PAZMO_QA_NAME (QA_NAME, default pazmo-qa-cpi) and PAZMO_QA_LAUNCHCTL.
 # The claude token is the one-line file QA_CLAUDE_TOKEN_FILE (default ~/.pazmo-probe/claude-token); it is never printed.
 # Conversations are kept in QA_LOGS (default $QA_HOME/qa-logs). QA_WAIT: seconds a window's install may take (1500).
-set -u
 BASE_URL="${BASE_URL:?set BASE_URL (the hub address the person says)}"
 QA_HOME="${QA_HOME:?set QA_HOME (a test home, not the own home of this user)}"
 ROOT=$(cd "$(dirname "$0")/.." && pwd) || exit 1
@@ -25,7 +27,7 @@ CLAUDE_PATH="/opt/homebrew/opt/node@24/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/
 QA_NODE_CA="${QA_NODE_CA:-${NODE_EXTRA_CA_CERTS:-$HOME/.pazmo-probe/corp-ca.pem}}"
 failed=0
 needs_claude=0
-for c in "$@"; do [ "$c" = E1 ] || needs_claude=1; done
+for c in "$@"; do case "$c" in E1 | E7) ;; *) needs_claude=1 ;; esac; done
 [ "$needs_claude" = 0 ] || [ -s "$TOKEN_FILE" ] || { echo "FAIL setup: no claude token file $TOKEN_FILE"; exit 2; }
 [ "$(cd "$QA_HOME" && pwd -P)" != "$(cd ~ && pwd -P)" ] || { echo "FAIL setup: QA_HOME is this user's own home"; exit 2; }
 mkdir -p "$QA_LOGS" "$QA_HOME/work" "$QA_HOME/tmp" || exit 1
@@ -176,13 +178,28 @@ e3() {
   cp "$QA_HOME/terminal.log" "$QA_HOME/terminal-window.log" "$rec" "$QA_LOGS/" 2>/dev/null
 }
 
-# page <path> <file>: the page as the member of QA_SESSION sees it, through the test home's .curlrc; prints the status.
-# The session goes in a header file of the test home (mode 600), never on a command line.
+# page <path> <file> [<session file>]: the page as the member of that session (default QA_SESSION) sees it, through the
+# test home's .curlrc; prints the status. The session goes in a header file of the test home (mode 600), never on a
+# command line.
 page() {
-  local hdr="$QA_HOME/tmp/session.header" code
-  [ -s "${QA_SESSION:-}" ] || { echo 000; return; }
-  ( umask 077; printf 'Cookie: pazmo_hub=%s\n' "$(tr -d '\n' <"$QA_SESSION")" >"$hdr" )
+  local hdr="$QA_HOME/tmp/session.header" code sess="${3:-${QA_SESSION:-}}"
+  [ -s "$sess" ] || { echo 000; return; }
+  ( umask 077; printf 'Cookie: pazmo_hub=%s\n' "$(tr -d '\n' <"$sess")" >"$hdr" )
   code=$(HOME="$QA_HOME" curl -sS --max-time 15 -H @"$hdr" -o "$2" -w '%{http_code}' "$BASE_URL$1" 2>"$2.err")
+  rm -f "$hdr"
+  echo "${code:-000}"
+}
+# post <path> <file> <session file> <field=value>...: a form sent as the member of that session, with the hub's own
+# Origin, as a browser on the hub sends it; prints the status. The session goes in a header file, as for page.
+post() {
+  local path=$1 out=$2 sess=$3 hdr="$QA_HOME/tmp/session.header" code field
+  local -a fields=()
+  shift 3
+  [ -s "$sess" ] || { echo 000; return; }
+  for field in "$@"; do fields+=(--data-urlencode "$field"); done
+  ( umask 077; printf 'Cookie: pazmo_hub=%s\n' "$(tr -d '\n' <"$sess")" >"$hdr" )
+  code=$(HOME="$QA_HOME" curl -sS --max-time 15 -H @"$hdr" -H "Origin: $BASE_URL" -o "$out" -w '%{http_code}' \
+    "${fields[@]}" "$BASE_URL$path" 2>"$out.err")
   rm -f "$hdr"
   echo "${code:-000}"
 }
@@ -239,7 +256,34 @@ claude plugin install pazmo-office@pazmo-agent-office"
     '<pre id="copy-plugin">' 'data-copy-target="copy-plugin"' '<pre id="copy-ask">' 'data-copy-target="copy-ask"'
 }
 
-[ $# -gt 0 ] || { echo "give one or more checks: E1 E4-not-a-hub E4-not-apple-silicon E4-no-homebrew E3"; exit 2; }
+# E7: the admin makes an invite on the team page. The invite link page keeps "받는 사람에게만 전달하세요." and the link
+# with its 복사; under them "함께 보낼 말:", the words with /mac's sentence for Claude Code, and their own 복사.
+# The link itself is never printed: only its shape.
+e7() {
+  local f="$QA_LOGS/e7-invite.html" m="$QA_LOGS/e7-members.html" code csrf link
+  code=$(page /members "$m" "${QA_ADMIN_SESSION:-}")
+  if [ "$code" != 200 ]; then fail E7 "/members as the admin: status $code, expected 200"; return; fi
+  csrf=$(sed -n 's/.*name="csrf" value="\([^"]*\)".*/\1/p' "$m" | head -1)
+  [ -n "$csrf" ] || { fail E7 "no csrf on /members"; return; }
+  code=$(post /invites "$f" "$QA_ADMIN_SESSION" "csrf=$csrf" "name=QA 초대 E7" "email=qa-e7@example.test")
+  if [ "$code" != 200 ]; then fail E7 "POST /invites: status $code, expected 200 ($(head -c 200 "$f.err" 2>/dev/null))"; return; fi
+  pass E7 "POST /invites (초대 링크 만들기 on /members): status 200"
+  has E7 "$f" "<h1>초대 링크</h1>"
+  has E7 "$f" "받는 사람에게만 전달하세요."
+  link=$(pre copy-value "$f")
+  if [[ "$link" =~ ^${BASE_URL}/invite/[A-Za-z0-9_-]{43}$ ]]; then pass E7 "the link: $BASE_URL/invite/<43-character token>"
+  else fail E7 "the link is not $BASE_URL/invite/<43-character token> ($(printf '%s' "$link" | cut -c 1-40)…)"; fi
+  copy_button E7 copy-value "$f"
+  has E7 "$f" "함께 보낼 말:"
+  same E7 "the words to send" "$(pre copy-with "$f")" \
+    "초대 링크로 들어온 뒤 Mac의 Claude Code에서 \`$BASE_URL 허브에 Office 설치해줘\`라고 하면 설치됩니다."
+  copy_button E7 copy-with "$f"
+  in_order E7 "$f" "받는 사람에게만 전달하세요., the link, its 복사, then 함께 보낼 말: with the words and their 복사" \
+    '받는 사람에게만 전달하세요.' '<pre id="copy-value">' 'data-copy-target="copy-value"' '함께 보낼 말:' \
+    '<pre id="copy-with">' 'data-copy-target="copy-with"'
+}
+
+[ $# -gt 0 ] || { echo "give one or more checks: E1 E7 E4-not-a-hub E4-not-apple-silicon E4-no-homebrew E3"; exit 2; }
 for c in "$@"; do
   case "$c" in
     E4-not-a-hub) e4_not_a_hub ;;
@@ -247,6 +291,7 @@ for c in "$@"; do
     E4-no-homebrew) e4_no_homebrew ;;
     E3) e3 ;;
     E1) e1 ;;
+    E7) e7 ;;
     *) echo "unknown check $c"; failed=1 ;;
   esac
 done

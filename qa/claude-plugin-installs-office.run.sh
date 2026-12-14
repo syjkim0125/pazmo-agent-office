@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -u
 # Whole QA run for docs/stories/claude-plugin-installs-office.md, no model needed. Run: bash qa/claude-plugin-installs-office.run.sh [--serve]
-# Needs an agent: E1's three 복사 on /mac copy their blocks (a browser click; open the --serve browser address)
+# Needs an agent: E1's three 복사 on /mac and E7's two 복사 on the invite link page copy their blocks (a browser click;
+#   open the --serve browser addresses)
 # Needs a person: E2 and E5 (the QA Hub deployed from this branch: `oc login --web` and the QA Hub reachable from this
 #   Mac, then a full install line with the pairing approved; a Mac already connected to that hub for E5).
 # Runs on this Mac only, never on the person's own home: a fresh short test home (Colima's sockets need a short path) with
@@ -10,10 +11,11 @@ set -u
 #   2. this branch's hub in router mode (public URL https://hub.example.test, Office commit HEAD, whose image is on no
 #      registry) behind a TLS front with a test CA; the test home's .curlrc routes hub.example.test to it and trusts that
 #      CA: E1 (/mac as a test member before the setup check), E4-no-homebrew, E3 (the install line stops at a step in the
-#      window stand-in). Its test data: the first admin (exempt from the setup check, so they can invite) invites the test
-#      member qa-member@example.test; random passwords, the member's session kept in the temp folder, never printed.
-# On exit it deletes the test home's VM and folder. --serve: step 2 only, with a forwarding proxy that signs a browser in
-#   as the test member; prints the test home and the proxy's address and keeps them until stopped.
+#      window stand-in), E7 (the admin makes an invite on the team page). Its test data: the first admin (exempt from the
+#      setup check, so they can invite) invites the test member qa-member@example.test; random passwords, the member's
+#      and the admin's sessions kept in the temp folder, never printed.
+# On exit it deletes the test home's VM and folder. --serve: step 2 only, with two forwarding proxies that sign a browser
+#   in as the test member and as the admin; prints the test home and the proxies' addresses and keeps them until stopped.
 cd "$(git rev-parse --show-toplevel)" || exit 1
 T=$(mktemp -d) || exit 1
 QA_HOME=$(mktemp -d /tmp/pqc.XXXX) || exit 1
@@ -87,14 +89,14 @@ EOF
 
 # The test member before the setup check (E1), through the router-mode hub's own routes: the first admin accepts their
 # invite and exempts themself on /mac (so /members opens), invites qa-member@example.test, who accepts. Writes the
-# member's session to $T/member.session (mode 600).
+# member's session to $T/member.session and the admin's to $T/admin.session (mode 600).
 member_session() {
   head -1 "$T/hub.log" >"$T/first.json"
   cat >"$T/member.mjs" <<'EOF'
 import { randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-const [root, via, first, out] = process.argv.slice(2);
+const [root, via, first, out, adminOut] = process.argv.slice(2);
 const c = await import(join(root, "scripts/qa-hub-client.mjs"));
 const t = c.hubTarget({ hub: "https://hub.example.test", via });
 const csrfOf = (html) => /name="csrf" value="([^"]+)"/.exec(html)?.[1] ?? c.refuse("no csrf on the page");
@@ -107,6 +109,7 @@ const accept = async (link, email) => {
 };
 await c.runFixture(async () => {
   const admin = await accept(JSON.parse(readFileSync(first, "utf8")).adminInvite, "qa-admin@example.test");
+  writeFileSync(adminOut, admin, { mode: 0o600 });
   const mac = await c.hubRequest(t, "GET", "/mac", { cookie: admin });
   await c.hubRequest(t, "POST", "/mac/exempt", { cookie: admin, body: new URLSearchParams({ csrf: csrfOf(mac.text) }) });
   const members = await c.hubRequest(t, "GET", "/members", { cookie: admin });
@@ -115,21 +118,23 @@ await c.runFixture(async () => {
   writeFileSync(out, await accept(made.text, "qa-member@example.test"), { mode: 0o600 });
 });
 EOF
-  node "$T/member.mjs" "$PWD" "http://127.0.0.1:$HUB_PORT" "$T/first.json" "$T/member.session" >"$T/member.log" 2>&1
+  node "$T/member.mjs" "$PWD" "http://127.0.0.1:$HUB_PORT" "$T/first.json" "$T/member.session" "$T/admin.session" \
+    >"$T/member.log" 2>&1
   tail -1 "$T/member.log" | grep -q 'RESULT: OK' || { echo "FAIL setup: test member: $(tail -1 "$T/member.log")"; return 1; }
 }
 
-# A forwarding proxy for a browser (docs/qa.md "Browser access to a router-mode Hub") that also sends the test member's
-# session, so a browser opens /mac as that member without a password. Sets PROXY_URL.
+# browser_proxy <session file> <name>: a forwarding proxy for a browser (docs/qa.md "Browser access to a router-mode
+# Hub") that also sends that session (the test member's or the admin's), so a browser opens the hub as them without a
+# password. Sets PROXY_URL.
 browser_proxy() {
-  local pf="$T/proxy.port"
+  local pf="$T/proxy-$2.port"
   node -e '
 const http=require("http"),fs=require("fs");const [port,sess,pf]=process.argv.slice(1);const cookie="pazmo_hub="+fs.readFileSync(sess,"utf8").trim();
 const s=http.createServer((q,r)=>{const h={...q.headers,host:"hub.example.test",cookie};if(q.headers.origin)h.origin="https://hub.example.test";
 const o=http.request({host:"127.0.0.1",port,path:q.url,method:q.method,headers:h},(u)=>{const hs={...u.headers};delete hs["set-cookie"];r.writeHead(u.statusCode,hs);u.pipe(r)});
 o.on("error",()=>{r.writeHead(502);r.end()});q.pipe(o)});s.listen(0,"127.0.0.1",()=>fs.writeFileSync(pf,String(s.address().port)));
-process.on("SIGTERM",()=>process.exit(0));' "$HUB_PORT" "$T/member.session" "$pf" &
-  PROXY_PID=$!
+process.on("SIGTERM",()=>process.exit(0));' "$HUB_PORT" "$1" "$pf" &
+  PROXY_PID="$PROXY_PID $!"
   for _ in $(seq 1 20); do [ -s "$pf" ] && break; sleep 0.5; done
   [ -s "$pf" ] || { echo "FAIL setup: browser proxy"; return 1; }
   PROXY_URL="http://127.0.0.1:$(cat "$pf")"; PORTS="$PORTS $(cat "$pf")"
@@ -138,11 +143,15 @@ process.on("SIGTERM",()=>process.exit(0));' "$HUB_PORT" "$T/member.session" "$pf
 if [ "${1:-}" = "--serve" ]; then
   router_hub || exit 2
   member_session || exit 2
-  browser_proxy || exit 2
+  browser_proxy "$T/member.session" member || exit 2
+  MEMBER_URL=$PROXY_URL
+  browser_proxy "$T/admin.session" admin || exit 2
   echo "Serving https://hub.example.test to the test home $QA_HOME (its .curlrc routes the name), Office commit ${COMMIT:0:7}"
   echo "Conversation: BASE_URL=https://hub.example.test QA_HOME=$QA_HOME bash qa/claude-plugin-installs-office.sh <check>"
   echo "E1: BASE_URL=https://hub.example.test QA_HOME=$QA_HOME QA_SESSION=$T/member.session bash qa/claude-plugin-installs-office.sh E1"
-  echo "Browser as the test member qa-member@example.test (before the setup check): $PROXY_URL/mac"
+  echo "E7: BASE_URL=https://hub.example.test QA_HOME=$QA_HOME QA_ADMIN_SESSION=$T/admin.session bash qa/claude-plugin-installs-office.sh E7"
+  echo "Browser as the test member qa-member@example.test (before the setup check): $MEMBER_URL/mac"
+  echo "Browser as the admin qa-admin@example.test (exempt from the setup check; invites on the team page): $PROXY_URL/members"
   wait "$APP_PID"; exit 0
 fi
 
@@ -152,7 +161,7 @@ else status=2; fi
 stop_app
 if router_hub && member_session; then
   BASE_URL=https://hub.example.test QA_HOME="$QA_HOME" QA_NAME="$QA_NAME" QA_SESSION="$T/member.session" \
-    bash qa/claude-plugin-installs-office.sh E1 E4-no-homebrew E3 || status=1
+    QA_ADMIN_SESSION="$T/admin.session" bash qa/claude-plugin-installs-office.sh E1 E7 E4-no-homebrew E3 || status=1
 else status=2; fi
 
 cleanup; trap - EXIT
