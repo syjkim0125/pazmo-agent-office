@@ -2,7 +2,9 @@
 # QA checks for docs/stories/tracker-records-kit-plans.md, on a router-mode Hub that qa/tracker-records-kit-plans.run.sh
 # started and filled (it never starts one). Run: BASE_URL=http://127.0.0.1:<port> QA_STATE=<the run's state folder>
 #   bash qa/tracker-records-kit-plans.sh
-# QA_STATE/state.json holds the admin's and the member's session and the project (the run script writes it, mode 600).
+# QA_STATE/state.json holds the members' sessions, Mac and link tokens, the repos and the project (the run script writes it,
+# mode 600); QA_STATE/tracker.json names the fake tracker's image, its store container and the QA VM's docker.
+# QA_EXAMPLES (default "E1 E4 E7 E8"): the examples to check.
 set -u
 BASE_URL="${BASE_URL:?set BASE_URL}"
 QA_STATE="${QA_STATE:?set QA_STATE}"
@@ -114,4 +116,275 @@ const adminStill = await get(S.admin, "/tracker");
 check("E1", pressed(adminStill.text) === "false", "the member's switch leaves the admin's 작업 기록 꺼짐");
 process.exit(failed);
 JS
-node "$W/checks.mjs" "$(pwd)" "$BASE_URL" "$QA_STATE"
+cat >"$W/records.mjs" <<'JS'
+// E4, E7, E8: kit plans of a PL who records, the kit played through the link API as the Offices do, the records made by
+// the members' record lanes the run script started (this branch's Office code with the recording claude), the tracker
+// read from the fake tracker's store.
+import { createHash, randomBytes } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+const [root, via, stateDir, examples] = process.argv.slice(2);
+const c = await import(join(root, "scripts/qa-hub-client.mjs"));
+const { trackerDay } = await import(join(root, "src/hub/kit-tracker-records.ts"));
+const { kitFirstRequest } = await import(join(root, "src/team/kit-session.ts"));
+const t = c.hubTarget({ hub: "https://hub.example.test", via });
+const S = JSON.parse(readFileSync(join(stateDir, "state.json"), "utf8"));
+const X = JSON.parse(readFileSync(join(stateDir, "tracker.json"), "utf8"));
+const want = new Set(examples.split(/\s+/).filter(Boolean));
+let failed = 0;
+const pass = (id, what) => console.log(`PASS ${id}: ${what}`);
+const fail = (id, what) => { console.log(`FAIL ${id}: ${what}`); failed = 1; };
+const check = (id, ok, what, why = "") => (ok ? pass(id, what) : fail(id, `${what}${why ? ` — ${why}` : ""}`));
+const note = (what) => console.log(`  .. ${new Date().toISOString().slice(11, 19)} ${what}`);
+const decode = (s) => s.replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n))).replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+const plain = (html) => decode(html.replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, "").replace(/<\/?(p|div|li|ol|ul|h[1-6]|section|br|dl|dt|dd)\b[^>]*>/gi, " | ").replace(/<[^>]+>/g, "")).replace(/\s+/g, " ");
+const csrfOf = (html) => /name="csrf" value="([^"]+)"/.exec(html)?.[1] ?? c.refuse("no csrf on the page");
+const page = async (session, path) => (await c.hubRequest(t, "GET", path, { cookie: session })).text;
+const form = (session, path, fields) => c.hubRequest(t, "POST", path, { cookie: session, body: fields instanceof URLSearchParams ? fields : new URLSearchParams(fields) });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sha = (what) => createHash("sha1").update(`qa tracker-records ${what}`).digest("hex");
+const M = (w) => S.m[w];
+const PL = M("pl");
+const today = trackerDay(Date.now());
+
+// ---- The tracker (the fake tracker's store on the QA VM).
+const dk = (...args) => execFileSync("/opt/homebrew/bin/docker", ["--config", X.dockerConfig, "--host", `unix://${X.dockerSock}`, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+const tracker = () => { try { return JSON.parse(dk("exec", X.store, "cat", "/tmp/state.json")); } catch { return { issues: {} }; } };
+const calls = () => { try { return dk("exec", X.store, "cat", "/tmp/calls.jsonl").split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+const fields = (i) => i ? JSON.stringify({ assignee: i.assignee, startDate: i.startDate, endDate: i.endDate, status: i.status, worklogs: i.worklogs.length }) : "none";
+
+// ---- The plan page.
+const planHtml = (id) => page(PL.session, `/plans/${id}`);
+const headOf = (html) => /<section class="head">[\s\S]*?<\/section>/.exec(html)?.[0] ?? "";
+const boxOf = (html, sid) => {
+  const at = html.indexOf(`id="share-${sid}"`);
+  if (at < 0) return "";
+  const start = html.lastIndexOf('<li class="kitshare', at);
+  const next = html.indexOf('<li class="kitshare', at);
+  // The share list ends with </ol></section>; a share's folded conversation may hold lists of its own.
+  const end = next < 0 ? html.indexOf("</ol></section>", at) : next;
+  return html.slice(start, end);
+};
+const keyIn = (html) => /트래커: <b>([^<]+)<\/b>/.exec(html)?.[1] ?? null;
+const shareIds = (html) => [...html.matchAll(/<h3 id="share-([^"]+)">(\d+)\. ([^<]+)<\/h3>/g)].map((m) => ({ id: m[1], repo: decode(m[3]) }));
+async function waitFor(what, fn, ms) {
+  const until = Date.now() + ms;
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() > until) { note(`gave up waiting: ${what}`); return null; }
+    await sleep(5000);
+  }
+}
+
+// ---- The kit, played through the link API as the Offices and the PL's web forms do (no kit, no claude, no GitHub).
+const K = {
+  small: "작은 작업(바로 진행): 지금 README 첫 줄 끝에 마침표 없음 → 바뀐 뒤 README 첫 줄 끝에 마침표.",
+  report: "## 보고\nREADME 첫 줄에 마침표를 붙였습니다. 테스트: `npm test` 통과.\n남은 것: 없음.",
+};
+const REPOS = ["app-be", "rec-a", "rec-b", "rec-c", "rec-e"];
+async function newPlan(title, repos) {
+  const made = await form(PL.session, `/projects/${S.project}/plans`, { csrf: csrfOf(await page(PL.session, `/projects/${S.project}/new-story`)), title, intent: `${title}: README 첫 줄 끝에 마침표를 붙이고 싶어요. (QA 시험 기획)` });
+  const plan = /^\/plans\/([^/?#]+)$/.exec(made.headers.location ?? "")?.[1] ?? c.refuse(`POST /projects/<id>/plans answered ${made.status}`);
+  const sl = (await c.storyCall(t, PL.links["app-be"], "POST", "/api/link/story/kit-split-next", { holder: PL.holder })).lease ?? c.refuse("kit-split-next gave no lease");
+  if (sl.plan.id !== plan) c.refuse("kit-split-next leased another plan");
+  const text = (n) => `${n}: README 첫 줄 끝에 마침표를 붙인다`;
+  await c.storyCall(t, PL.links["app-be"], "POST", "/api/link/story/kit-split-result", { holder: PL.holder, planId: plan, leaseId: sl.leaseId, revision: sl.revision, result: { kind: "proposal", shares: repos.map((n) => ({ repoId: S.repos[n], text: text(n) })) } });
+  const html = await planHtml(plan);
+  const f = [["csrf", csrfOf(html)], ["revision", /name="revision" value="(\d+)"/.exec(html)?.[1]]];
+  REPOS.forEach((n, i) => {
+    f.push(["row", S.repos[n]]);
+    if (repos.includes(n)) f.push(["repo", S.repos[n]]);
+    f.push([`text-${S.repos[n]}`, text(n)], [`order-${S.repos[n]}`, String(i + 1)]);
+  });
+  const conf = await form(PL.session, `/plans/${plan}/confirm`, new URLSearchParams(f));
+  if (conf.status !== 303 && conf.status !== 302) c.refuse(`이대로 시작 answered ${conf.status}: ${plain(conf.text).slice(0, 200)}`);
+  return plan;
+}
+const next = async (w, repo) => (await c.storyCall(t, M(w).links[repo], "POST", "/api/link/story/kit-share-next", { holder: M(w).holder })).lease;
+async function take(w, repo, plan) {
+  const l = (await next(w, repo)) ?? c.refuse(`${M(w).name}'s Office got no share of ${repo}`);
+  if (l.share.planId !== plan) c.refuse(`${M(w).name}'s Office took a share of another plan`);
+  await report(w, repo, l.share.shareId, { stage: "building", message: K.small, request: kitFirstRequest(l.share) });
+  return l.share.shareId;
+}
+async function report(w, repo, sid, r) {
+  const fresh = (await next(w, repo)) ?? c.refuse("kit-share-next did not give the share back");
+  if (fresh.share.shareId !== sid) c.refuse("kit-share-next gave another share");
+  return c.storyCall(t, M(w).links[repo], "POST", "/api/link/story/kit-share-report", { holder: M(w).holder, shareId: sid, leaseId: fresh.leaseId, turn: fresh.share.turn, report: r });
+}
+async function plForm(plan, sid, action, extra) {
+  const html = await planHtml(plan);
+  const at = html.indexOf(`/plans/${plan}/shares/${sid}/${action}"`);
+  if (at < 0) c.refuse(`no ${action} form for the share on /plans/<id>`);
+  const f = html.slice(at, html.indexOf("</form>", at));
+  const a = await form(PL.session, `/plans/${plan}/shares/${sid}/${action}`, { csrf: csrfOf(html), turn: /name="turn" value="(\d+)"/.exec(f)?.[1], ...extra });
+  if (a.status !== 303 && a.status !== 302) c.refuse(`POST /plans/<id>/shares/<id>/${action} answered ${a.status}`);
+}
+/** The share from its first turn to merged: the kit's report, the PL's 수락, the executor's merge. Answers the merge reply. */
+async function toMerged(w, repo, plan, sid, n) {
+  await plForm(plan, sid, "send", { text: "계속해 주세요." });
+  await report(w, repo, sid, { stage: "review", message: K.report, review: { path: "kit의 보고(최종 리뷰 파일 없음)", text: K.report } });
+  await plForm(plan, sid, "review", { verdict: "accept" });
+  await report(w, repo, sid, { stage: "accepted", message: "수락을 받았습니다.", commit: sha(`accepted ${sid}`) });
+  const fresh = (await next(w, repo)) ?? c.refuse("no lease to merge");
+  return c.storyCall(t, M(w).links[repo], "POST", "/api/link/story/kit-share-merged", { holder: M(w).holder, shareId: sid, leaseId: fresh.leaseId,
+    result: { kind: "merged", prUrl: `https://example.test/team/${repo}/pull/${n}`, mergeCommit: sha(`merge ${sid}`) } });
+}
+const setRecords = async (w, on) => {
+  const html = await page(M(w).session, "/tracker");
+  const a = await form(M(w).session, "/me/tracker-records", { csrf: csrfOf(html), on: on ? "1" : "0" });
+  if (a.status !== 302 && a.status !== 303) c.refuse(`${M(w).name}'s 작업 기록 switch answered ${a.status}`);
+};
+
+const OFF_TEXT = (name) => `담당 ${name}는 작업 기록이 꺼져 있거나 토큰이 없어 담당·날짜·시간을 남기지 않았습니다.`;
+const TAKEN_DONE = /기록됨: 맡음 · (\d{4}\. \d{1,2}\. \d{1,2}\. [^|<]+?\d{1,2}:\d{2}:\d{2})/;
+const MERGED_DONE = /기록됨: 머지 · [^|<]*\d/;
+const FAILED_LINE = /기록하지 못했습니다: ([^|<]+?)\. Office가 다시 시도합니다\./;
+
+await c.runFixture(async () => {
+  // The team settings the admin puts on the Hub (E1): the fake tracker's image by digest, its settings, the token name,
+  // and the project's 기록 안내 글 in the fake tracker's own field names.
+  const tp = await page(PL.session, "/tracker");
+  const guide = "기획은 프로젝트 EEVEE의 Story, 레포 몫은 그 Story의 Task로 만들어 주세요. 시작일은 startDate, 끝난 날은 endDate 칸에 적고, 작업 시간은 add_worklog로 남겨 주세요. 상태 이름: 할 일 → 진행 중 → 완료";
+  const saved = await form(PL.session, "/tracker", { csrf: csrfOf(tp), server: X.ref, tokenName: "JIRA_PERSONAL_TOKEN", [`guide-${S.project}`]: guide,
+    settings: `FAKE_TRACKER_AUTH_VAR=JIRA_PERSONAL_TOKEN\nFAKE_TRACKER_STORE=${X.storeUrl}\nFAKE_TRACKER_PREFIX=EEVEE` });
+  if (saved.headers.location !== "/tracker?saved=1") c.refuse(`the tracker settings were not saved (${saved.status}): ${plain(saved.text).match(/[^|]*(?:없습니다|주세요|않습니다)[^|]*/)?.[0] ?? ""}`);
+  // 작업 기록: on for the PL, A, A2 and B (B has no token file: E7); off for C (E7).
+  for (const w of ["a", "a2", "b"]) await setRecords(w, true);
+  await setRecords("c", false);
+
+  // E7's last line: a plan its PL started with 작업 기록 off (QA 팀원 runs it).
+  await setRecords("pl", false);
+  const pOff = await newPlan("QA 기록을 끈 PL의 기획", ["app-be"]);
+  await setRecords("pl", true);
+  const pE4 = await newPlan("QA 맡음을 기록하는 기획", ["rec-a"]);
+  const pE7 = await newPlan("QA 담당이 기록하지 않는 기획", ["rec-b", "rec-c"]);
+  const pE8 = await newPlan("QA 트래커가 끊기는 기획", ["rec-e"]);
+  note(`plans: off ${pOff}, E4 ${pE4}, E7 ${pE7}, E8 ${pE8}`);
+  const offShare = await take("mem", "app-be", pOff);
+
+  // The PL's Office records each plan's start (E3): the Story and one Task per share. Their keys are what E4–E8 read.
+  for (const p of [pE4, pE7, pE8]) {
+    const k = await waitFor(`the start record of ${p}`, async () => keyIn(headOf(await planHtml(p))), 10 * 60_000);
+    if (!k) c.refuse(`the PL's Office did not record the start of plan ${p}: ${plain(headOf(await planHtml(p))).slice(0, 300)}`);
+    note(`plan ${p}: Story ${k}`);
+  }
+
+  if (want.has("E7")) {
+    const html = await planHtml(pOff);
+    const p = plain(html);
+    check("E7", !/트래커:/.test(html), "a plan its PL started with 작업 기록 off has no 트래커 line on its page", p.slice(0, 300));
+    check("E7", !/기록 전|기록됨|기록하지 못했습니다|작업 기록이 꺼져/.test(p), "…and no record line, even after its share was taken", (p.match(/[^|]*기록[^|]*/g) ?? []).join(" / "));
+    const left = Object.values(tracker().issues).filter((i) => i.summary.includes("QA 기록을 끈 PL의 기획") || i.description.includes(pOff));
+    const touched = calls().filter((x) => JSON.stringify(x.arguments).includes(pOff) || JSON.stringify(x.arguments).includes("QA 기록을 끈 PL의 기획"));
+    check("E7", left.length === 0 && touched.length === 0, "…and nothing of it in the tracker (no issue, no call)", `${left.length} issues, ${touched.length} calls`);
+    void offShare;
+  }
+
+  // ---- E4: A's Office takes the share; then A leaves the repo and A2's Office takes it over (S6c).
+  if (want.has("E4")) {
+    const sid = await take("a", "rec-a", pE4);
+    let html = await planHtml(pE4);
+    const task = keyIn(boxOf(html, sid));
+    check("E4", task !== null, `the share's box shows 트래커: <Task key> (${task})`);
+    const pendingSeen = /기록 전: 맡음/.test(plain(boxOf(html, sid)));
+    const done = await waitFor("A's taken record", async () => TAKEN_DONE.exec(plain(boxOf(await planHtml(pE4), sid))), 8 * 60_000);
+    html = await planHtml(pE4);
+    check("E4", !!done, `within minutes the share's box says 기록됨: 맡음 · <time>${pendingSeen ? " (기록 전: 맡음 before)" : ""}`, plain(boxOf(html, sid)).slice(0, 400));
+    const i = tracker().issues[task];
+    check("E4", i?.assignee === "qa-a", "the Task's assignee is A (the tracker user of A's token)", fields(i));
+    check("E4", i?.startDate === today, `the Task's start date is the day A's Office took it (${today})`, fields(i));
+    check("E4", i?.status === "진행 중", "the Task's status is 진행 중", fields(i));
+    // S6c: A no longer owns rec-a; the share starts over on A2's Office, which records the same again.
+    const repos = await page(PL.session, "/repos");
+    const rm = await form(PL.session, `/repos/${S.repos["rec-a"]}/owners/${M("a").id}/remove`, { csrf: csrfOf(repos) });
+    if (rm.status !== 302 && rm.status !== 303) c.refuse(`removing A from rec-a answered ${rm.status}`);
+    const sid2 = await take("a2", "rec-a", pE4);
+    if (sid2 !== sid) c.refuse("A2's Office took another share");
+    html = await planHtml(pE4);
+    check("E4", plain(boxOf(html, sid)).includes("실행 Office: 담당 QA 담당 A2"), "the share's executor is now QA 담당 A2 (실행 Office: 담당 QA 담당 A2)", plain(boxOf(html, sid)).slice(0, 200));
+    const before = done?.[1];
+    const again = await waitFor("A2's taken record", async () => {
+      const m = TAKEN_DONE.exec(plain(boxOf(await planHtml(pE4), sid)));
+      return m && m[1] !== before && tracker().issues[task]?.assignee === "qa-a2" ? m : null;
+    }, 8 * 60_000);
+    html = await planHtml(pE4);
+    check("E4", !!again, "after the change of executor the box says 기록됨: 맡음 · <a later time>", `${before} → ${plain(boxOf(html, sid)).match(/기록[^|]*/g)?.join(" / ")}`);
+    const j = tracker().issues[task];
+    check("E4", j?.assignee === "qa-a2" && j?.startDate === today && j?.status === "진행 중", "the same Task now has assignee A2, the start date of A2's taking and 진행 중", fields(j));
+    const tasks = Object.values(tracker().issues).filter((x) => x.description.includes(`pazmo:${pE4}/${sid}`));
+    check("E4", tasks.length === 1, "one Task for the share in the tracker (not made again)", tasks.map((x) => x.key).join(", "));
+    const byA2 = calls().filter((x) => x.user === "qa-a2" && !x.isError && x.tool === "update_issue" && x.arguments.key === task);
+    check("E4", byA2.length > 0, "A2's own token changed it (update_issue by qa-a2)", `${byA2.length} calls`);
+  }
+
+  // ---- E7: B has 작업 기록 on but no token in their Office; C has it off. Both shares run and merge.
+  if (want.has("E7")) {
+    const sidB = await take("b", "rec-b", pE7);
+    const offB = await waitFor("B's record skipped", async () => plain(boxOf(await planHtml(pE7), sidB)).includes(OFF_TEXT("QA 담당 B")), 6 * 60_000);
+    check("E7", !!offB, `B's box says "${OFF_TEXT("QA 담당 B")}"`, plain(boxOf(await planHtml(pE7), sidB)).slice(0, 400));
+    const mB = await toMerged("b", "rec-b", pE7, sidB, 71);
+    const shares = shareIds(await planHtml(pE7));
+    const sidC = shares.find((s) => s.repo === "rec-c")?.id ?? c.refuse("no rec-c share");
+    const cLease = await next("c", "rec-c");
+    if (!cLease || cLease.share.shareId !== sidC) c.refuse(`C's Office did not get the rec-c share (${cLease ? cLease.share.shareId : "none"})`);
+    await report("c", "rec-c", sidC, { stage: "building", message: K.small, request: kitFirstRequest(cLease.share) });
+    const mC = await toMerged("c", "rec-c", pE7, sidC, 72);
+    check("E7", mB.fixing === false && mC.fixing === false, "both shares merged (the kit went on)");
+    // B's Office answers its merged record too (NO_TOKEN): wait until no record of B's box is still to be made.
+    await waitFor("B's merged record settled", async () => !/기록 전/.test(plain(boxOf(await planHtml(pE7), sidB))), 6 * 60_000);
+    const html = await planHtml(pE7);
+    for (const [w, sid, name] of [["b", sidB, "QA 담당 B"], ["c", sidC, "QA 담당 C"]]) {
+      const box = plain(boxOf(html, sid));
+      const key = keyIn(boxOf(html, sid));
+      check("E7", key !== null, `${name}'s share has its Task (트래커: ${key})`);
+      check("E7", box.split(OFF_TEXT(name)).length === 2 && !/기록 전|기록됨|기록하지 못했습니다/.test(box), `${name}'s box says the sentence once and no other record line`, (box.match(/[^|]*기록[^|]*/g) ?? []).join(" / "));
+      const i = tracker().issues[key];
+      check("E7", !!i && i.assignee === null && i.startDate === null && i.endDate === null && i.status === null && i.worklogs.length === 0,
+        `${name}'s Task has no assignee, start date, end date, work time or status`, fields(i));
+      const changed = calls().filter((x) => !x.isError && x.arguments.key === key && x.tool !== "get_issue");
+      check("E7", changed.length === 0, `…and no call changed ${name}'s Task after it was made`, changed.map((x) => `${x.tool} by ${x.user}`).join(", "));
+    }
+    const byC = calls().filter((x) => x.user === "qa-c");
+    check("E7", byC.length === 0, "nothing reached the tracker with C's token (C has 작업 기록 off)", `${byC.length} calls`);
+    // The plan is done: wait for the PL's Story record (E5's; settled before the tracker goes down for E8).
+    await waitFor("E7 plan's done record", async () => /기록됨: 완료/.test(plain(headOf(await planHtml(pE7)))), 6 * 60_000);
+  }
+
+  // ---- E8: the tracker does not answer while A's Office takes and merges the share; then it answers again.
+  if (want.has("E8")) {
+    dk("stop", X.store);
+    note("tracker store stopped (트래커 접속 안 됨)");
+    const sid = await take("a", "rec-e", pE8);
+    const failedLine = await waitFor("A's taken record failing", async () => FAILED_LINE.exec(plain(boxOf(await planHtml(pE8), sid))), 8 * 60_000);
+    check("E8", !!failedLine, "the share's box says 기록하지 못했습니다: <이유>. Office가 다시 시도합니다.", plain(boxOf(await planHtml(pE8), sid)).slice(0, 400));
+    if (failedLine) note(`reason: ${failedLine[1]}`);
+    const merged = await toMerged("a", "rec-e", pE8, sid, 81);
+    let html = await planHtml(pE8);
+    const box = plain(boxOf(html, sid));
+    check("E8", merged.fixing === false && box.includes("머지됨: https://example.test/team/rec-e/pull/81"), "while the tracker is down, the kit went on: the share was accepted and merged", box.slice(0, 300));
+    await waitFor("A's merged record tried", async () => !/기록 전/.test(plain(boxOf(await planHtml(pE8), sid))), 8 * 60_000);
+    html = await planHtml(pE8);
+    const tried = plain(boxOf(html, sid));
+    check("E8", FAILED_LINE.test(tried) && !/기록됨: (맡음|머지)/.test(tried), "both records of the share failed and say so with the reason", (tried.match(/[^|]*기록[^|]*/g) ?? []).join(" / "));
+    dk("start", X.store);
+    await waitFor("the store back", async () => { try { return dk("logs", "--since", "60s", X.store).includes("listening"); } catch { return false; } }, 30_000);
+    note("tracker store started again");
+    const filled = await waitFor("the missing records filled", async () => {
+      const b = plain(boxOf(await planHtml(pE8), sid));
+      return TAKEN_DONE.test(b) && MERGED_DONE.test(b) && !FAILED_LINE.test(b) ? b : null;
+    }, 20 * 60_000);
+    check("E8", !!filled, "once the tracker answers, the box says 기록됨 for both (맡음 and 머지) and no 기록하지 못했습니다", (plain(boxOf(await planHtml(pE8), sid)).match(/[^|]*기록[^|]*/g) ?? []).join(" / "));
+    const key = keyIn(boxOf(await planHtml(pE8), sid));
+    const i = tracker().issues[key];
+    check("E8", i?.assignee === "qa-a" && i?.startDate === today && i?.endDate === today && i?.status === "완료", "the Task got the missing values: assignee A, start and end date, 완료", fields(i));
+  }
+  if (failed) process.exitCode = 1;
+});
+JS
+status=0
+case " ${QA_EXAMPLES:-E1 E4 E7 E8} " in *" E1 "*) node "$W/checks.mjs" "$(pwd)" "$BASE_URL" "$QA_STATE" || status=1 ;; esac
+node "$W/records.mjs" "$(pwd)" "$BASE_URL" "$QA_STATE" "${QA_EXAMPLES:-E1 E4 E7 E8}" || status=1
+exit $status
