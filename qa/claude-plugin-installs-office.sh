@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+# QA checks for docs/stories/claude-plugin-installs-office.md.
+# Run: BASE_URL=<the hub address the person says> QA_HOME=<test home> bash qa/claude-plugin-installs-office.sh <check>...
+#   E4-not-a-hub          BASE_URL: a hub that gives no install line (this Mac's company-certificate hub copy, 127.0.0.1)
+#   E4-not-apple-silicon  the same BASE_URL; uname and sysctl stand-ins first on PATH answer as an Intel Mac would
+#   E4-no-homebrew        BASE_URL: a hub that gives its install line; PAZMO_BREW_PREFIX is an empty folder
+#   E3                    the same BASE_URL; the install line runs in the window stand-in and stops at a step
+# Each check is the person's conversation with this Mac's claude and this branch's plugin (claude -p --plugin-dir), in the
+# test home QA_HOME (HOME of the conversation; its .curlrc may route the hub's name), with the window stand-in
+# scripts/qa-fake-terminal and the QA names PAZMO_QA_NAME (QA_NAME, default pazmo-qa-cpi) and PAZMO_QA_LAUNCHCTL.
+# The claude token is the one-line file QA_CLAUDE_TOKEN_FILE (default ~/.pazmo-probe/claude-token); it is never printed.
+# Conversations are kept in QA_LOGS (default $QA_HOME/qa-logs). QA_WAIT: seconds a window's install may take (1500).
+set -u
+BASE_URL="${BASE_URL:?set BASE_URL (the hub address the person says)}"
+QA_HOME="${QA_HOME:?set QA_HOME (a test home, not the own home of this user)}"
+ROOT=$(cd "$(dirname "$0")/.." && pwd) || exit 1
+TOKEN_FILE="${QA_CLAUDE_TOKEN_FILE:-$HOME/.pazmo-probe/claude-token}"
+QA_NAME="${QA_NAME:-pazmo-qa-cpi}"
+QA_LOGS="${QA_LOGS:-$QA_HOME/qa-logs}"
+QA_WAIT="${QA_WAIT:-1500}"
+CLAUDE_PATH="/opt/homebrew/opt/node@24/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+# claude reaches api.anthropic.com through this Mac's TLS-inspecting network with the company certificate (docs/qa.md).
+QA_NODE_CA="${QA_NODE_CA:-${NODE_EXTRA_CA_CERTS:-$HOME/.pazmo-probe/corp-ca.pem}}"
+failed=0
+[ -s "$TOKEN_FILE" ] || { echo "FAIL setup: no claude token file $TOKEN_FILE"; exit 2; }
+[ "$(cd "$QA_HOME" && pwd -P)" != "$(cd ~ && pwd -P)" ] || { echo "FAIL setup: QA_HOME is this user's own home"; exit 2; }
+mkdir -p "$QA_LOGS" "$QA_HOME/work" "$QA_HOME/tmp" || exit 1
+HOST=${BASE_URL#https://}; HOST=${HOST%%/*}
+
+pass() { echo "PASS $1: $2"; }
+fail() { echo "FAIL $1: $2"; failed=1; }
+one_line() { tr '\n' ' ' <"$1" | cut -c 1-"${2:-500}"; }
+new_session() { uuidgen | tr 'A-Z' 'a-z'; }
+windows() { if [ -f "$QA_HOME/terminal.log" ]; then grep -c . "$QA_HOME/terminal.log"; else echo 0; fi; }
+ended() { if [ -f "$QA_HOME/terminal-window.log" ]; then grep -c '^=== exit ' "$QA_HOME/terminal-window.log"; else echo 0; fi; }
+
+# turn <log> <session id> first|next <what the person says> [VAR=value ...]: one message of the person to this Mac's
+# Claude Code with the plugin, in the test home. A run of the launcher stands for the person's yes to the permission
+# prompt (the skill pre-approves nothing); any other command is refused as the person would. Writes <log> (stream-json),
+# <log>.reply (Claude's answer), <log>.cmds (the commands Claude ran), <log>.exit.
+turn() {
+  local log=$1 sid=$2 kind=$3 text=$4 how=--resume v
+  shift 4
+  [ "$kind" = first ] && how=--session-id
+  (
+    # Only what a Mac's Claude Code would have reaches it: nothing of this shell's environment but these names.
+    for v in $(compgen -e); do
+      case "$v" in USER | LOGNAME | LANG) ;; *) export -n "$v" 2>/dev/null ;; esac
+    done
+    export HOME="$QA_HOME" SHELL=/bin/zsh TERM=dumb TMPDIR="$QA_HOME/tmp" PATH="$CLAUDE_PATH" DISABLE_AUTOUPDATER=1
+    export PAZMO_QA_TERMINAL="$ROOT/scripts/qa-fake-terminal" PAZMO_QA_NAME="$QA_NAME"
+    export PAZMO_QA_LAUNCHCTL="$ROOT/scripts/qa-fake-launchctl"
+    [ -n "${QA_NODE_CA:-}" ] && export NODE_EXTRA_CA_CERTS="$QA_NODE_CA"
+    CLAUDE_CODE_OAUTH_TOKEN=$(tr -d '\n' <"$TOKEN_FILE") && export CLAUDE_CODE_OAUTH_TOKEN
+    for v in "$@"; do export "${v?}"; done
+    cd "$QA_HOME/work" || exit 1
+    exec claude -p "$text" "$how" "$sid" --plugin-dir "$ROOT/plugins/pazmo-office" --permission-mode default \
+      --allowedTools 'Bash(sh *office-install.sh*)' Skill --output-format stream-json --verbose
+  ) >"$log" 2>"$log.err" </dev/null
+  echo $? >"$log.exit"
+  jq -r 'select(.type=="result") | .result // empty' "$log" >"$log.reply" 2>/dev/null
+  jq -r 'select(.type=="assistant") | .message.content[]? | select(.type=="tool_use") | (.input.command // .name)' \
+    "$log" >"$log.cmds" 2>/dev/null
+}
+
+# said <id> <log> <text>: Claude's answer holds the text as it is.
+said() {
+  if grep -qF -- "$3" "$2.reply"; then pass "$1" "said \"$3\""
+  else fail "$1" "the answer lacks \"$3\": $(one_line "$2.reply")"; fi
+}
+# not_said <id> <log> <text>
+not_said() {
+  if grep -qF -- "$3" "$2.reply"; then fail "$1" "the answer shows \"$3\": $(one_line "$2.reply")"
+  else pass "$1" "the answer has no \"$3\""; fi
+}
+# launched <id> <log>: Claude ran the plugin's launcher with launch, and nothing but the launcher.
+launched() {
+  if grep -qE 'office-install\.sh"? launch ' "$2.cmds"; then pass "$1" "ran $(grep -oE 'office-install\.sh"? launch .*' "$2.cmds" | head -1)"
+  else fail "$1" "no launch run (commands: $(one_line "$2.cmds" 300); exit $(cat "$2.exit"))"; fi
+  if grep -vE '^Skill$|office-install\.sh' "$2.cmds" | grep -q .; then
+    fail "$1" "Claude ran another command: $(grep -vE '^Skill$|office-install\.sh' "$2.cmds" | head -3 | tr '\n' ' ')"
+  fi
+}
+# windows_are <id> <count> <what>
+windows_are() {
+  local n; n=$(windows)
+  if [ "$n" = "$2" ]; then pass "$1" "$3 (terminal windows opened: $n)"
+  else fail "$1" "terminal windows opened: $n, expected $2 ($3)"; fi
+}
+# wait_ended <count>: until that many windows' installs ended.
+wait_ended() {
+  local i=0
+  while [ "$(ended)" -lt "$1" ] && [ $i -lt "$QA_WAIT" ]; do sleep 5; i=$((i + 5)); done
+  [ "$(ended)" -ge "$1" ]
+}
+
+e4_not_a_hub() {
+  local log="$QA_LOGS/e4-not-a-hub" before
+  before=$(windows)
+  turn "$log" "$(new_session)" first "$BASE_URL 허브에 Office 설치해줘"
+  launched E4 "$log"
+  said E4 "$log" "이 주소에서 설치 한 줄을 받지 못했습니다: $BASE_URL. 허브의 /mac 화면에 있는 문장을 그대로 붙여 넣으세요."
+  windows_are E4 "$before" "no terminal window for an address that gives no install line"
+}
+
+e4_not_apple_silicon() {
+  local log="$QA_LOGS/e4-not-apple-silicon" before fake="$QA_HOME/intel-mac"
+  before=$(windows)
+  mkdir -p "$fake/bin" "$QA_HOME/no-homebrew" || return
+  : >"$fake/calls"
+  printf '%s\n' '#!/bin/sh' "echo \"uname \$*\" >>'$fake/calls'" \
+    'case "$*" in -s) echo Darwin ;; -m) echo x86_64 ;; *) exec /usr/bin/uname "$@" ;; esac' >"$fake/bin/uname"
+  printf '%s\n' '#!/bin/sh' "echo \"sysctl \$*\" >>'$fake/calls'" \
+    'case "$*" in "-n hw.optional.arm64") exit 1 ;; *) exec /usr/sbin/sysctl "$@" ;; esac' >"$fake/bin/sysctl"
+  chmod 755 "$fake/bin/uname" "$fake/bin/sysctl"
+  # An empty Homebrew folder and an address with no install line: a launcher that missed the stand-ins opens nothing.
+  turn "$log" "$(new_session)" first "$BASE_URL 허브에 Office 설치해줘" PATH="$fake/bin:$CLAUDE_PATH" \
+    PAZMO_BREW_PREFIX="$QA_HOME/no-homebrew"
+  launched E4 "$log"
+  if ! grep -q '^uname -m' "$fake/calls"; then
+    echo "SKIP E4 not Apple Silicon: the uname stand-in did not reach Claude Code's shell ($(one_line "$log.reply" 200))"
+    return
+  fi
+  said E4 "$log" "이 설치는 Apple Silicon Mac에서만 됩니다."
+  windows_are E4 "$before" "no terminal window on a Mac that is not Apple Silicon"
+}
+
+e4_no_homebrew() {
+  local log="$QA_LOGS/e4-no-homebrew" before
+  before=$(windows)
+  mkdir -p "$QA_HOME/no-homebrew" || return
+  turn "$log" "$(new_session)" first "$BASE_URL 허브에 Office 설치해줘" PAZMO_BREW_PREFIX="$QA_HOME/no-homebrew"
+  launched E4 "$log"
+  said E4 "$log" "Homebrew가 아직 없습니다. 아래 명령을 터미널에 붙여넣어 Homebrew를 먼저 설치하세요."
+  # shellcheck disable=SC2016
+  said E4 "$log" '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'
+  windows_are E4 "$before" "no terminal window without Homebrew"
+}
+
+e3() {
+  local log="$QA_LOGS/e3" sid rec="$QA_HOME/.pazmo/install-status" state step reason fix
+  sid=$(new_session)
+  if [ "$(windows)" != 0 ] || [ -e "$rec" ]; then fail E3 "the test home has a window or a record before this check"; return; fi
+  turn "$log-1" "$sid" first "$BASE_URL 허브에 Office 설치해줘"
+  launched E3 "$log-1"
+  said E3 "$log-1" "$HOST에 Office를 설치합니다. 새 터미널 창의 안내를 따라 주세요. 끝나면 알려 주세요."
+  not_said E3 "$log-1" "since="
+  windows_are E3 1 "the launch opened one terminal window ($(head -1 "$QA_HOME/terminal.log" 2>/dev/null))"
+  if ! wait_ended 1; then fail E3 "the window's install did not end within ${QA_WAIT}s"; return; fi
+  state=$(sed -n 's/^state=//p' "$rec" 2>/dev/null)
+  step=$(sed -n 's/^step=//p' "$rec" 2>/dev/null)
+  reason=$(sed -n 's/^reason=//p' "$rec" 2>/dev/null)
+  fix=$(sed -n 's/^fix=//p' "$rec" 2>/dev/null)
+  if [ "$state" = stopped ] && [ -n "$step" ]; then pass E3 "the install stopped: record state=stopped step=$step reason=$reason fix=$fix"
+  else fail E3 "the install did not stop at a step: record state=$state step=$step"; return; fi
+  if grep -qF "[$step] 단계에서 멈췄습니다." "$QA_HOME/terminal-window.log"; then
+    pass E3 "the window: $(grep -F "[$step] 단계에서 멈췄습니다." "$QA_HOME/terminal-window.log" | head -1)"
+  else fail E3 "the window does not show the stop at [$step]: $(tail -5 "$QA_HOME/terminal-window.log" | tr '\n' ' ')"; fi
+  turn "$log-2" "$sid" next "멈췄어"
+  if grep -qE 'office-install\.sh"? status' "$log-2.cmds"; then pass E3 "ran $(grep -oE 'office-install\.sh"? status.*' "$log-2.cmds" | head -1)"
+  else fail E3 "no status run (commands: $(one_line "$log-2.cmds" 300))"; fi
+  said E3 "$log-2" "설치가 [$step] 단계에서 멈췄습니다."
+  said E3 "$log-2" "이유: $reason"
+  if [ -n "$fix" ]; then said E3 "$log-2" "고치는 법: $fix"; fi
+  said E3 "$log-2" "다시 시작할까요?"
+  windows_are E3 1 "no new window before the person says yes"
+  turn "$log-3" "$sid" next "응"
+  launched E3 "$log-3"
+  windows_are E3 2 "the yes opened a new terminal window"
+  said E3 "$log-3" "$HOST에 Office를 설치합니다. 새 터미널 창의 안내를 따라 주세요. 끝나면 알려 주세요."
+  wait_ended 2 || echo "NOTE E3: the second window's install did not end within ${QA_WAIT}s"
+  cp "$QA_HOME/terminal.log" "$QA_HOME/terminal-window.log" "$rec" "$QA_LOGS/" 2>/dev/null
+}
+
+[ $# -gt 0 ] || { echo "give one or more checks: E4-not-a-hub E4-not-apple-silicon E4-no-homebrew E3"; exit 2; }
+for c in "$@"; do
+  case "$c" in
+    E4-not-a-hub) e4_not_a_hub ;;
+    E4-not-apple-silicon) e4_not_apple_silicon ;;
+    E4-no-homebrew) e4_no_homebrew ;;
+    E3) e3 ;;
+    *) echo "unknown check $c"; failed=1 ;;
+  esac
+done
+
+exit $failed
