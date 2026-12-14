@@ -98,7 +98,7 @@ Plan: docs/stories/share-pool-distribution.md
 - 성공 지표(시작 가능부터 Office가 가져가기까지 시간), 실패율, 현장 성능: 출시 뒤에만.
 
 ## 7 판단
-수락 / 고쳐서 수락: <…> / 방향이 다름: <E# 또는 범위 항목>
+수락 (syjkim0125, 2026-12-14). 5절의 F1은 따로 고르지 않아 만든 대로(d) 둡니다. 기획 맨 위 요약 문장은 그대로 둡니다. E5·E7·E8의 실제 Office·GitHub 쪽은 테스트 레포 머지 없이 수락했고, 회사 허브 배포 뒤 첫 사용에서 봅니다. 결정 D1~D22는 모두 유지합니다.
 
 ---
-Status: Draft
+Status: Accepted
