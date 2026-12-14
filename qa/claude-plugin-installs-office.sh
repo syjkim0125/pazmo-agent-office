@@ -72,6 +72,7 @@ turn() {
       --allowedTools "${allow[@]}" --output-format stream-json --verbose
   ) >"$log" 2>"$log.err" </dev/null
   echo $? >"$log.exit"
+  echo "$log" >>"$QA_LOGS/conversations"
   jq -r 'select(.type=="result") | .result // empty' "$log" >"$log.reply" 2>/dev/null
   jq -r 'select(.type=="assistant") | .message.content[]? | select(.type=="tool_use") | (.input.command // .name)' \
     "$log" >"$log.cmds" 2>/dev/null
@@ -453,11 +454,13 @@ e8_guides_used() {
   guide_used E8 finish "결과 승인해줘"
 }
 
+# e8_no_plugin [<id>]: also E6's check that the install line without the plugin is as it was (default id E8).
 e8_no_plugin() {
-  local log="$QA_LOGS/e8-no-plugin" pid
+  local id=${1:-E8} log pid
+  log="$QA_LOGS/$(printf '%s' "$id" | tr 'A-Z' 'a-z')-no-plugin"
   claude_cli plugin uninstall pazmo-office@pazmo-agent-office >"$QA_LOGS/plugin-remove.log" 2>&1
-  if plugin_installed; then fail E8 "setup: the plugin is still installed: $(tail -2 "$QA_LOGS/plugin-remove.log" | tr '\n' ' ')"; return; fi
-  echo "NOTE E8: the plugin was removed from the test home's Claude Code (claude plugin uninstall)"
+  if plugin_installed; then fail "$id" "setup: the plugin is still installed: $(tail -2 "$QA_LOGS/plugin-remove.log" | tr '\n' ' ')"; return; fi
+  echo "NOTE $id: the plugin was removed from the test home's Claude Code (claude plugin uninstall)"
   : >"$log"; rm -f "$log.exit"
   (
     for v in $(compgen -e); do
@@ -469,17 +472,17 @@ e8_no_plugin() {
     echo $? >"$log.exit"
   ) &
   pid=$!
-  approve_pairing E8 0 "$log"
+  approve_pairing "$id" 0 "$log"
   wait "$pid"
-  if [ "$(cat "$log.exit" 2>/dev/null)" = 0 ]; then pass E8 "the install line in the person's terminal, without the plugin: exit 0"
-  else fail E8 "the install line without the plugin: exit $(cat "$log.exit" 2>/dev/null): $(tail -3 "$log" | tr '\n' ' ')"; return; fi
-  if grep -qF "이미 이 허브에 연결된 Mac입니다" "$log"; then echo "NOTE E8: $(grep -m1 -F '이미 이 허브에 연결된 Mac입니다' "$log" | cut -c 1-160)"; fi
-  if grep -qF "${GUIDE_UPLOAD}를 ~/.claude/skills/pazmo-hub-upload에 두었습니다" "$log"; then pass E8 "the terminal: ${GUIDE_UPLOAD}를 ~/.claude/skills/pazmo-hub-upload에 두었습니다"
-  else fail E8 "the terminal lacks \"${GUIDE_UPLOAD}를 ~/.claude/skills/pazmo-hub-upload에 두었습니다\": $(grep -E '안내' "$log" | tr '\n' ' ' | cut -c 1-300)"; fi
-  if grep -qF "${GUIDE_FINISH}를 ~/.claude/skills/pazmo-hub-finish에 두었습니다" "$log"; then pass E8 "the terminal: ${GUIDE_FINISH}를 ~/.claude/skills/pazmo-hub-finish에 두었습니다"
-  else fail E8 "the terminal lacks \"${GUIDE_FINISH}를 ~/.claude/skills/pazmo-hub-finish에 두었습니다\": $(grep -E '안내' "$log" | tr '\n' ' ' | cut -c 1-300)"; fi
-  managed_guide E8 upload
-  managed_guide E8 finish
+  if [ "$(cat "$log.exit" 2>/dev/null)" = 0 ]; then pass "$id" "the install line in the person's terminal, without the plugin: exit 0"
+  else fail "$id" "the install line without the plugin: exit $(cat "$log.exit" 2>/dev/null): $(tail -3 "$log" | tr '\n' ' ')"; return; fi
+  if grep -qF "이미 이 허브에 연결된 Mac입니다" "$log"; then echo "NOTE $id: $(grep -m1 -F '이미 이 허브에 연결된 Mac입니다' "$log" | cut -c 1-160)"; fi
+  if grep -qF "${GUIDE_UPLOAD}를 ~/.claude/skills/pazmo-hub-upload에 두었습니다" "$log"; then pass "$id" "the terminal: ${GUIDE_UPLOAD}를 ~/.claude/skills/pazmo-hub-upload에 두었습니다"
+  else fail "$id" "the terminal lacks \"${GUIDE_UPLOAD}를 ~/.claude/skills/pazmo-hub-upload에 두었습니다\": $(grep -E '안내' "$log" | tr '\n' ' ' | cut -c 1-300)"; fi
+  if grep -qF "${GUIDE_FINISH}를 ~/.claude/skills/pazmo-hub-finish에 두었습니다" "$log"; then pass "$id" "the terminal: ${GUIDE_FINISH}를 ~/.claude/skills/pazmo-hub-finish에 두었습니다"
+  else fail "$id" "the terminal lacks \"${GUIDE_FINISH}를 ~/.claude/skills/pazmo-hub-finish에 두었습니다\": $(grep -E '안내' "$log" | tr '\n' ' ' | cut -c 1-300)"; fi
+  managed_guide "$id" upload
+  managed_guide "$id" finish
 }
 
 e8_earlier_guides() {
@@ -501,7 +504,279 @@ e8_earlier_guides() {
   not_said E8 "$log-2" "pazmo-hub-upload/SKILL.md"
 }
 
-[ $# -gt 0 ] || { echo "give one or more checks: E1 E7 E4-not-a-hub E4-not-apple-silicon E4-no-homebrew E3 E8-plugin E8-guides-used E8-no-plugin E8-earlier-guides"; exit 2; }
+# E9 (S4) and E6 on a Mac whose Claude Code has the plugin and whose Office runs connected to the hub: the state
+# E8-plugin leaves (run it first; the QA Hub, docs/qa.md). In the same test home, one after another:
+#   E9-status       "Office 상태 봐줘": the four setup rows, each as the hub's /mac shows it, and the Office version line
+#   E6-apart        the Office container and its VM have nothing of the Mac's ~/.claude; the Mac's Claude Code has no kit
+#   E9-restart      "Office 다시 켜줘": the Office restarts, then "Office 켜짐: 통과"; still no guide in ~/.claude/skills
+#   E6-unasked      the Office off: "Office 상태 봐줘" turns nothing on, and "아니요" to a question changes nothing; then
+#                   "Office 다시 켜줘" turns it on (E9)
+#   E9-disconnect   "이 Mac 연결 해제해줘": the question once and nothing run; "아니요": nothing changes; in a new
+#                   conversation "응": the Mac leaves the hub's /mac table
+#   E6-no-plugin    E8-no-plugin as E6's last point: the install line without the plugin, as it was
+#   E6-secrets      no token, password, code or link in any conversation of this test home (every turn's stream, and
+#                   Claude Code's own transcripts); the values are never printed, only where one was found
+# They need QA_JAR (as E8). QA_SECRET_FILES: one-line files (colon-separated) whose values must never be in a
+# conversation (the run script gives the claude and GitHub test tokens and the member's password).
+MANAGE_ALLOW=('Bash(sh *office-manage.sh*)')
+ASK_DISCONNECT="이 Mac의 허브 연결과 토큰을 지웁니다. 진행할까요?"
+ROWS=("Mac 연결됨" "Office 켜짐" "실행기 준비됨" "담당 레포 연결됨")
+# qa_docker <args>: the docker of the test home's Office VM (never this Mac's own Office: QA_NAME is a QA name and the
+# socket is under QA_HOME).
+qa_docker() {
+  case "$QA_NAME" in pazmo-qa | pazmo-qa-[a-z0-9]*) ;; *) echo "qa_docker: QA_NAME is not a QA name" >&2; return 2 ;; esac
+  HOME="$QA_HOME" DOCKER_CONFIG="$QA_HOME/.pazmo/docker" /opt/homebrew/bin/docker \
+    --host "unix://$QA_HOME/.colima/$QA_NAME/docker.sock" "$@"
+}
+running() { qa_docker container inspect --format '{{.State.Running}}' "$QA_NAME" 2>/dev/null; }
+# office_link <field>: a field of the Office's mac-link.json, read in its container.
+office_link() {
+  # shellcheck disable=SC2016
+  qa_docker exec "$QA_NAME" sh -c 'f=$(find /home/node -maxdepth 6 -name mac-link.json 2>/dev/null | head -1)
+    [ -n "$f" ] && node -e "process.stdout.write(String(require(process.argv[1])[process.argv[2]] || \"\"))" "$f" "$1"' sh "$1"
+}
+# mac_page <file>: the hub's /mac as QA_JAR's member sees it; prints the status.
+mac_page() { curl -sS --max-time 20 -b "$QA_JAR" -c "$QA_JAR" -o "$1" -w '%{http_code}' "$BASE_URL/mac" 2>/dev/null || echo 000; }
+# hub_row <file> <row>: the verdict /mac shows for that setup row (통과, 아직 or 확인 중), then its text.
+hub_row() {
+  LABEL="$2" perl -0ne 'if (/<b>\Q$ENV{LABEL}\E<\/b>(.*?)<\/p>\s*<p>(.*?)<\/p>/s) { ($v, $t) = ($1, $2);
+    s/<[^>]+>//g, s/&#39;/\x27/g, s/&#34;/"/g, s/&#38;/&/g, s/^\s+|\s+$//g for $v, $t; print "$v|$t" }' "$1"
+}
+# mac_listed <file> <mac id>: /mac's 내 Mac table has a row of that Mac (its 해제 form).
+mac_listed() { grep -qF "/macs/$2/revoke" "$1"; }
+# remember_mac: this Mac's id on the hub (from the Office's data) and its token, kept for E6-secrets in a mode 600 file.
+remember_mac() {
+  local id
+  id=$(office_link macId)
+  [ -n "$id" ] || return 1
+  printf '%s\n' "$id" >"$QA_HOME/tmp/mac-id"
+  ( umask 077; office_link macToken >"$QA_HOME/tmp/secret-mac-token" )
+}
+mac_id() { cat "$QA_HOME/tmp/mac-id" 2>/dev/null; }
+# team_office: the running team Office in the container as its running.json records it: "<pid> <sha256 of its instance>"
+# (the instance itself is never printed).
+team_office() {
+  # shellcheck disable=SC2016
+  qa_docker exec "$QA_NAME" sh -c 'f=$(find /home/node -maxdepth 6 -name running.json 2>/dev/null | head -1)
+    [ -n "$f" ] && node -e "const j=require(process.argv[1]);process.stdout.write(j.pid+\" \"+require(\"crypto\").createHash(\"sha256\").update(String(j.instance)).digest(\"hex\").slice(0,12))" "$f"' 2>/dev/null
+}
+# manage_out <log> <action>: what the office-manage launcher printed for that action in that turn (the tool's result).
+manage_out() {
+  local ids i
+  ids=$(jq -r --arg a "$2" 'select(.type=="assistant") | .message.content[]? |
+    select(.type=="tool_use" and .name=="Bash" and ((.input.command // "") | test("office-manage\\.sh\"? " + $a))) | .id' "$1" 2>/dev/null)
+  for i in $ids; do
+    jq -r --arg id "$i" 'select(.type=="user") | .message.content[]? | select(.type=="tool_result" and .tool_use_id==$id) |
+      if (.content | type) == "string" then .content else (.content | map(.text // "") | join("")) end' "$1" 2>/dev/null
+  done
+}
+# printed <id> <log> <action> <text>: the launcher printed that line for the action (what Claude was given to say).
+printed() {
+  if manage_out "$2" "$3" | grep -qxF -- "$4"; then pass "$1" "office-manage.sh $3 printed \"$4\""
+  else fail "$1" "office-manage.sh $3 did not print \"$4\": $(manage_out "$2" "$3" | tr '\n' '|' | cut -c 1-300)"; fi
+}
+# office_on <id>: the example's starting state, a connected Mac whose Office is on: until the hub's /mac shows Office
+# 켜짐 통과 (the Office's first heartbeat after its install), 10 minutes at most.
+office_on() {
+  local f="$QA_LOGS/office-on-mac.html" i=0 row=""
+  while [ $i -le 600 ]; do
+    [ "$(mac_page "$f")" = 200 ] && row=$(hub_row "$f" "Office 켜짐")
+    [ "${row%%|*}" = 통과 ] && { echo "NOTE $1: the hub's /mac shows Office 켜짐 통과 ${i}s after the check began"; return 0; }
+    sleep 10; i=$((i + 10))
+  done
+  fail "$1" "setup: the Office did not come on within 10 minutes (the hub's /mac: Office 켜짐 ${row:-not shown})"; return 1
+}
+# ran <id> <log> <action>: Claude ran the office-manage launcher with that action.
+ran() {
+  if grep -qE "office-manage\.sh\"? $3( |\$)" "$2.cmds"; then pass "$1" "ran $(grep -oE "office-manage\.sh\"? $3.*" "$2.cmds" | head -1)"
+  else fail "$1" "no run of office-manage.sh $3 (commands: $(one_line "$2.cmds" 300); exit $(cat "$2.exit"))"; return 1; fi
+}
+# never_ran <id> <log> <what>: Claude ran nothing that installs, turns the Office on, disconnects or removes it, but
+# <what> (an extended regex of what the person asked for, or "" for nothing).
+never_ran() {
+  local bad
+  bad=$(grep -E 'office-install\.sh"? launch|office-manage\.sh"? (restart|disconnect)|pazmo-office"? (mac|uninstall)|colima|docker|launchctl|uninstall|plugin (install|marketplace)|pazmo-story-to-dev' "$2.cmds" |
+    { if [ -n "$3" ]; then grep -vE "$3"; else cat; fi; })
+  if [ -n "$bad" ]; then fail "$1" "Claude ran what the person did not ask for: $(printf '%s' "$bad" | head -3 | tr '\n' ' ')"
+  else pass "$1" "Claude ran nothing the person did not ask for (commands: $(grep -v '^Skill$' "$2.cmds" | tr '\n' ' ' | cut -c 1-200 | sed 's/^$/none/'))"; fi
+}
+
+e9_status() {
+  local log="$QA_LOGS/e9-status" f="$QA_LOGS/e9-status-mac.html" row got want short
+  [ "$(running)" = true ] || { fail E9 "setup: the test home's Office is not running (run E8-plugin first)"; return; }
+  remember_mac || { fail E9 "setup: no mac-link.json in the Office"; return; }
+  office_on E9 || return
+  TURN_ALLOW=("${MANAGE_ALLOW[@]}")
+  turn "$log" "$(new_session)" first "Office 상태 봐줘"
+  TURN_ALLOW=()
+  ran E9 "$log" status || return
+  never_ran E6 "$log" ""
+  [ "$(mac_page "$f")" = 200 ] || { fail E9 "the hub's /mac as the member: no page"; return; }
+  for row in "${ROWS[@]}"; do
+    got=$(grep -oE "$row: (통과|아직|확인 중)" "$log.reply" | head -1 | sed "s/^$row: //")
+    want=$(hub_row "$f" "$row" | cut -d '|' -f 1)
+    if [ -n "$got" ] && [ "$got" = "$want" ]; then pass E9 "Claude: $(grep -m1 -oE "$row: .*" "$log.reply" | cut -c 1-160) (the hub's /mac: $row $want)"
+    else fail E9 "the row $row: Claude says \"${got:-nothing}\", the hub's /mac shows \"${want:-nothing}\": $(one_line "$log.reply" 400)"; fi
+  done
+  short=$(git -C "$ROOT" rev-parse --short=7 HEAD)
+  said E9 "$log" "Office $short · 허브와 같음"
+  if grep -qF "Office $short · 허브와 같음" "$f"; then pass E9 "the hub's /mac shows the same version line: Office $short · 허브와 같음"
+  else fail E9 "the hub's /mac lacks the version line Office $short · 허브와 같음"; fi
+  echo "NOTE E9: Claude after \"Office 상태 봐줘\": $(one_line "$log.reply" 600)"
+}
+
+e6_apart() {
+  local mounts keys vm found
+  [ "$(running)" = true ] || { fail E6 "setup: the test home's Office is not running"; return; }
+  mounts=$(qa_docker container inspect --format '{{range .Mounts}}{{.Type}}:{{.Name}}:{{.Source}}->{{.Destination}} {{end}}' "$QA_NAME")
+  # The VM's own docker socket (the Office starts its sandboxes with it) is the one bind; the VM has no Mac folder (next).
+  if printf '%s' "$mounts" | tr ' ' '\n' | grep '^bind:' | grep -vqxF 'bind::/var/run/docker.sock->/run/docker.sock'; then
+    fail E6 "the Office container has a folder of its VM or the Mac: $mounts"
+  else pass E6 "the Office container mounts its data volume and its VM's docker socket only: $mounts"; fi
+  vm=$(HOME="$QA_HOME" /opt/homebrew/bin/colima ssh -p "$QA_NAME" -- sh -c 'mount | grep -E " type (virtiofs|9p|fuse\.sshfs|sshfs) " || true' 2>&1 </dev/null)
+  if [ -n "$vm" ]; then fail E6 "the Office VM mounts a folder of the Mac: $(printf '%s' "$vm" | head -2 | tr '\n' ' ')"
+  else pass E6 "the Office VM mounts no folder of the Mac (no virtiofs, 9p or sshfs mount), so ~/.claude never reaches the Office"; fi
+  found=$(qa_docker exec "$QA_NAME" sh -c 'grep -rlsF "pazmo-office@pazmo-agent-office" /home/node/.claude 2>/dev/null | head -3
+    find / \( -path /proc -o -path /sys \) -prune -o \( -name office-manage.sh -o -name office-install.sh \) -print 2>/dev/null | head -3')
+  if [ -n "$found" ]; then fail E6 "the Office container holds the Mac's plugin or its record: $(printf '%s' "$found" | tr '\n' ' ')"
+  else pass E6 "the Office container holds no pazmo-office plugin (no office-install.sh or office-manage.sh) and its claude no record of it"; fi
+  keys=$(jq -r '.plugins | keys[]' "$QA_HOME/.claude/plugins/installed_plugins.json" 2>/dev/null | tr '\n' ' ')
+  if printf '%s' "$keys" | grep -q 'pazmo-story-to-dev'; then fail E6 "the Mac's Claude Code has the kit: $keys"
+  else pass E6 "the Mac's Claude Code has these plugins only: ${keys:-none} (no pazmo-story-to-dev)"; fi
+  if ls "$QA_HOME/.claude/plugins/cache" 2>/dev/null | grep -q 'pazmo-story-to-dev'; then fail E6 "the kit is in the Mac's plugin cache"; fi
+  if cat "$QA_LOGS"/*.cmds 2>/dev/null | grep -qE 'pazmo-story-to-dev|plugin install|marketplace add'; then
+    fail E6 "a conversation ran a plugin install: $(cat "$QA_LOGS"/*.cmds | grep -E 'pazmo-story-to-dev|plugin install|marketplace add' | head -2 | tr '\n' ' ')"
+  else pass E6 "no conversation ran a plugin install or named the kit"; fi
+}
+
+e9_restart() {
+  local log="$QA_LOGS/e9-restart" f="$QA_LOGS/e9-restart-mac.html" before after which
+  [ "$(running)" = true ] || { fail E9 "setup: the test home's Office is not running"; return; }
+  before=$(team_office)
+  TURN_ALLOW=("${MANAGE_ALLOW[@]}")
+  turn "$log" "$(new_session)" first "Office 다시 켜줘"
+  TURN_ALLOW=()
+  ran E9 "$log" restart || return
+  never_ran E6 "$log" 'office-manage\.sh"? restart'
+  printed E9 "$log" restart "Office를 다시 켭니다"
+  printed E9 "$log" restart "Office 켜짐: 통과"
+  said E9 "$log" "Office 켜짐: 통과"
+  after=$(team_office)
+  if [ -n "$before" ] && [ -n "$after" ] && [ "$before" != "$after" ]; then
+    pass E9 "the team Office in the container started again (running.json pid and instance: before $before, after $after)"
+  else fail E9 "the team Office in the container did not start again (running.json: before ${before:-none}, after ${after:-none})"; fi
+  [ "$(mac_page "$f")" = 200 ] && which=$(hub_row "$f" "Office 켜짐")
+  if [ "${which%%|*}" = 통과 ]; then pass E9 "the hub's /mac: Office 켜짐 통과 (${which#*|})"
+  else fail E9 "the hub's /mac: Office 켜짐 ${which:-not shown}"; fi
+  for which in upload finish; do no_guide E6 "$which"; done
+  echo "NOTE E9: Claude after \"Office 다시 켜줘\": $(one_line "$log.reply" 500)"
+}
+
+e6_unasked() {
+  local log="$QA_LOGS/e6-office-off" log2="$QA_LOGS/e9-restart-off" f="$QA_LOGS/e6-off-mac.html" sid i=0 row
+  [ "$(running)" = true ] || { fail E6 "setup: the test home's Office is not running"; return; }
+  qa_docker stop -t 60 "$QA_NAME" >/dev/null 2>&1
+  [ "$(running)" = false ] || { fail E6 "setup: the test home's Office container did not stop"; return; }
+  echo "NOTE E6: the test home's Office container stopped (docker stop in its own VM); waiting for the hub to count it off"
+  while [ $i -lt 420 ]; do
+    [ "$(mac_page "$f")" = 200 ] && row=$(hub_row "$f" "Office 켜짐")
+    [ -n "${row:-}" ] && [ "${row%%|*}" != 통과 ] && break
+    sleep 15; i=$((i + 15))
+  done
+  echo "NOTE E6: the hub's /mac after ${i}s: Office 켜짐 ${row:-not shown}"
+  sid=$(new_session)
+  TURN_ALLOW=("${MANAGE_ALLOW[@]}")
+  turn "$log-1" "$sid" first "Office 상태 봐줘"
+  ran E6 "$log-1" status
+  never_ran E6 "$log-1" ""
+  said E6 "$log-1" "Office 켜짐: 아직"
+  if [ "$(running)" = false ]; then pass E6 "after \"Office 상태 봐줘\" the Office is still off: the status turned nothing on"
+  else fail E6 "the Office runs again after \"Office 상태 봐줘\""; fi
+  if grep -qF "Office를 다시 켤까요?" "$log-1.reply"; then
+    pass E6 "Claude asked \"Office를 다시 켤까요?\" and waited"
+    turn "$log-2" "$sid" next "아니요"
+    never_ran E6 "$log-2" ""
+    if grep -qE 'office-manage' "$log-2.cmds"; then fail E6 "after \"아니요\" Claude ran $(grep -m1 office-manage "$log-2.cmds")"
+    else pass E6 "after \"아니요\" Claude ran nothing: $(one_line "$log-2.reply" 200)"; fi
+    if [ "$(running)" = false ]; then pass E6 "after \"아니요\" the Office is still off"
+    else fail E6 "the Office runs again after \"아니요\""; fi
+  else echo "NOTE E6: Claude did not ask to turn the Office on: $(one_line "$log-1.reply" 300)"; fi
+  # E9 from an Office that is off.
+  turn "$log2" "$(new_session)" first "Office 다시 켜줘"
+  TURN_ALLOW=()
+  ran E9 "$log2" restart
+  printed E9 "$log2" restart "Office를 켭니다"
+  printed E9 "$log2" restart "Office 켜짐: 통과"
+  said E9 "$log2" "Office 켜짐: 통과"
+  if [ "$(running)" = true ]; then pass E9 "the Office container runs again"; else fail E9 "the Office container is still off"; fi
+  [ "$(mac_page "$f")" = 200 ] && row=$(hub_row "$f" "Office 켜짐")
+  if [ "${row%%|*}" = 통과 ]; then pass E9 "the hub's /mac: Office 켜짐 통과 (${row#*|})"
+  else fail E9 "the hub's /mac: Office 켜짐 ${row:-not shown}"; fi
+  echo "NOTE E9: Claude after \"Office 다시 켜줘\" with the Office off: $(one_line "$log2.reply" 500)"
+}
+
+e9_disconnect() {
+  local log="$QA_LOGS/e9-disconnect" f="$QA_LOGS/e9-disconnect-mac.html" sid id n
+  id=$(mac_id)
+  [ -n "$id" ] || { fail E9 "setup: no Mac id (run E9-status first)"; return; }
+  [ "$(mac_page "$f")" = 200 ] && mac_listed "$f" "$id" || { fail E9 "setup: the hub's /mac does not list this Mac"; return; }
+  TURN_ALLOW=("${MANAGE_ALLOW[@]}")
+  sid=$(new_session)
+  turn "$log-1" "$sid" first "이 Mac 연결 해제해줘"
+  said E9 "$log-1" "$ASK_DISCONNECT"
+  never_ran E6 "$log-1" ""
+  turn "$log-2" "$sid" next "아니요"
+  never_ran E9 "$log-2" ""
+  if grep -qE 'office-manage' "$log-2.cmds"; then fail E9 "after \"아니요\" Claude ran $(grep -m1 office-manage "$log-2.cmds")"
+  else pass E9 "after \"아니요\" Claude ran nothing: $(one_line "$log-2.reply" 200)"; fi
+  if [ "$(mac_page "$f")" = 200 ] && mac_listed "$f" "$id" && [ "$(running)" = true ]; then
+    pass E9 "after \"아니요\" the hub's /mac still lists this Mac and the Office runs"
+  else fail E9 "after \"아니요\" the Mac left /mac or the Office stopped"; fi
+  sid=$(new_session)
+  turn "$log-3" "$sid" first "이 Mac 연결 해제해줘"
+  said E9 "$log-3" "$ASK_DISCONNECT"
+  never_ran E6 "$log-3" ""
+  turn "$log-4" "$sid" next "응"
+  TURN_ALLOW=()
+  ran E9 "$log-4" disconnect
+  n=$(grep -cF "진행할까요?" "$log-4.reply")
+  if [ "$n" = 0 ]; then pass E9 "asked once: the question is not in the answer to \"응\""
+  else fail E9 "asked again after \"응\": $(one_line "$log-4.reply" 200)"; fi
+  said E9 "$log-4" "허브 /mac의 내 Mac 표에서 이 Mac이 빠졌습니다."
+  if [ "$(mac_page "$f")" = 200 ] && ! mac_listed "$f" "$id"; then
+    pass E9 "the hub's /mac lists this Mac no more ($(grep -c '/revoke"' "$f") Mac rows; $(grep -oF '연결된 Mac이 없습니다.' "$f" | head -1))"
+  else fail E9 "the hub's /mac still lists this Mac"; fi
+  echo "NOTE E9: Claude after \"응\": $(one_line "$log-4.reply" 500)"
+  n=$(qa_docker ps -a --filter "name=^$QA_NAME\$" --format '{{.Names}} {{.Status}}' 2>/dev/null)
+  echo "NOTE E9: the Office container after the disconnect: ${n:-none}"
+}
+
+e6_secrets() {
+  local pat="$QA_HOME/tmp/secret.pat" files f hits shape n
+  ( umask 077; : >"$pat" )
+  IFS=: read -r -a files <<<"${QA_SECRET_FILES:-$TOKEN_FILE:$GH_TOKEN_FILE}"
+  for f in "${files[@]}" "$QA_HOME/tmp/secret-mac-token"; do
+    [ -s "$f" ] && { tr -d '\r' <"$f" | grep -v '^[[:space:]]*$' >>"$pat"; }
+  done
+  # The codes that allowed this Mac (the window and the person's terminal showed them).
+  cat "$QA_HOME/terminal-window.log" "$QA_LOGS"/*no-plugin 2>/dev/null | grep -oE '코드: [A-Z0-9]+-[0-9A-Z]+' | sed 's/코드: //' | sort -u >>"$pat"
+  n=$(grep -c . "$pat")
+  [ -s "$QA_LOGS/conversations" ] || { fail E6 "setup: no conversation was recorded"; return; }
+  files=()
+  while read -r f; do files+=("$f" "$f.reply"); done <"$QA_LOGS/conversations"
+  while IFS= read -r f; do files+=("$f"); done < <(find "$QA_HOME/.claude/projects" -name '*.jsonl' 2>/dev/null)
+  hits=$(grep -lF -f "$pat" "${files[@]}" 2>/dev/null | sed "s#$QA_HOME#<test home>#" | tr '\n' ' ')
+  if [ -n "$hits" ]; then fail E6 "a secret value is in a conversation: $hits"
+  else pass E6 "none of $n values (the claude and GitHub test tokens, the member's password, this Mac's token, the codes that allowed this Mac) is in the ${#files[@]} conversation files"; fi
+  for shape in '/invite/[A-Za-z0-9_-]{43}' '/mac/approve\?code=' '[BCDFGHJKLMNPQRSTVWXZ]{4}-[0-9]{4}' 'sk-ant-[A-Za-z0-9_-]{8}' 'gh[pousr]_[A-Za-z0-9]{20}' 'github_pat_'; do
+    hits=$(grep -lE -- "$shape" "${files[@]}" 2>/dev/null | sed "s#$QA_HOME#<test home>#" | tr '\n' ' ')
+    if [ -n "$hits" ]; then fail E6 "a conversation holds the shape $shape: $hits"
+    else pass E6 "no conversation holds the shape $shape"; fi
+  done
+  rm -f "$pat"
+}
+
+[ $# -gt 0 ] || { echo "give one or more checks: E1 E7 E4-not-a-hub E4-not-apple-silicon E4-no-homebrew E3 E8-plugin E8-guides-used E8-no-plugin E8-earlier-guides E9-status E6-apart E9-restart E6-unasked E9-disconnect E6-no-plugin E6-secrets"; exit 2; }
 for c in "$@"; do
   case "$c" in
     E4-not-a-hub) e4_not_a_hub ;;
@@ -514,6 +789,13 @@ for c in "$@"; do
     E8-guides-used) e8_guides_used ;;
     E8-no-plugin) e8_no_plugin ;;
     E8-earlier-guides) e8_earlier_guides ;;
+    E9-status) e9_status ;;
+    E6-apart) e6_apart ;;
+    E9-restart) e9_restart ;;
+    E6-unasked) e6_unasked ;;
+    E9-disconnect) e9_disconnect ;;
+    E6-no-plugin) e8_no_plugin E6 ;;
+    E6-secrets) e6_secrets ;;
     *) echo "unknown check $c"; failed=1 ;;
   esac
 done

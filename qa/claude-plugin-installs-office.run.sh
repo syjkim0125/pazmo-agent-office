@@ -15,6 +15,12 @@ set -u
 #   the member allowing the Mac, the plugin removed and the install line run again, then the plugin installed again
 #   after the person changed a guide. The test Mac stays on the hub as the member's (offline once its VM is deleted).
 #   About 40 minutes; real claude calls: six conversations and the runner check of each Office start.
+# --qa-hub <check>...: those checks instead of E8's, on the same QA Hub and test home, one after another. E9 and E6:
+#   bash qa/claude-plugin-installs-office.run.sh --qa-hub E8-plugin E9-status E6-apart E9-restart E6-unasked \
+#     E9-disconnect E6-no-plugin E6-secrets
+#   (E8-plugin makes their starting state: the plugin installed and E2's install through Claude; E9-disconnect ends the
+#   test Mac's connection, so the test Mac is not left on the hub. About 50 minutes; real claude calls: twelve
+#   conversations and the runner check of each Office start.)
 # Runs on this Mac only, never on the person's own home: a fresh short test home (Colima's sockets need a short path) with
 # the claude test token ~/.pazmo-probe/claude-token, the window stand-in scripts/qa-fake-terminal and its own Colima VM.
 #   1. this branch's hub in its company-certificate mode on 127.0.0.1 (no install line): E4-not-a-hub, E4-not-apple-silicon
@@ -173,6 +179,8 @@ fi
 # E8 on the QA Hub (--qa-hub, above).
 qa_hub_run() {
   local probe="$HOME/.pazmo-probe" secrets="${QA_SECRETS:-$HOME/.pazmo-probe/qa-secrets}" member="${QA_MEMBER:-qa-member2@example.test}" pw f
+  local -a checks=("$@")
+  [ ${#checks[@]} -gt 0 ] || checks=(E8-plugin E8-guides-used E8-no-plugin E8-earlier-guides)
   for f in qa-hub-url claude-token gh-token corp-ca.pem; do [ -s "$probe/$f" ] || { echo "Not run: $probe/$f is missing (docs/qa.md)"; return 2; }; done
   pw="$secrets/m2.pw"; [ -s "$pw" ] || pw="$secrets/member2.pw"
   [ -s "$pw" ] || { echo "Not run: $secrets needs m2.pw (docs/qa.md: recover-admin and a password-reset link when it is gone)"; return 2; }
@@ -200,14 +208,16 @@ qa_hub_run() {
   for f in user.name user.email; do v=$(cd / && git config --get "$f" 2>/dev/null) && [ -n "$v" ] && HOME="$QA_HOME" git config --global -- "$f" "$v"; done
   node scripts/qa-office-images.mjs --home "$QA_HOME" --name "$QA_NAME" --ca "$probe/corp-ca.pem" >"$T/qa-hub/images.log" 2>&1
   tail -1 "$T/qa-hub/images.log" | grep -q 'RESULT: OK' || { echo "Not run: test images: $(tail -1 "$T/qa-hub/images.log")"; return 2; }
-  echo "== $(date '+%T') E8 in $QA_HOME"
+  echo "== $(date '+%T') ${checks[*]} in $QA_HOME"
   BASE_URL="$HB" QA_HOME="$QA_HOME" QA_NAME="$QA_NAME" QA_JAR="$T/qa-hub/m.jar" QA_LOGS="${QA_KEEP_LOGS:-$QA_HOME/qa-logs}" \
-    bash qa/claude-plugin-installs-office.sh E8-plugin E8-guides-used E8-no-plugin E8-earlier-guides 2>&1 |
+    QA_SECRET_FILES="$probe/claude-token:$probe/gh-token:$pw" \
+    bash qa/claude-plugin-installs-office.sh "${checks[@]}" 2>&1 |
     sed -e "s#$HB#<QA 허브>#g" -e "s#${HB#https://}#<QA 허브>#g"
   return "${PIPESTATUS[0]}"
 }
 if [ "${1:-}" = "--qa-hub" ]; then
-  qa_hub_run; status=$?
+  shift
+  qa_hub_run "$@"; status=$?
   cleanup; trap - EXIT
   echo "Left running: none"
   exit $status
