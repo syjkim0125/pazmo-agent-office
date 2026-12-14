@@ -179,6 +179,14 @@ D21. Rounds count per share and are not reset: the third conflict fails the merg
 - To reverse: cheap
 - Kept true by: tests/hub-kit-plan-store.test.mjs "share-pool-distribution E8, E9"
 
+D22. The Office reports a conflict within what the Hub stores: the conflicting files in git's order with paths the Hub refuses (over 500 characters, control characters) left out, at most 200 (if none is left, the first made readable), and at most 200 base commits, newest first; it reads a Hub's 400 as "an older Hub" only when that Hub refuses the result's kind (`merged 또는 failed`), and any other refusal of the conflict report fails the merge with "충돌(<파일들>) 보고를 Hub가 받지 않았습니다: <이유>".   Status: proposed
+- Chosen: cap and filter on the Office; the older-Hub fallback only on the kind refusal.
+- Instead of: raise the Hub's limits (a conflict of thousands of files still refused); any 400 is an older Hub (a conflict of many files failed the merge as "충돌: …" instead of the kit fixing it).
+- Because: E7 (a conflict goes back to the kit); D10/D12 compatibility (an Office talking to a previous Hub still fails the merge as before, with GitHub's reason).
+- You would notice it is wrong if: a conflict of many files ends as "머지하지 못했습니다" instead of the E7 line, or the E7/E8 file list names a file the trial merge did not.
+- To reverse: cheap
+- Kept true by: tests/team-kit-lane.test.mjs "share-pool-distribution E7: a conflict of many files …", "conflictReport: …", "share-pool-distribution E8, E9, Unchanged"
+
 ## Flags
 
 F1. (T5) E8 tells the person "손으로 풀고 다시 하기를 누르세요", but 다시 하기 merges only at the accepted commit (`mergeKitPr`, `--match-head-commit <accepted>`), and the conflict rounds are not reset (D21). If the person fixes the conflict on the share branch or merges the PR on GitHub by hand, the next 다시 하기 still fails, so the hand-recovery path cannot finish.

@@ -148,6 +148,39 @@ export function kitConflictRequest(share: KitShareRecord): string {
   ].join("\n");
 }
 
+/** A path the Hub takes in a conflict report (kit-plan-store `conflictFiles`). */
+const hubPath = (p: string): boolean =>
+  p.length > 0 && p.length <= KIT_PLAN_LIMITS.conflictPathMax && !p.startsWith("/") && !p.split("/").includes("..") && !/[\u0000-\u001f]/.test(p);
+/**
+ * share-pool-distribution S3b: a trial merge's conflict as the Hub takes it (E7): the files it can store, in git's
+ * order, at most KIT_PLAN_LIMITS.conflictFilesMax (the kit's request names 50 of them anyway), and the base commits,
+ * newest first, at most conflictCommitsMax. When no path is one the Hub takes, the first is sent made readable, so
+ * the conflict still goes back to the kit rather than failing the merge. Null when there is no file at all.
+ */
+export function conflictReport(found: { files: readonly string[]; commits: readonly string[] }): { files: string[]; commits: string[] } | null {
+  const all = [...new Set(found.files.filter((f) => typeof f === "string" && f !== ""))];
+  if (!all.length) return null;
+  let files = all.filter(hubPath).slice(0, KIT_PLAN_LIMITS.conflictFilesMax);
+  if (!files.length) {
+    const shown = all[0]!
+      .replace(/[\u0000-\u001f]/g, "?")
+      .replace(/^\/+/, "")
+      .split("/")
+      .map((part) => (part === ".." ? "_" : part))
+      .join("/");
+    const cut = shown.length > KIT_PLAN_LIMITS.conflictPathMax ? `${shown.slice(0, KIT_PLAN_LIMITS.conflictPathMax - 1)}…` : shown;
+    files = [hubPath(cut) ? cut : "?"];
+  }
+  const commits = found.commits.filter((sha) => typeof sha === "string" && /^[0-9a-f]{40}$/.test(sha)).slice(0, KIT_PLAN_LIMITS.conflictCommitsMax);
+  return { files, commits };
+}
+/** The answer of a Hub of the previous version to a merge result of a kind it does not know (`conflict`). */
+const OLD_HUB_KIND = "merged 또는 failed";
+function kindRefused(error: unknown): boolean {
+  const { status, code, message } = (typeof error === "object" && error !== null ? error : {}) as Record<string, unknown>;
+  return status === 400 && code === "INVALID" && typeof message === "string" && message.includes(OLD_HUB_KIND);
+}
+
 /**
  * The kit's messages of a turn before its last that go to the Hub (S1a, kit-flow-followups D2): from the first, in
  * order, as many whole messages as fit the Hub's limits (KIT_PLAN_LIMITS.kitBeforeMax and kitBeforeBytes); the ones
@@ -208,7 +241,7 @@ type Held = {
   stalled: boolean;
 };
 type Job = { shareId: string; abort: AbortController; done: Promise<void> };
-type Pending = { leaseId: string; turn: number; report: KitShareReport; sends: number };
+type Pending = { lease: KitShareLease; report: KitShareReport; sends: number };
 
 const byNumber = (a: number | null, b: number | null): number => (a === b ? 0 : a === null ? 1 : b === null ? -1 : a - b);
 const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -331,7 +364,7 @@ export function createKitLane(c: KitLaneConfig): KitLane {
         if (heldBy(s.shareId, lease.leaseId)) held.delete(s.shareId);
         return false;
       }
-      pending.set(s.shareId, { leaseId: lease.leaseId, turn: s.turn, report, sends });
+      pending.set(s.shareId, { lease, report, sends });
       log(`team: ${name(s)}: its ${report.stage} report could not be sent (${describe(error)}); sending it again on a later tick`);
       return false;
     }
@@ -344,7 +377,9 @@ export function createKitLane(c: KitLaneConfig): KitLane {
   async function conflictOf(lane: KitLaneRepo, share: KitShareRecord, at: { branch: string; commit: string }, signal: AbortSignal) {
     if (!c.publish.conflict) return null;
     try {
-      return await c.publish.conflict(share, lane, at, signal);
+      const found = await c.publish.conflict(share, lane, at, signal);
+      // E7: within what the Hub takes, so a conflict of many files (or odd paths) still goes back to the kit.
+      return found ? conflictReport(found) : null;
     } catch (error) {
       if (!signal.aborted) log(`team: ${name(share)}: whether its merge conflicts could not be told (${detailOf(error).slice(0, 300)})`);
       return null;
@@ -387,9 +422,15 @@ export function createKitLane(c: KitLaneConfig): KitLane {
       try {
         fixing = (await lane.link.kitShareMerged(share.shareId, leaseId, result))?.fixing === true;
       } catch (error) {
-        // An older Hub refuses a conflict (400): the merge failed, as it would have said before.
         if (result.kind !== "conflict" || (error as { status?: unknown } | null)?.status !== 400) throw error;
-        result = { kind: "failed", reason: refused ?? reasonOf(MERGE_FAILED, `충돌: ${result.files.join(", ")}`) };
+        // A Hub of the previous version does not know the kind: the merge failed, as it would have said before.
+        // Any other refusal of a conflict (the report itself) fails it too, saying so, rather than looping each tick.
+        const files = result.files.slice(0, 10).join(", ") + (result.files.length > 10 ? ` 외 ${result.files.length - 10}개` : "");
+        if (kindRefused(error)) result = { kind: "failed", reason: refused ?? reasonOf(MERGE_FAILED, `충돌: ${files}`) };
+        else {
+          log(`team: ${name(share)}: the Hub refused its conflict report (${describe(error)}); the merge fails`);
+          result = { kind: "failed", reason: reasonOf(MERGE_FAILED, `충돌(${files}) 보고를 Hub가 받지 않았습니다: ${detailOf(error)}`) };
+        }
         await lane.link.kitShareMerged(share.shareId, leaseId, result);
       }
     } catch (error) {
@@ -409,6 +450,9 @@ export function createKitLane(c: KitLaneConfig): KitLane {
         h.work = "turn";
         h.stalled = false;
         log(`team: ${name(share)}: its merge conflicts with ${share.repo.baseBranch} (${result.files.slice(0, 5).join(", ")}); the kit merges it in its next turn`);
+      } else if (fixing) {
+        // The Hub gave it back to the kit, but this Office no longer holds that lease: a later tick takes it up again.
+        log(`team: ${name(share)}: its merge conflicts with ${share.repo.baseBranch}; the kit's fix is taken up again on a later tick`);
       } else {
         if (h) held.delete(share.shareId);
         log(`team: ${name(share)}: its merge still conflicts after the kit's fixes; it waits for the PL's retry`);
@@ -467,7 +511,7 @@ export function createKitLane(c: KitLaneConfig): KitLane {
       // S6c: the share may have gone to the repo's owner now while the turn ran; a branch pushed from here then would
       // be the old session's. A Hub that only did not answer is not that: the push goes on.
       try {
-        await lane.link.kitShareHeartbeat(s.shareId, lease.leaseId, true);
+        await heartbeat(lane, s.shareId, lease.leaseId);
       } catch (error) {
         if (lost(error)) {
           const h = heldBy(s.shareId, lease.leaseId);
@@ -489,11 +533,31 @@ export function createKitLane(c: KitLaneConfig): KitLane {
     await merge(lane, lease.leaseId, { ...s, stage: "accepted", commit: report.commit! }, signal, pushed);
   }
 
+  /** Each share's last heartbeat: the next one of that share goes only after it (D11). */
+  const beats = new Map<string, Promise<unknown>>();
+  /**
+   * A heartbeat of the share's lease, sent after the share's earlier ones have been answered, saying whether its job
+   * runs as it is when sent (D11): a beat made before a job started can never land after the job's own and say it
+   * does not run (E5).
+   */
+  function heartbeat(lane: KitLaneRepo, shareId: string, leaseId: string) {
+    const sent = (beats.get(shareId) ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(() => lane.link.kitShareHeartbeat(shareId, leaseId, job?.shareId === shareId));
+    beats.set(shareId, sent);
+    void sent
+      .catch(() => undefined)
+      .then(() => {
+        if (beats.get(shareId) === sent) beats.delete(shareId);
+      });
+    return sent;
+  }
+
   /** The share's lease, kept; whether it has Office work now. A lease the Hub no longer gives this Office is let go. */
   async function keep(h: Held): Promise<boolean> {
     try {
       // D11: whether its turn or merge runs now, so the Office's other shares say whose turn they wait behind (E5).
-      const r = await h.lane.link.kitShareHeartbeat(h.shareId, h.leaseId, job?.shareId === h.shareId);
+      const r = await heartbeat(h.lane, h.shareId, h.leaseId);
       h.turn = r.turn;
       h.work = r.work;
       return r.work !== "wait";
@@ -550,6 +614,22 @@ export function createKitLane(c: KitLaneConfig): KitLane {
       const lanes = c.lanes();
       // The PL has the turn on these: the heartbeat says when it comes back (asked only while nothing runs).
       if (!job) for (const h of [...held.values()]) if (!stopped && h.work === "wait") await keep(h);
+      // A turn's outcome the Hub did not hear goes again now, before another job starts and also while one runs: a
+      // Hub call, not a kit turn or merge (S1a), so the share's box moves on at the next tick (E5).
+      for (const [shareId, p] of [...pending]) {
+        if (stopped) return { ran: false };
+        if (job?.shareId === shareId) continue;
+        const h = heldBy(shareId, p.lease.leaseId);
+        if (!h || h.turn !== p.lease.share.turn) {
+          pending.delete(shareId);
+          continue;
+        }
+        // Through the repo's link as it is now; a repo not ready now keeps it for a later tick.
+        const lane = lanes.find((l) => l.repoId === h.lane.repoId);
+        if (!lane) continue;
+        h.lane = lane;
+        await post(lane, p.lease, p.report, p.sends + 1);
+      }
       // One more share per repo link and tick, up to the Hub's cap (D10), also while a job runs: a share behind
       // another's turn is this Office's, its wait shown on the plan page (E5), and taken up when the Office is free.
       const fresh = new Map<string, KitShareLease>();
@@ -589,10 +669,8 @@ export function createKitLane(c: KitLaneConfig): KitLane {
         const s = lease.share;
         const p = pending.get(s.shareId);
         if (p) {
-          if (p.leaseId === lease.leaseId && p.turn === s.turn && s.work === "turn") {
-            await post(mine.lane, lease, p.report, p.sends + 1);
-            return { ran: true };
-          }
+          // Sent again above and still not heard: no second turn for it; the Office's other shares go on.
+          if (p.lease.leaseId === lease.leaseId && p.lease.share.turn === s.turn && s.work === "turn") continue;
           pending.delete(s.shareId);
         }
         start(mine, lease);
