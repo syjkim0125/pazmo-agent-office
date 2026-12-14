@@ -4,7 +4,7 @@ import { HUB_MAC_PROTOCOL } from "./protocol.ts";
 import type { RateLimit } from "./rate-limit.ts";
 import { FORM_LIMIT, json, readBody, type LinkHandler } from "./server.ts";
 import { trackerRow } from "./setup.ts";
-import { HubError, type HubStore } from "./store.ts";
+import { HubError, type HubStore, type Member } from "./store.ts";
 import { TRACKER_KEY } from "./tracker-protocol.ts";
 import type { TrackerSettings } from "./tracker-store.ts";
 
@@ -41,6 +41,7 @@ const ROUTES: Record<string, readonly Method[]> = {
   "/api/mac/revoke": ["POST"],
   "/api/mac/tracker": ["GET"],
   "/api/mac/tracker-token": ["POST"],
+  "/api/mac/tracker-records": ["GET", "POST"],
 };
 const TOKEN_STATES = ["ok", "refused", "missing"] as const;
 
@@ -63,7 +64,10 @@ export function macApi(
     beat?: () => void;
     /** tracker-records-kit-plans T5: the Hub's 작업 기록 settings (the server an Office checks a token on, the token
      * states). Absent: the tracker routes are 404, as on a hub from before them, and /api/mac/setup has no tracker row. */
-    tracker?: Pick<TrackerSettings, "team" | "officeSettings" | "token" | "setTokenState" | "forgetToken">;
+    tracker?: Pick<TrackerSettings, "team" | "officeSettings" | "token" | "setTokenState" | "forgetToken" | "recordsOn" | "setRecords" | "guides">;
+    /** tracker-records-kit-plans T9: the Hub's projects (id and name), each with its 기록 안내 글 on
+     * `/api/mac/tracker-records`. Absent: none are listed. */
+    projects?: (member: Member) => { id: string; name: string }[];
   },
 ): LinkHandler {
   return async (req, res, url) => {
@@ -121,6 +125,32 @@ export function macApi(
     if (path === "/api/mac/tracker") {
       if (!o.tracker) return json(res, 404, { error: "NOT_FOUND", message: "찾을 수 없는 경로입니다." });
       return json(res, 200, { server: o.tracker.officeSettings(mac.member.id).server });
+    }
+    // tracker-records-kit-plans T9 (S7, E2): the member's own 작업 기록 switch, as the 작업 기록 연동 page's 내 설정
+    // shows it, with each project's 기록 안내 글 (read only, as every member reads them there) and the 작업 기록 연결됨
+    // row on a hub with a server. A POST turns the switch of this Mac's member, never anyone else's (the Mac token
+    // names the member); it is the same switch and the same 작업 기록 켜짐/꺼짐 event as the page's.
+    if (path === "/api/mac/tracker-records") {
+      const tracker = o.tracker;
+      if (!tracker) return json(res, 404, { error: "NOT_FOUND", message: "찾을 수 없는 경로입니다." });
+      const view = (m: NonNullable<typeof mac>) => {
+        const server = tracker.team().kind !== null;
+        const guides = tracker.guides();
+        return {
+          recordsOn: tracker.recordsOn(m.member.id),
+          server,
+          ...(server ? { tracker: trackerRow(tracker.token(m.member.id), store.macSetup(m, o.install?.() ?? null).rows) } : {}),
+          projects: (o.projects?.(m.member) ?? []).map((p) => ({ id: p.id, name: p.name, guide: guides.get(p.id)?.guide ?? null })),
+        };
+      };
+      if (req.method === "GET") return json(res, 200, view(mac));
+      const body = parse(await readBody(req, FORM_LIMIT));
+      // Checked again with no await before the change, as the routes below are.
+      mac = authorize();
+      if (!mac) return unauthorized();
+      if (typeof body.on !== "boolean") invalid("on은 true 또는 false여야 합니다.");
+      tracker.setRecords(mac.member, body.on as boolean);
+      return json(res, 200, { ok: true, ...view(mac) });
     }
     // Nothing to type-check, so no body is required: a Mac that posts nothing can still disconnect itself. Its Office
     // leaves with the member's tracker token (mac disconnect removes it): the Hub knows no token of theirs until another

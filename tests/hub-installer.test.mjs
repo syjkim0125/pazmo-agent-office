@@ -228,6 +228,8 @@ case "$name" in
           *" team plan --guide") printf -- '---\nname: pazmo-hub-upload\ndescription: test guide\n---\n# upload\n' ;;
           # What the Office printed for the Mac command's team plan that sends no words.
           *" container plan "*) if [ -n "\${FAKE_EXEC_OUT:-}" ]; then echo "$FAKE_EXEC_OUT"; fi ;;
+          # tracker-records-kit-plans T9: the Office's lines for tracker on|off|status|guide.
+          *" container tracker "*) if [ -n "\${FAKE_EXEC_OUT:-}" ]; then echo "$FAKE_EXEC_OUT"; fi ;;
         esac ;;
       "exec -i")
         # What the Office printed for the Mac command's team upload, finish or plan.
@@ -2921,5 +2923,40 @@ test("tracker-records-kit-plans T5, E9: tracker login refuses before sending any
     assert.equal(usage.code, 2, args.join(" "));
     assert.match(usage.stderr, /tracker login/);
     assert.deepEqual(w.calls(), [], "a command it does not know touches nothing");
+  }
+});
+
+test("tracker-records-kit-plans T9, S7, E2: tracker on, off, status and guide hand the action to the Office container and print what the Office printed; only guide takes --project, and an Office that is off is refused", async (t) => {
+  const w = await installed(t);
+  const INSPECT = "docker container inspect --format {{.State.Running}} pazmo-office";
+  const TRACKER = "docker exec pazmo-office pazmo-office container tracker";
+  for (const [args, said, call] of [
+    [["tracker", "on"], "작업 기록을 켰습니다.", `${TRACKER} on`],
+    [["tracker", "off"], "작업 기록을 껐습니다.\n이제 내 이름으로는 트래커에 아무것도 남지 않습니다.", `${TRACKER} off`],
+    [["tracker", "status"], "작업 기록 켜짐\n작업 기록 연결됨: alice", `${TRACKER} status`],
+    [["tracker", "guide"], "쿠폰 개편 기록 안내 글:\n기획은 프로젝트 ABC의 Story로", `${TRACKER} guide`],
+    [["tracker", "guide", "--project", "쿠폰 개편"], "쿠폰 개편 기록 안내 글:\n기획은 프로젝트 ABC의 Story로", `${TRACKER} guide --project 쿠폰 개편`],
+  ]) {
+    const r = await command(w, args, { ...ON, FAKE_EXEC_OUT: said });
+    assert.equal(r.code, 0, r.text);
+    assert.equal(r.stdout, `${said}\n`, args.join(" "));
+    assert.deepEqual(w.docker(), [INSPECT, call], args.join(" "));
+  }
+  const off = await command(w, ["tracker", "on"], { FAKE_STATES: "pazmo-office=false" });
+  assert.equal(off.code, 1);
+  assert.equal(JSON.parse(off.stderr.trim()).code, "OFFICE_OFF");
+  assert.deepEqual(w.docker(), [INSPECT], "nothing sent to an Office that is off");
+  for (const args of [
+    ["tracker", "on", "--project", "x"],
+    ["tracker", "status", "now"],
+    ["tracker", "guide", "--project"],
+    ["tracker", "guide", "--project", ""],
+    ["tracker", "guide", "--project", "a", "b"],
+    ["tracker", "guide", "x"],
+  ]) {
+    const usage = await command(w, args, ON);
+    assert.equal(usage.code, 2, args.join(" "));
+    assert.match(usage.stderr, /tracker on \| off \| status \| guide \[--project <프로젝트 이름 또는 id>\]/);
+    assert.deepEqual(w.calls(), [], `${args.join(" ")} touches nothing`);
   }
 });

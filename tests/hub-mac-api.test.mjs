@@ -695,3 +695,63 @@ test("tracker-records-kit-plans T5, E2, H4: a Mac token reads the Hub's tracker 
   assert.equal(tracker.tokenState(b.id), "unknown");
   assert.equal((await report({ state: "ok", user: "alice" })).status, 401);
 });
+
+test("tracker-records-kit-plans T9, S7, E2, E9: a Mac token reads and turns its own member's 작업 기록 switch, the same one as the 작업 기록 연동 page's, with each project's 기록 안내 글 read only; nobody else's switch moves", async (t) => {
+  const { mac, pair, board, admin, b, be, fe } = await seeded(t);
+  const { macToken } = await pair();
+  const tracker = board.tracker;
+  const IMAGE = `ghcr.io/team/tracker-mcp@sha256:${"a".repeat(64)}`;
+  const records = (method, body) => mac(method, "/api/mac/tracker-records", { token: macToken, ...(body ? { body } : {}) });
+  const coupons = board.createProject({ member: admin }, "쿠폰 개편", [{ repoId: be, baseBranch: "main" }]).projectId;
+  const pay = board.createProject({ member: admin }, "결제", [{ repoId: fe, baseBranch: "main" }]).projectId;
+
+  // Off by default, no server, no guide yet: the projects are listed with none.
+  let r = await records("GET");
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.json, { recordsOn: false, server: false, projects: [{ id: pay, name: "결제", guide: null }, { id: coupons, name: "쿠폰 개편", guide: null }] });
+
+  // On: the member's own switch, with the page's 작업 기록 켜짐 event; the admin's stays off.
+  r = await records("POST", { on: true });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.ok, true);
+  assert.equal(r.json.recordsOn, true);
+  assert.equal(tracker.recordsOn(b.id), true);
+  assert.equal(tracker.recordsOn(admin.id), false, "only the Mac's own member");
+  assert.deepEqual(tracker.events(b.id).map((e) => e.kind), ["records_on"]);
+  // The same again changes nothing and records no second event.
+  assert.equal((await records("POST", { on: true })).json.recordsOn, true);
+  assert.deepEqual(tracker.events(b.id).map((e) => e.kind), ["records_on"]);
+
+  // With a server and a guide: the 작업 기록 연결됨 row and the guide as the admin saved it (line ends kept).
+  tracker.save(admin, { server: IMAGE, settings: "", tokenName: "JIRA_PERSONAL_TOKEN", guides: { [coupons]: "기획은 프로젝트 ABC의 Story로\n상태: 할 일 → 진행 중 → 완료" } });
+  tracker.setTokenState(b.id, "ok", "alice");
+  r = await records("GET");
+  assert.deepEqual(r.json, {
+    recordsOn: true,
+    server: true,
+    tracker: { key: "tracker", label: "작업 기록 연결됨", state: "pass", text: "작업 기록 연결됨: alice" },
+    projects: [{ id: pay, name: "결제", guide: null }, { id: coupons, name: "쿠폰 개편", guide: "기획은 프로젝트 ABC의 Story로\n상태: 할 일 → 진행 중 → 완료" }],
+  });
+  assert.equal(JSON.stringify(r.json).includes("JIRA_PERSONAL_TOKEN"), false, "no server setting or token name on this route");
+
+  // Off again.
+  r = await records("POST", { on: false });
+  assert.equal(r.json.recordsOn, false);
+  assert.equal(tracker.recordsOn(b.id), false);
+  assert.deepEqual(tracker.events(b.id).map((e) => e.kind), ["records_off", "token_ok", "records_on"]);
+
+  // Only a boolean turns it; nothing else is coerced, and a refusal changes nothing.
+  for (const body of [{ on: "1" }, { on: 1 }, { on: null }, {}]) {
+    const res = await records("POST", body);
+    assert.equal(res.status, 400, JSON.stringify(body));
+    assert.equal(res.json.error, "INVALID");
+  }
+  assert.equal(tracker.recordsOn(b.id), false);
+  // A body naming another member still turns only the Mac's own member.
+  await records("POST", { on: true, memberId: admin.id });
+  assert.deepEqual([tracker.recordsOn(b.id), tracker.recordsOn(admin.id)], [true, false]);
+  assert.equal((await mac("GET", "/api/mac/tracker-records", { token: "x".repeat(43) })).status, 401);
+  assert.equal((await mac("POST", "/api/mac/tracker-records", { token: "x".repeat(43), body: { on: false } })).status, 401);
+  assert.equal(tracker.recordsOn(b.id), true);
+  assert.equal((await mac("PUT", "/api/mac/tracker-records", { token: macToken })).status, 405);
+});

@@ -33,6 +33,7 @@ import {
 import type { ContainerFiles } from "../runtime/container.ts";
 import { TRACKER_MODEL } from "../team/tracker-lane.ts";
 import { trackerLogin, type TrackerLoginResult } from "../team/tracker-token.ts";
+import { trackerSwitch, type TrackerSwitchAction } from "../team/tracker-switch.ts";
 
 /**
  * What the install line (src/hub/installer.ts) runs in the Office container (docs/stories/office-in-container.md, T4):
@@ -818,6 +819,19 @@ export async function containerTrackerLogin(o: { input?: Readable; say?: (line: 
     },
     say: o.say ?? ((line) => console.error(line)),
   });
+}
+
+/**
+ * `container tracker on|off|status|guide [--project <name or id>]` (tracker-records-kit-plans T9, S7, E2): what the
+ * Mac's `~/.pazmo/bin/pazmo-office tracker on|off|status|guide` runs in the Office container. The Hub is asked over this
+ * Mac's connection (`trackerSwitch`): the member's own 작업 기록 switch, its state, or the projects' 기록 안내 글.
+ */
+export async function containerTrackerSwitch(action: TrackerSwitchAction, o: { project?: string }): Promise<string[]> {
+  assertOfficeContainer();
+  const root = dataRoot();
+  // The Hub is called through the company certificate, as the Office calls it (D1).
+  prepareContainerCa();
+  return trackerSwitch(action, o, { link: () => readMacLink(root), client: (file) => macClient(file) });
 }
 
 /** `container ca|claude-login|gh-login|mac-link|git-identity|disconnect|uninstall` in the Office image. */

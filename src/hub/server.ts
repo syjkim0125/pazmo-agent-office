@@ -2,7 +2,7 @@ import { createServer } from "node:https";
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { AddressInfo } from "node:net";
-import { HubError, type HubStore } from "./store.ts";
+import { HubError, type HubStore, type Member } from "./store.ts";
 import type { HubTls } from "./tls.ts";
 import * as page from "./pages.ts";
 import * as storyPages from "./story-pages.ts";
@@ -194,6 +194,7 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
     install: installLine,
     ...(kitBoard ? { beat: () => kitBoard.assignWaiting() } : {}),
     ...(c.board ? { tracker: c.board.tracker } : {}),
+    ...(c.board ? { projects: (member: Member) => c.board!.projects({ member }).map((p) => ({ id: p.id, name: p.name })) } : {}),
   });
   /** hub-setup-first: a hub that installs a Mac in one line holds a member at /mac until they pass the setup check. A hub
    * on its own certificate cannot pair a Mac, so it gates nobody. */

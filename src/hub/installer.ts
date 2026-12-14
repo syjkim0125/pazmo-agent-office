@@ -458,6 +458,11 @@ const MAC_COMMAND = `#!/bin/sh
 #     show it, or given on standard input from a pipe; never as an argument. The Office, which must be on, checks it with
 #     the hub's tracker MCP server and tells the hub, whose /mac row 작업 기록 연결됨 shows the result; it prints the
 #     result too, never the token.
+#   ~/.pazmo/bin/pazmo-office tracker on | off | status
+#   ~/.pazmo/bin/pazmo-office tracker guide [--project <name or id>]
+#     The member's own 작업 기록 switch on the hub, the same one as its 작업 기록 연동 page's: on and off turn it, status
+#     says it (and 작업 기록 연결됨 while it is on); guide prints the projects' 기록 안내 글 (only the one named with
+#     --project), read only. They run in the Office container, which must be on, on its hub connection; no token here.
 BREW="\${PAZMO_BREW_PREFIX:-/opt/homebrew}"
 PROFILE=__NAME__
 CONTAINER=__NAME__
@@ -486,6 +491,7 @@ usage() {
   echo "        ~/.pazmo/bin/pazmo-office team plan review --share <shareId> --turn <turn> --verdict accept|fix|redirect [--text <파일 또는 ->]" >&2
   echo "        ~/.pazmo/bin/pazmo-office team upload --guide | team finish --guide | team plan --guide" >&2
   echo "        ~/.pazmo/bin/pazmo-office tracker login" >&2
+  echo "        ~/.pazmo/bin/pazmo-office tracker on | off | status | guide [--project <프로젝트 이름 또는 id>]" >&2
   exit 2
 }
 
@@ -702,6 +708,26 @@ tracker_login() {
   return "$CODE"
 }
 
+# tracker on|off|status|guide (tracker-records-kit-plans T9, S7, E2): the member's own 작업 기록 switch and the
+# projects' 기록 안내 글, asked of the hub by the Office over this Mac's connection. Only guide takes --project.
+tracker_switch() {
+  ACTION="$1"
+  shift
+  PROJECT=""
+  if [ "$ACTION" = guide ] && [ "\${1:-}" = --project ]; then
+    if [ $# -ne 2 ] || [ -z "$2" ]; then usage; fi
+    PROJECT="$2"
+    shift 2
+  fi
+  if [ $# -ne 0 ]; then usage; fi
+  office_on
+  if [ -n "$PROJECT" ]; then
+    office_docker exec "$CONTAINER" pazmo-office container tracker guide --project "$PROJECT"
+  else
+    office_docker exec "$CONTAINER" pazmo-office container tracker "$ACTION"
+  fi
+}
+
 # mac status (claude-plugin-installs-office T1, D1): the hub's setup check for this Mac's member and the Office version
 # line, in the hub's own words. The hub is asked with this Mac's token, which only the Office's data holds: in the
 # Office container when it is on, else in a container of its own on that data from the Office's image (as mac
@@ -827,6 +853,13 @@ case "\${1:-}" in
       *) usage ;;
     esac
     exit ;;
+  tracker)
+    case "\${2:-}" in
+      on | off | status | guide)
+        shift
+        tracker_switch "$@"
+        exit ;;
+    esac ;;
 esac
 
 case "$*" in
