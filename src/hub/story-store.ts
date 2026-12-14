@@ -5,6 +5,7 @@ import { hashStory } from "../core/story-hash.ts";
 import { HubError, type Link, type Member } from "./store.ts";
 import { OLD_STORY_MESSAGE, OLD_WAY } from "./old-way.ts";
 import { taskColumn, type BoardColumn } from "./board.ts";
+import { TrackerSettings } from "./tracker-store.ts";
 import {
   HELD_AFTER_MS,
   LIMITS,
@@ -541,11 +542,14 @@ function decisionLinesOf(value: unknown): string[] {
 export class StoryBoard {
   #db: DatabaseSync;
   #now: () => number;
+  /** tracker-records-kit-plans T1: the Hub's 작업 기록 settings, on the same db (its guides are per project). */
+  readonly tracker: TrackerSettings;
   constructor(db: DatabaseSync, now: () => number = Date.now) {
     this.#db = db;
     this.#now = now;
     db.exec(SCHEMA);
     this.#migrate();
+    this.tracker = new TrackerSettings(db, now);
   }
   /**
    * Board column columns for hubs made before them; idempotent. A Task that already exists gets the time it was

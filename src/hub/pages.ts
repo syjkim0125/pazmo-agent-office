@@ -232,6 +232,9 @@ ol.kitshares{list-style:none;margin:0;padding:0;display:grid;grid-template-colum
 ol.kitmsgs{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:minmax(0,1fr);gap:10px}ol.kitmsgs>li{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;padding:12px 14px;border-radius:12px;background:var(--tray);min-width:0;margin:0}ol.kitmsgs>li.pl{background:var(--run-bg)}ol.kitmsgs>li.office summary{font-size:14px;color:var(--muted)}
 .kitwho{margin:0;font-size:13px;font-weight:700;color:var(--muted)}
 .kitdoc{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;min-width:0}.kitdoc h4{margin:0;font-size:15px;overflow-wrap:anywhere}
+/* tracker-records-kit-plans E1: the 작업 기록 연동 page. A one-value box grows with its text or its example, so neither is cut on a narrow screen. */
+textarea.fit{field-sizing:content}textarea.fit.long{min-height:7em}p.saved{padding:10px 12px;border-radius:8px;background:var(--done-bg);color:var(--done)}
+dl.readonly{margin:0;display:grid;grid-template-columns:minmax(0,1fr);gap:4px}dl.readonly dt{font-weight:700;margin-top:8px}dl.readonly dt:first-child{margin-top:0}dl.readonly dd{margin:0;min-width:0}
 /* U49: on a wide screen an ⓘ note opens beside its button where the browser can anchor it, centred otherwise. */
 @supports (position-area:bottom){@media (width > 860px){[popover].infobox{inset:auto;margin:0;margin-top:6px;position-area:bottom span-right;position-try-fallbacks:flip-inline,flip-block}}}`;
 export const csrfField = (csrf: string) => `<input type="hidden" name="csrf" value="${esc(csrf)}">`;
@@ -339,7 +342,7 @@ export const macLine = (b: MacBadge) => `<span class="mac ${macTone(b)}"><span c
 const macChip = (b: MacBadge) => `<a class="macchip ${macTone(b)}" href="/mac"><span class="dot" aria-hidden="true"></span><span class="long">내 Mac: ${esc(macBadgeLabel(b))}</span></a>`;
 /** The menu item for the page shown: the board for both boards and every Story, Task and plan page; the team page for itself. */
 function menuOf(path: string | undefined): string | null {
-  if (path === "/team") return "/team";
+  if (path === "/team" || path === "/tracker") return "/team";
   return path === "/" || path === "/board" || path === "/archive" || path === "/tasks" || /^\/(?:stories|tasks|plans)\//.test(path ?? "") ? "/" : null;
 }
 
@@ -694,6 +697,7 @@ export function teamPage(
     '<a href="/requests">요청 게시판</a>',
     '<a href="/start">내 Office 연결</a>',
     me.admin ? '<a href="/members">팀원·초대</a>' : "",
+    '<a href="/tracker">작업 기록 연동</a>',
     o.trust ? '<a href="/trust">인증서</a>' : "",
   ].filter(Boolean);
   return layout(

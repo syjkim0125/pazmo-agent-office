@@ -9,6 +9,7 @@ import * as storyPages from "./story-pages.ts";
 import * as planPages from "./plan-pages.ts";
 import * as kitPlanPages from "./kit-plan-pages.ts";
 import * as boardPages from "./board-pages.ts";
+import * as trackerPages from "./tracker-pages.ts";
 import { safePath } from "./paths.ts";
 import { COPY_SCRIPT } from "./copy-script.ts";
 import { LIVE_SCRIPT } from "./live-script.ts";
@@ -303,7 +304,8 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
     const token = cookie(req) as string;
     res.setHeader("set-cookie", `${COOKIE}=${token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${COOKIE_AGE}`);
     // The limit is chosen by the route before a byte is read; the Origin check above has already run.
-    const limit = c.board && (c.plans || c.kitPlans) && PLAN_FORMS.test(path) ? PLAN_FORM_LIMIT : FORM_LIMIT;
+    // The 작업 기록 연동 form carries a 기록 안내 글 per project, so it reads as much as a plan form.
+    const limit = c.board && (((c.plans || c.kitPlans) && PLAN_FORMS.test(path)) || path === "/tracker") ? PLAN_FORM_LIMIT : FORM_LIMIT;
     const form = post ? new URLSearchParams(await readBody(req, limit)) : new URLSearchParams();
     const f = (key: string) => form.get(key) ?? "";
     if (post && !same(f("csrf"), s.csrf)) throw new HubError("CSRF", 403, "화면을 새로 고친 뒤 다시 시도해주세요.");
@@ -351,6 +353,12 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
       ...(gated ? { gated: true } : {}),
     });
     const live = (): page.Chrome => ({ ...chrome(), live: true });
+    /** tracker-records-kit-plans E1: the 작업 기록 연동 page as the member sees it now. */
+    const trackerPage = (o: { saved?: boolean; error?: string; typed?: trackerPages.TrackerTyped } = {}) => {
+      const t = c.board!.tracker;
+      const v = { team: t.team(), guides: t.guides(), projects: c.board!.projects({ member: me }), recordsOn: t.recordsOn(me.id), switchedAt: t.switchedAt(me.id) };
+      return trackerPages.trackerPage(me, s.csrf, v, o, chrome());
+    };
     /** A kit plan's page as the viewer sees it now, with the PL's and each executor's Mac (E9). */
     const kitPage = (id: string, o: { changed: boolean; error?: string; kept?: kitPlanPages.KitKept }) => {
       const v = c.kitPlans!.plan({ member: me }, id);
@@ -442,6 +450,7 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
           };
           return html(res, 200, storyPages.home(me, s.csrf, work, o, { ...ch, live: true }));
         }
+        if (path === "/tracker") return html(res, 200, trackerPage({ saved: url.searchParams.get("saved") === "1" }));
         if (path === "/team") {
           const badges = c.store.macBadges(),
             current = board.currentTasks();
@@ -627,6 +636,26 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
     }
     if (c.board) {
       const board = c.board;
+      // tracker-records-kit-plans E1: the member's own 작업 기록 switch, and the admin's team settings (H7: the store refuses anyone else).
+      if (path === "/me/tracker-records") {
+        const on = f("on");
+        if (on !== "1" && on !== "0") throw new HubError("INVALID", 400, "켜기 또는 끄기를 골라주세요.");
+        board.tracker.setRecords(me, on === "1");
+        return redirect(res, "/tracker");
+      }
+      if (path === "/tracker") {
+        const guides: Record<string, string> = {};
+        for (const [key, value] of form) if (key.startsWith("guide-")) guides[key.slice("guide-".length)] = value;
+        const typed = { server: f("server"), settings: f("settings"), tokenName: f("tokenName"), guides };
+        try {
+          board.tracker.save(me, typed);
+        } catch (error) {
+          // A mistake in what was typed: the page with the reason and the form as typed, never lost.
+          if (!(error instanceof HubError && error.code === "INVALID")) throw error;
+          return html(res, 400, trackerPage({ error: error.message, typed }));
+        }
+        return redirect(res, "/tracker?saved=1");
+      }
       if (path === "/me/auto-work") {
         const on = f("on");
         if (on !== "1" && on !== "0") throw new HubError("INVALID", 400, "켜기 또는 끄기를 골라주세요.");

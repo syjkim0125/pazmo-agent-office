@@ -1,0 +1,83 @@
+/**
+ * tracker-records-kit-plans T1, E1: the 작업 기록 연동 page. Every member sees their own 작업 기록 switch and the team
+ * settings; only an admin gets the team form and its [저장] (H7), everyone else reads the same values. No script; every
+ * value goes through `esc`. The token is never asked for here (E9): the page names the Mac command that takes it.
+ */
+import { csrfField, esc, layout, lns, say, teamTime, type Chrome } from "./pages.ts";
+import type { Member } from "./store.ts";
+import type { ProjectView } from "./story-store.ts";
+import { TRACKER_LIMITS as L, TRACKER_LOGIN, type TrackerGuide, type TrackerTeam } from "./tracker-store.ts";
+
+/** E1: the grey examples of the empty fields, word for word. */
+export const TRACKER_PLACEHOLDERS = {
+  server: "예: ghcr.io/어느-팀/tracker-mcp@sha256:… 또는 https://mcp.도구.com/…",
+  settings: "예: JIRA_URL=https://jira.example.com",
+  tokenName: "예: JIRA_PERSONAL_TOKEN (주소로 붙는 서버는 비워 두면 Authorization 헤더로 넘깁니다)",
+  guide: "예) 기획은 프로젝트 ABC의 Story, 레포 몫은 그 Story의 Task로 만들어 주세요. 시작일은 Target start, 끝난 날은 Target end 칸에 적고, 작업 시간은 log work로 남겨 주세요. 상태 이름: 할 일 → 진행 중 → 완료",
+} as const;
+export const TRACKER_SAVED = "저장했습니다.";
+
+/** What the admin typed, given back with the reason when saving failed (the quality bar's 저장 실패: 입력 유지). */
+export type TrackerTyped = { server: string; settings: string; tokenName: string; guides: Record<string, string> };
+export type TrackerPageView = {
+  team: TrackerTeam;
+  guides: Map<string, TrackerGuide>;
+  projects: ProjectView[];
+  recordsOn: boolean;
+  switchedAt: number | null;
+};
+
+const settingsText = (team: TrackerTeam) => team.settings.map((s) => `${s.name}=${s.value}`).join("\n");
+const empty = '<span class="muted">비어 있음</span>';
+
+/** E1 내 설정: the member's own switch, pressed when on, and what it does. */
+function mine(csrf: string, v: TrackerPageView): string {
+  const on = v.recordsOn;
+  const sw = `<form class="inline" method="post" action="/me/tracker-records">${csrfField(csrf)}<input type="hidden" name="on" value="${on ? "0" : "1"}"><button class="switch" aria-pressed="${on}" aria-describedby="records-what"><span class="track" aria-hidden="true"></span><span>작업 기록 ${on ? "켜짐" : "꺼짐"}</span></button></form>`;
+  const what = on
+    ? "켜 두었습니다. 내 Office가 내가 시작한 기획과 내가 맡은 레포 몫을 트래커에 내 이름으로 기록합니다."
+    : "꺼 두었습니다. 내 이름으로는 트래커에 아무것도 남지 않습니다. 켜면 내 Office가 내가 시작한 기획과 내가 맡은 레포 몫을 트래커에 내 이름으로 기록합니다.";
+  const when = v.switchedAt === null ? "" : `<p class="muted">마지막으로 바꾼 때: ${esc(teamTime(v.switchedAt))}</p>`;
+  return `<section aria-labelledby="mine-title"><h2 id="mine-title">내 설정</h2><div class="row">${sw}</div><p id="records-what">${say(what)}</p>${when}<p>${lns(
+    "트래커 토큰은 허브에 넣지 않습니다.",
+    `Mac 터미널에서 <code>${esc(TRACKER_LOGIN)}</code>을 실행해 넣으면 내 Mac의 Office에만 남습니다.`,
+  )}</p></section>`;
+}
+
+/** The admin's form: the typed values when saving failed, the stored ones otherwise. */
+function teamForm(csrf: string, v: TrackerPageView, typed: TrackerTyped | undefined): string {
+  const value = typed ?? {
+    server: v.team.server,
+    settings: settingsText(v.team),
+    tokenName: v.team.tokenName,
+    guides: Object.fromEntries([...v.guides].map(([id, g]) => [id, g.guide])),
+  };
+  const P = TRACKER_PLACEHOLDERS;
+  const guides = v.projects.length
+    ? `<fieldset><legend>프로젝트마다 기록 안내 글</legend><p class="muted" id="guide-hint">${say(`기록용 claude가 이 글대로 트래커에 기록합니다. 어느 프로젝트의 이슈로, 어느 칸에, 어떤 상태 이름으로 남길지 적어주세요. 프로젝트마다 ${L.guide}자 이하입니다.`)}</p>${v.projects
+        .map((p) => `<label>${esc(p.name)} 기록 안내 글<textarea class="fit long" name="guide-${esc(p.id)}" rows="4" maxlength="${L.guide}" placeholder="${esc(P.guide)}" aria-describedby="guide-hint">${esc(value.guides[p.id] ?? "")}</textarea></label>`)
+        .join("")}</fieldset>`
+    : `<p class="muted">${say("아직 프로젝트가 없습니다. 프로젝트를 만들면 여기서 프로젝트마다 기록 안내 글을 넣습니다.")}</p>`;
+  return `<form method="post" action="/tracker">${csrfField(csrf)}<label>트래커 MCP 서버<textarea class="fit" name="server" rows="2" maxlength="${L.server}" placeholder="${esc(P.server)}" aria-describedby="server-hint" spellcheck="false" autocapitalize="off">${esc(value.server)}</textarea></label><p class="muted" id="server-hint">${say("sha256 다이제스트로 고정한 컨테이너 이미지나 https:// 주소 하나입니다. 비우면 모든 기록이 멈추고 일은 그대로 돕니다.")}</p><label>서버 설정 <span class="muted">(비밀이 아닌 값, 한 줄에 하나)</span><textarea class="fit" name="settings" rows="3" placeholder="${esc(P.settings)}" aria-describedby="settings-hint" spellcheck="false" autocapitalize="off">${esc(value.settings)}</textarea></label><p class="muted" id="settings-hint">${say("이름=값 형식입니다. 토큰·비밀번호는 넣지 마세요. 각자 Mac에서 넣습니다.")}</p><label>토큰을 넘길 이름<textarea class="fit" name="tokenName" rows="2" maxlength="${L.tokenName}" placeholder="${esc(P.tokenName)}" spellcheck="false" autocapitalize="off">${esc(value.tokenName)}</textarea></label>${guides}<button>저장</button></form>`;
+}
+
+/** Everyone else: the same values, read only, with no [저장]. */
+function teamRead(v: TrackerPageView): string {
+  const text = (t: string) => (t ? `<div class="kittext">${esc(t)}</div>` : empty);
+  const guides = v.projects.length
+    ? v.projects.map((p) => `<dt>${esc(p.name)} 기록 안내 글</dt><dd>${text(v.guides.get(p.id)?.guide ?? "")}</dd>`).join("")
+    : `<dt>프로젝트마다 기록 안내 글</dt><dd>${empty}</dd>`;
+  return `<p class="muted">팀 설정은 허브 관리자만 바꿀 수 있습니다.</p><dl class="readonly"><dt>트래커 MCP 서버</dt><dd>${text(v.team.server)}</dd><dt>서버 설정</dt><dd>${text(settingsText(v.team))}</dd><dt>토큰을 넘길 이름</dt><dd>${text(v.team.tokenName)}</dd>${guides}</dl>`;
+}
+
+/**
+ * E1: `saved` after the admin's [저장]; `error` and `typed` when it was refused (the reason, and the form as typed).
+ */
+export function trackerPage(me: Member, csrf: string, v: TrackerPageView, o: { saved?: boolean; error?: string; typed?: TrackerTyped }, chrome: Chrome = {}) {
+  const off = v.team.server === "" ? `<p>${say("트래커 MCP 서버가 비어 있어 지금은 아무도 기록하지 않습니다.")}</p>` : "";
+  const last = v.team.updatedAt !== null && v.team.updatedBy ? `<p class="muted">마지막 저장: ${esc(v.team.updatedBy.name)} · ${esc(teamTime(v.team.updatedAt))}</p>` : "";
+  const note = o.error ? `<p class="alert" role="alert">${say(o.error)}</p>` : o.saved ? `<p class="saved" role="status"><b>${TRACKER_SAVED}</b></p>` : "";
+  const team = `<section aria-labelledby="team-title"><h2 id="team-title">팀 설정</h2>${note}${off}${me.admin ? teamForm(csrf, v, o.typed) : teamRead(v)}${last}</section>`;
+  const head = `<section><h1>작업 기록 연동</h1><p>${say("작업 기록을 켠 사람의 Office가 kit 기획과 레포 몫을 팀이 쓰는 트래커에 기록합니다. 기록은 관리자가 정한 트래커 MCP 서버를 쓰는 기록용 claude가 프로젝트의 기록 안내 글대로 합니다.")}</p></section>`;
+  return layout("작업 기록 연동", me, `${head}${mine(csrf, v)}${team}`, chrome);
+}
