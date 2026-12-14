@@ -23,7 +23,7 @@
       "rounds": 0
     },
     "E6": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E7": {
@@ -35,7 +35,7 @@
       "rounds": 0
     },
     "E9": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     }
   },
@@ -62,7 +62,7 @@
         "E6",
         "Unchanged"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "518e222"
       ],
@@ -118,7 +118,7 @@
         "E6",
         "Unchanged"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "e612153"
       ],
@@ -131,11 +131,11 @@
         "E9",
         "E6"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "90d0894"
       ],
-      "note": null
+      "note": "QA (E6, E9): passed on the QA Hub running 367a227, 69 PASS. Not run: the Claude login code and GitHub one-time code part of E6 (QA uses token files, so no code is made). Seen: Claude rewords the launcher's first line (켭니다 → 켰습니다)."
     }
   ]
 }
