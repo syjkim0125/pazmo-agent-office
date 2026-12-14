@@ -94,3 +94,8 @@ D10. The tracker MCP container runs `docker run -i --rm --pull never --network b
 - Kept true by: tests/tracker-record.test.mjs "a token check starts the admin's image…", "a run that does not end in time…", "leftover tracker containers are removed by label"
 
 ## Flags
+
+F1. Company certificate for the tracker MCP container (from T3)
+- What: the Office starts the admin's tracker MCP image without the company root certificate. A tracker whose TLS certificate comes from the company CA (likely the company Jira) fails with a connection or certificate reason.
+- Options: (a) mount the Office's CA bundle read-only into the tracker container and set SSL_CERT_FILE, REQUESTS_CA_BUNDLE and NODE_EXTRA_CA_CERTS; (b) say on the 작업 기록 연동 page that the admin's image must carry the CA itself; (c) leave it.
+- Blocks: no task; blocks the final review's real record on a company-CA tracker.

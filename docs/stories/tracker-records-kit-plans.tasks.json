@@ -80,9 +80,11 @@
         "E5",
         "E9"
       ],
-      "status": "todo",
-      "commits": [],
-      "note": null
+      "status": "built",
+      "commits": [
+        "9a4f719"
+      ],
+      "note": "real-model record not run by the builder (claude usage limit); fake claude only"
     },
     {
       "id": "T4",
