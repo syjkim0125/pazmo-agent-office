@@ -150,8 +150,10 @@
       "serves": [
         "E6"
       ],
-      "status": "todo",
-      "commits": [],
+      "status": "built",
+      "commits": [
+        "18b197f"
+      ],
       "note": null
     },
     {
