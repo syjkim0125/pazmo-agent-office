@@ -25,7 +25,8 @@ runs in does not matter. Installing the Office, or installing it again, is the o
 ## Steps
 
 Say what the launcher printed, as it is: no rows, reasons, fixes or summaries of your own, and nothing after it but
-what a step below gives you to ask.
+what a step below gives you to ask. Give its lines one by one, each word for word, in its order: never join them into
+sentences of your own or change a word, an ending or a particle (the person compares them with the hub's /mac).
 
 1. **"Office 상태 봐줘"** (the Office's state, the setup check, its version): run
    `sh "${CLAUDE_PLUGIN_ROOT}/scripts/office-manage.sh" status`.
