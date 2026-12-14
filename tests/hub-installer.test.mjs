@@ -16,6 +16,7 @@ import { startHub } from "../src/hub/run.ts";
 import { installScript, macCommandFile, startScriptFile } from "../src/hub/installer.ts";
 import { launchAgentPath, launchAgentPlist } from "../src/team/launch-agent.ts";
 import { startTestHub } from "./hub-fixture.mjs";
+import { claudePlugin, PLUGIN_CASES } from "./claude-plugin-fixture.mjs";
 // The hubs these tests start never look for the kit on the network (hub-story-runs-on-kit D10).
 process.env.PAZMO_HUB_KIT_SOURCE = "off";
 
@@ -2587,4 +2588,95 @@ test("claude-plugin-installs-office T2, Unchanged: the window shows what the lin
     assert.deepEqual({ ...withRecord, record: undefined }, { ...without, record: undefined }, JSON.stringify(env));
     assert.deepEqual([withRecord.record, without.record], [true, false]);
   }
+});
+
+// ---- claude-plugin-installs-office T6 (E8, E6): where Claude Code's pazmo-office plugin carries the guides ----
+
+// osascript reads what Claude Code keeps (D12): macOS only.
+const DARWIN = process.platform === "darwin";
+const guideAsked = (which) => `docker exec pazmo-office pazmo-office team ${which} --guide`;
+const PLUGIN_REMOVED = (which, label) => `${label}는 Claude Code의 pazmo-office 플러그인에 있어 ~/.claude/skills/pazmo-hub-${which}에서 지웠습니다`;
+const PLUGIN_HAS = (label) => `${label}는 Claude Code의 pazmo-office 플러그인에 있습니다`;
+const BOTH_SHOWN = (which, label) => `${label}: 고친 안내가 ~/.claude/skills에 있어 두 안내가 함께 보입니다: ~/.claude/skills/pazmo-hub-${which}/SKILL.md`;
+const UPLOAD_LABEL = "claude용 허브 올리기 안내";
+const FINISH_LABEL = "claude용 결과 승인 안내";
+
+test("claude-plugin-installs-office T6, E8: on a Mac whose Claude Code has the pazmo-office plugin, 내 Mac 연결 puts no guide in ~/.claude/skills, removes the ones it put there before and keeps the one the person changed", { skip: !DARWIN }, async (t) => {
+  const w = world(t);
+  // Before the plugin the guides go in as they always have, and the person changes the result approval one.
+  const before = await w.run(script(), { env: READY });
+  assert.equal(before.code, 0, before.text);
+  const edited = join(guideDir(w, "finish"), "SKILL.md");
+  writeFileSync(edited, "# the PL's own finish guide\n");
+  claudePlugin(w.home);
+  writeFileSync(w.log, "");
+  const r = await w.run(script(), { env: READY });
+  assert.equal(r.code, 0, r.text);
+  assert.equal(existsSync(guideDir(w, "upload")), false, "ours is gone, its folder too");
+  assert.equal(readFileSync(edited, "utf8"), "# the PL's own finish guide\n");
+  assert.deepEqual(readdirSync(guideDir(w, "finish")).sort(), [".pazmo-managed", "SKILL.md"], "the person's stays as it was");
+  assert.ok(r.stdout.includes(`==> 내 Mac 연결\n${PLUGIN_REMOVED("upload", UPLOAD_LABEL)}\n${BOTH_SHOWN("finish", FINISH_LABEL)}\n`), r.stdout);
+  // The Office is not asked for a guide the plugin carries; the Mac connection is made as before.
+  assert.equal(w.docker().some((c) => c.endsWith(" --guide")), false);
+  assert.ok(w.docker().includes(exec(`mac connect --hub ${PUBLIC} --name Team-MacBook-Pro`)));
+  // Run again: nothing left to remove.
+  const again = await w.run(script(), { env: READY });
+  assert.equal(again.code, 0, again.text);
+  assert.ok(again.stdout.includes(`${PLUGIN_HAS(UPLOAD_LABEL)}\n${BOTH_SHOWN("finish", FINISH_LABEL)}\n`), again.stdout);
+  assert.deepEqual(readdirSync(join(w.home, ".claude", "skills")), ["pazmo-hub-finish"]);
+
+  // A Mac whose Claude Code never had the guides: none is made.
+  const fresh = world(t);
+  claudePlugin(fresh.home);
+  const f = await fresh.run(script(), { env: READY });
+  assert.equal(f.code, 0, f.text);
+  assert.equal(existsSync(join(fresh.home, ".claude", "skills")), false);
+  assert.ok(f.stdout.includes(`==> 내 Mac 연결\n${PLUGIN_HAS(UPLOAD_LABEL)}\n${PLUGIN_HAS(FINISH_LABEL)}\n`), f.stdout);
+
+  // A skills folder reached through a link is the person's: nothing is removed through it.
+  const linked = world(t);
+  const elsewhere = join(linked.root, "elsewhere");
+  mkdirSync(join(elsewhere, "pazmo-hub-upload"), { recursive: true });
+  const ours = "---\nname: pazmo-hub-upload\ndescription: test guide\n---\n# upload\n";
+  writeFileSync(join(elsewhere, "pazmo-hub-upload", "SKILL.md"), ours);
+  writeFileSync(join(elsewhere, "pazmo-hub-upload", ".pazmo-managed"), `${sha256(ours)}\n`);
+  mkdirSync(join(linked.home, ".claude"));
+  symlinkSync(elsewhere, join(linked.home, ".claude", "skills"));
+  claudePlugin(linked.home);
+  const l = await linked.run(script(), { env: READY });
+  assert.equal(l.code, 0, l.text);
+  assert.deepEqual(readdirSync(join(elsewhere, "pazmo-hub-upload")).sort(), [".pazmo-managed", "SKILL.md"]);
+  assert.ok(l.stdout.includes(`${BOTH_SHOWN("upload", UPLOAD_LABEL)}\n${PLUGIN_HAS(FINISH_LABEL)}\n`), l.stdout);
+});
+
+test("claude-plugin-installs-office T6, D12, Unchanged: the install line counts the plugin only as Claude Code keeps it turned on in every folder, with the guide in its copy; otherwise each guide goes in as it always has", { skip: !DARWIN }, async (t) => {
+  for (const { what, setup, counts } of PLUGIN_CASES) {
+    const w = world(t);
+    setup(w.home);
+    const r = await w.run(script(), { env: READY });
+    assert.equal(r.code, 0, `${what}: ${r.text}`);
+    for (const [which, label] of [["upload", UPLOAD_LABEL], ["finish", FINISH_LABEL]]) {
+      const plugin = counts.includes(`pazmo-hub-${which}`);
+      assert.equal(existsSync(join(guideDir(w, which), "SKILL.md")), !plugin, `${what}: ${which}`);
+      assert.equal(w.docker().includes(guideAsked(which)), !plugin, `${what}: ${which} asked of the Office`);
+      assert.ok(r.stdout.includes(plugin ? PLUGIN_HAS(label) : `${label}를 ~/.claude/skills/pazmo-hub-${which}에 두었습니다`), `${what}: ${r.stdout}`);
+    }
+  }
+});
+
+test("claude-plugin-installs-office T6, E8: at login, on a Mac whose Claude Code has the plugin, the start script removes the guides put in ~/.claude/skills before, keeps the person's, and asks neither the Office nor the hub for them", { skip: !DARWIN }, async (t) => {
+  const w = await installed(t);
+  const edited = join(guideDir(w, "finish"), "SKILL.md");
+  writeFileSync(edited, "# the PL's own finish guide\n");
+  claudePlugin(w.home);
+  const r = await login(w, ON_AT_LOGIN);
+  assert.equal(r.code, 0, r.log);
+  assert.equal(existsSync(guideDir(w, "upload")), false);
+  assert.equal(readFileSync(edited, "utf8"), "# the PL's own finish guide\n");
+  assert.ok(r.log.includes(`${PLUGIN_REMOVED("upload", UPLOAD_LABEL)}\n${BOTH_SHOWN("finish", FINISH_LABEL)}\n`), r.log);
+  // Settled for the image at the first look: said once in the half hour, and never asked of the Office or the hub.
+  assert.equal(r.log.split(UPLOAD_LABEL).length - 1, 1, r.log);
+  assert.equal(r.log.split(FINISH_LABEL).length - 1, 1, r.log);
+  assert.equal(w.docker().some((c) => c.endsWith(" --guide")), false);
+  assert.deepEqual(records(w).filter((l) => l.includes("claude/skills")), []);
 });

@@ -15,6 +15,7 @@ import { macRestartPath } from "../src/team/mac-watch.ts";
 import { addTeamRepo, readTeam, teamDir } from "../src/team/registry.ts";
 import { gitOrigins } from "./git-fixture.mjs";
 import { startTestHub } from "./hub-fixture.mjs";
+import { claudePlugin } from "./claude-plugin-fixture.mjs";
 
 const cli = new URL("../bin/pazmo-office.mjs", import.meta.url).pathname;
 const appleSilicon = process.platform === "darwin" && process.arch === "arm64";
@@ -232,6 +233,27 @@ test("mac connect copies the claude upload guide into the home, says so, and kee
   await m.connect();
   assert.equal(readFileSync(guide, "utf8"), "# 내가 고친 안내\n");
   assert.ok(m.lines.some((l) => l.includes("고친 안내가 있어 그대로 둡니다")));
+});
+
+test("claude-plugin-installs-office T6, E8: mac connect on a Mac whose Claude Code has the pazmo-office plugin puts no guide in ~/.claude/skills, removes the one it put there and keeps the one the PL edited", async (t) => {
+  const m = await world(t, ["app-be"]);
+  await m.connect();
+  const skills = join(m.home, ".claude", "skills");
+  const finish = join(skills, "pazmo-hub-finish", "SKILL.md");
+  writeFileSync(finish, "# 내가 고친 안내\n");
+  claudePlugin(m.home);
+  m.lines.length = 0;
+  await m.connect();
+  assert.equal(existsSync(join(skills, "pazmo-hub-upload")), false);
+  assert.equal(readFileSync(finish, "utf8"), "# 내가 고친 안내\n");
+  assert.ok(m.lines.includes("claude용 허브 올리기 안내는 Claude Code의 pazmo-office 플러그인에 있어 ~/.claude/skills/pazmo-hub-upload에서 지웠습니다"), m.lines.join("\n"));
+  assert.ok(
+    m.lines.includes("claude용 결과 승인 안내: 고친 안내가 ~/.claude/skills에 있어 두 안내가 함께 보입니다: ~/.claude/skills/pazmo-hub-finish/SKILL.md"),
+    m.lines.join("\n"),
+  );
+  m.lines.length = 0;
+  await m.connect();
+  assert.ok(m.lines.includes("claude용 허브 올리기 안내는 Claude Code의 pazmo-office 플러그인에 있습니다"), m.lines.join("\n"));
 });
 
 test("mac connect again with a live link does not pair, clone, register or mint anything and keeps the loaded agent", async (t) => {

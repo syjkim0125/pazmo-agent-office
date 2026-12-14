@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import type { StdioOptions } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { dataRoot, fail, locate, OfficeError, packageRoot } from "./project.ts";
@@ -281,45 +281,140 @@ function writeReplacing(dir: string, files: Record<string, string>): void {
   }
 }
 
+/** Claude Code's name for this repository's plugin (claude-plugin-installs-office D8). */
+const OFFICE_PLUGIN = "pazmo-office@pazmo-agent-office";
+/** The organization's settings file of Claude Code on a Mac (beside the server's, ~/.claude/remote-settings.json). */
+const CLAUDE_MANAGED_SETTINGS = "/Library/Application Support/ClaudeCode/managed-settings.json";
+
+/**
+ * Whether this Mac's Claude Code has the guide `name` of its pazmo-office plugin in every folder (claude-plugin-installs-
+ * office T6, D12), as Claude Code itself keeps it: `~/.claude/plugins/installed_plugins.json` has the plugin for this user
+ * (scope `user`, turned on in `~/.claude/settings.json`) or from the organization (scope `managed`), and that installed
+ * copy holds `skills/<name>/SKILL.md`; no organization setting turns it off. A plugin of one project does not count.
+ * Anything it cannot read counts as no plugin. The install line's and the start script's `plugin_guide` (sh, through
+ * osascript: the Mac of a container Office has no node) is the same rule.
+ */
+export function claudePluginGuide(home: string, name: string, managedSettings: string = CLAUDE_MANAGED_SETTINGS): boolean {
+  const read = (path: string): unknown => {
+    try {
+      return JSON.parse(readFileSync(path, "utf8"));
+    } catch {
+      return null;
+    }
+  };
+  const turned = (settings: unknown): unknown => {
+    const on = (settings as { enabledPlugins?: unknown } | null)?.enabledPlugins;
+    return on && typeof on === "object" && Object.prototype.hasOwnProperty.call(on, OFFICE_PLUGIN)
+      ? (on as Record<string, unknown>)[OFFICE_PLUGIN]
+      : null;
+  };
+  if ([join(home, ".claude", "remote-settings.json"), managedSettings].some((path) => turned(read(path)) === false)) return false;
+  const user = turned(read(join(home, ".claude", "settings.json"))) === true;
+  const installed = read(join(home, ".claude", "plugins", "installed_plugins.json")) as { plugins?: Record<string, unknown> } | null;
+  const entries = installed?.plugins && typeof installed.plugins === "object" ? installed.plugins[OFFICE_PLUGIN] : undefined;
+  if (!Array.isArray(entries)) return false;
+  return entries.some((entry: { scope?: unknown; installPath?: unknown } | null) => {
+    if (!entry || typeof entry.installPath !== "string" || !entry.installPath.startsWith("/")) return false;
+    if (entry.scope !== "managed" && !(entry.scope === "user" && user)) return false;
+    return statSync(join(entry.installPath, "skills", name, "SKILL.md"), { throwIfNoEntry: false })?.isFile() ?? false;
+  });
+}
+
+/**
+ * What became of a guide: written, the same already, the PL's kept; and where Claude Code's pazmo-office plugin carries
+ * it (E8), ours removed, none there, the PL's kept beside the plugin's, or ours could not be removed.
+ */
+export type GuideResult = "written" | "kept-user-edit" | "same" | "plugin-removed" | "plugin" | "plugin-kept-user-edit" | "plugin-not-removed";
+
 /**
  * Puts the Hub upload guide where the PL's claude finds it: `<home>/.claude/skills/pazmo-hub-upload/SKILL.md`, byte for
  * byte the repo's skill file (its front matter first), with the sidecar `.pazmo-managed` holding the sha256 of what was
  * written. A SKILL.md whose hash the sidecar holds is ours and is brought up to date; any other (edited, no sidecar, or
- * a symbolic link anywhere below the home) is the PL's and is left untouched.
+ * a symbolic link anywhere below the home) is the PL's and is left untouched. Where Claude Code's pazmo-office plugin
+ * carries the guide (claudePluginGuide), none is written and ours is removed.
  */
-export function installUploadGuide(home: string): "written" | "kept-user-edit" | "same" {
-  return installGuide(home, "pazmo-hub-upload");
+export function installUploadGuide(home: string, managedSettings?: string): GuideResult {
+  return installGuide(home, "pazmo-hub-upload", managedSettings);
 }
 /** The result approval guide (D48), installed the same way as the upload's. */
-export function installFinishGuide(home: string): "written" | "kept-user-edit" | "same" {
-  return installGuide(home, "pazmo-hub-finish");
+export function installFinishGuide(home: string, managedSettings?: string): GuideResult {
+  return installGuide(home, "pazmo-hub-finish", managedSettings);
 }
-function installGuide(home: string, name: "pazmo-hub-upload" | "pazmo-hub-finish"): "written" | "kept-user-edit" | "same" {
-  const body = readFileSync(join(packageRoot, "skills", name, "SKILL.md"), "utf8");
+function installGuide(home: string, name: "pazmo-hub-upload" | "pazmo-hub-finish", managedSettings?: string): GuideResult {
   const parts = [".claude", "skills", name];
   const dir = join(home, ...parts);
   const target = join(dir, "SKILL.md");
   const mark = join(dir, GUIDE_MARK);
   // Never written through a link: a linked skills folder, guide folder, SKILL.md or sidecar belongs to the PL.
   const paths = [...parts.map((_, i) => join(home, ...parts.slice(0, i + 1))), target, mark];
-  if (paths.some(isLink)) return "kept-user-edit";
-  const have = lstatSync(target, { throwIfNoEntry: false });
-  if (have) {
-    if (!have.isFile()) return "kept-user-edit";
-    const text = readFileSync(target, "utf8");
-    let ours: string | null = null;
+  const linked = paths.some(isLink);
+  const ours = (): boolean => {
+    const have = lstatSync(target, { throwIfNoEntry: false });
+    if (!have?.isFile()) return false;
+    let mine: string | null = null;
     try {
-      ours = readFileSync(mark, "utf8").trim();
+      mine = readFileSync(mark, "utf8").trim();
     } catch {
       // no sidecar: not ours
     }
-    if (ours !== sha256(text)) return "kept-user-edit";
-    if (text === body) return "same";
+    return mine === sha256(readFileSync(target, "utf8"));
+  };
+  if (claudePluginGuide(home, name, managedSettings)) {
+    if (linked) return existsSync(target) ? "plugin-kept-user-edit" : "plugin";
+    if (!lstatSync(target, { throwIfNoEntry: false })) {
+      rmSync(mark, { force: true });
+      try {
+        rmdirSync(dir);
+      } catch {
+        // not there, or something else of the PL's is in it
+      }
+      return "plugin";
+    }
+    if (!ours()) return "plugin-kept-user-edit";
+    try {
+      rmSync(target);
+      rmSync(mark, { force: true });
+    } catch {
+      return "plugin-not-removed";
+    }
+    try {
+      rmdirSync(dir);
+    } catch {
+      // something else of the PL's is in it
+    }
+    return "plugin-removed";
+  }
+  if (linked) return "kept-user-edit";
+  const body = readFileSync(join(packageRoot, "skills", name, "SKILL.md"), "utf8");
+  const have = lstatSync(target, { throwIfNoEntry: false });
+  if (have) {
+    if (!ours()) return "kept-user-edit";
+    if (readFileSync(target, "utf8") === body) return "same";
   }
   mkdirSync(dir, { recursive: true });
   // The sidecar first: if the guide's own rename then fails, a guide that was not there is simply written next time.
   writeReplacing(dir, { [GUIDE_MARK]: `${sha256(body)}\n`, "SKILL.md": body });
   return "written";
+}
+
+/** What `mac connect` says of a guide (`label`: claude용 허브 올리기 안내 or claude용 결과 승인 안내), as the install line does. */
+function guideLine(label: string, name: string, got: GuideResult): string {
+  switch (got) {
+    case "written":
+      return `${label}를 ~/.claude/skills/${name}에 두었습니다`;
+    case "same":
+      return `${label}는 이미 최신입니다`;
+    case "kept-user-edit":
+      return `${label}: 고친 안내가 있어 그대로 둡니다`;
+    case "plugin-removed":
+      return `${label}는 Claude Code의 pazmo-office 플러그인에 있어 ~/.claude/skills/${name}에서 지웠습니다`;
+    case "plugin":
+      return `${label}는 Claude Code의 pazmo-office 플러그인에 있습니다`;
+    case "plugin-kept-user-edit":
+      return `${label}: 고친 안내가 ~/.claude/skills에 있어 두 안내가 함께 보입니다: ~/.claude/skills/${name}/SKILL.md`;
+    case "plugin-not-removed":
+      return `${label}는 Claude Code의 pazmo-office 플러그인에 있지만 ~/.claude/skills/${name}의 안내를 지우지 못했습니다`;
+  }
 }
 
 /**
@@ -442,27 +537,13 @@ async function connect(e: Env, options: { hub?: string; name?: string }, d: MacC
     );
   }
   try {
-    const guide = installUploadGuide(e.home);
-    e.say(
-      guide === "written"
-        ? "claude용 허브 올리기 안내를 ~/.claude/skills/pazmo-hub-upload에 두었습니다"
-        : guide === "same"
-          ? "claude용 허브 올리기 안내는 이미 최신입니다"
-          : "claude용 허브 올리기 안내: 고친 안내가 있어 그대로 둡니다",
-    );
+    e.say(guideLine("claude용 허브 올리기 안내", "pazmo-hub-upload", installUploadGuide(e.home)));
   } catch (error) {
     // The pairing stands; the guide is also printed by `team upload --guide`.
     e.say(`claude용 허브 올리기 안내를 두지 못했습니다(${printable(error instanceof Error ? error.message : String(error))}). pazmo-office team upload --guide로 볼 수 있습니다`);
   }
   try {
-    const guide = installFinishGuide(e.home);
-    e.say(
-      guide === "written"
-        ? "claude용 결과 승인 안내를 ~/.claude/skills/pazmo-hub-finish에 두었습니다"
-        : guide === "same"
-          ? "claude용 결과 승인 안내는 이미 최신입니다"
-          : "claude용 결과 승인 안내: 고친 안내가 있어 그대로 둡니다",
-    );
+    e.say(guideLine("claude용 결과 승인 안내", "pazmo-hub-finish", installFinishGuide(e.home)));
   } catch (error) {
     // The pairing stands; the guide is also printed by `team finish --guide`.
     e.say(`claude용 결과 승인 안내를 두지 못했습니다(${printable(error instanceof Error ? error.message : String(error))}). pazmo-office team finish --guide로 볼 수 있습니다`);

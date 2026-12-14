@@ -14,7 +14,9 @@
 #     What the install line's record ~/.pazmo/install-status says (D4, D7): the step it is on, or the step it stopped at
 #     with its reason and fix and "다시 시작할까요?" (E3); once done, the hub's four setup checks as
 #     ~/.pazmo/bin/pazmo-office mac status gives them (D1, D5), and "허브의 /mac에서 [허브로 가기]를 누르세요." when all
-#     four pass (E2, E5). It changes nothing. --since (launch's since=): a record from before that launch is not read.
+#     four pass (E2, E5), then, for a hub upload or result approval guide of the person's left in ~/.claude/skills
+#     beside this plugin's of the same name, "고친 안내가 ~/.claude/skills에 있어 두 안내가 함께 보입니다: <경로>"
+#     (E8, T6). It changes nothing. --since (launch's since=): a record from before that launch is not read.
 #
 # QA only: PAZMO_QA_TERMINAL=<absolute path of an executable> stands in for `open -a Terminal`, called with the
 # window's .command file as its one argument (scripts/qa-fake-terminal). It is not handed on to the window, whose
@@ -200,6 +202,26 @@ setup_checks() {
   fi
 }
 
+# The hub upload and result approval guides of ~/.claude/skills that are the person's (E8): this plugin carries guides of
+# the same names, so Claude Code shows both. The install line removes the ones it wrote (the sidecar .pazmo-managed holds
+# their sha256) and keeps a guide that was changed, has no sidecar or is reached through a link: those are named here,
+# under ~ (the conversation never gets this Mac's user name).
+edited_guides() {
+  for WHICH in upload finish; do
+    G="$HOME/.claude/skills/pazmo-hub-$WHICH"
+    if [ ! -e "$G/SKILL.md" ]; then continue; fi
+    LINKED=""
+    for P in "$HOME/.claude" "$HOME/.claude/skills" "$G" "$G/SKILL.md" "$G/.pazmo-managed"; do
+      if [ -L "$P" ]; then LINKED=1; fi
+    done
+    if [ -z "$LINKED" ] && [ -f "$G/SKILL.md" ] && [ -f "$G/.pazmo-managed" ] &&
+      [ "$(shasum -a 256 "$G/SKILL.md" </dev/null | cut -d ' ' -f 1)" = "$(sed -n 1p "$G/.pazmo-managed")" ]; then
+      continue
+    fi
+    echo "고친 안내가 ~/.claude/skills에 있어 두 안내가 함께 보입니다: ~/.claude/skills/pazmo-hub-$WHICH/SKILL.md"
+  done
+}
+
 status() {
   SINCE=""
   while [ $# -gt 0 ]; do
@@ -231,7 +253,8 @@ status() {
         echo "설치가 아직 시작하는 중입니다. 터미널 창의 안내를 따라 주세요."
       fi ;;
     done)
-      setup_checks ;;
+      setup_checks
+      edited_guides ;;
     stopped)
       if [ -n "$STEP" ]; then
         echo "설치가 [$STEP] 단계에서 멈췄습니다."

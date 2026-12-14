@@ -47,17 +47,87 @@ kept_why() {
   esac
 }
 
+# Whether this Mac's Claude Code has the guide pazmo-hub-$1 (upload or finish) of its pazmo-office plugin in every
+# folder (claude-plugin-installs-office T6, D12), as Claude Code itself keeps it: ~/.claude/plugins/installed_plugins.json
+# has pazmo-office@pazmo-agent-office for this user (scope user, turned on in ~/.claude/settings.json) or from the
+# organization (scope managed), and that installed copy holds skills/pazmo-hub-$1/SKILL.md; no organization setting
+# (~/.claude/remote-settings.json, /Library/Application Support/ClaudeCode/managed-settings.json) turns it off. A plugin
+# of one project only does not count. The Mac has no node: osascript's JavaScript reads the JSON. Anything it cannot
+# read counts as no plugin, so the guides stay as they are without one.
+plugin_guide() {
+  grep -qF '"pazmo-office@pazmo-agent-office"' "$HOME/.claude/plugins/installed_plugins.json" 2>/dev/null </dev/null || return 1
+  [ "$(osascript -l JavaScript -e '
+function run(argv) {
+  var home = argv[0], guide = argv[1], id = "pazmo-office@pazmo-agent-office";
+  function read(path) {
+    var text = $.NSString.stringWithContentsOfFileEncodingError(path, $.NSUTF8StringEncoding, null);
+    if (text.isNil()) return null;
+    try { return JSON.parse(text.js); } catch (e) { return null; }
+  }
+  function turned(settings) {
+    var on = settings && settings.enabledPlugins;
+    return on && typeof on === "object" && Object.prototype.hasOwnProperty.call(on, id) ? on[id] : null;
+  }
+  var managed = [home + "/.claude/remote-settings.json", "/Library/Application Support/ClaudeCode/managed-settings.json"];
+  for (var m = 0; m < managed.length; m++) if (turned(read(managed[m])) === false) return "no";
+  var user = turned(read(home + "/.claude/settings.json")) === true;
+  var installed = read(home + "/.claude/plugins/installed_plugins.json");
+  var entries = installed && installed.plugins && installed.plugins[id];
+  if (!Array.isArray(entries)) return "no";
+  for (var i = 0; i < entries.length; i++) {
+    var e = entries[i];
+    if (!e || typeof e.installPath !== "string" || e.installPath.charAt(0) !== "/") continue;
+    if (e.scope !== "managed" && !(e.scope === "user" && user)) continue;
+    var dir = Ref();
+    if ($.NSFileManager.defaultManager.fileExistsAtPathIsDirectory(e.installPath + "/skills/" + guide + "/SKILL.md", dir) && !dir[0]) return "yes";
+  }
+  return "no";
+}' "$HOME" "pazmo-hub-$1" 2>/dev/null </dev/null)" = yes ]
+}
+
+# The guide pazmo-hub-$1 of ~/.claude/skills where Claude Code's pazmo-office plugin carries one (E8): none goes in; the
+# one the install line or the start script wrote goes, with its sidecar and its folder when nothing else is in it; the
+# person's (changed, without the sidecar, or reached through a link) stays, beside the plugin's.
+# 7: removed. 8: none there. 9: the person's stays. 10: could not be removed.
+plugin_hub_guide() {
+  if [ -n "$LINKED" ]; then
+    if [ -e "$G/SKILL.md" ]; then return 9; fi
+    return 8
+  fi
+  if [ ! -e "$G/SKILL.md" ]; then
+    rm -f "$G/.pazmo-managed" 2>/dev/null </dev/null
+    rmdir "$G" 2>/dev/null </dev/null
+    return 8
+  fi
+  if [ ! -f "$G/SKILL.md" ] || [ "$(sha256_of "$G/SKILL.md")" != "$(sed -n 1p "$G/.pazmo-managed" 2>/dev/null </dev/null)" ]; then
+    return 9
+  fi
+  if rm -f "$G/SKILL.md" </dev/null && rm -f "$G/.pazmo-managed" </dev/null; then
+    rmdir "$G" 2>/dev/null </dev/null
+    return 7
+  fi
+  return 10
+}
+
 # One claude guide for the PL's hub upload or result approval (H5): ~/.claude/skills/pazmo-hub-$1/SKILL.md as the
 # Office image prints it (team $1 --guide), so that the PL's claude runs ~/.pazmo/bin/pazmo-office for it. A guide
 # the install line or the start script wrote is brought up to date: beside it, .pazmo-managed holds the sha256 of what
 # was written (the guide's front matter stays at its first byte). Any other guide, or one reached through a link, is
-# the person's and stays. One that differs goes in only when vet_file takes it.
+# the person's and stays. One that differs goes in only when vet_file takes it. Where Claude Code's pazmo-office plugin
+# carries the guide, plugin_hub_guide answers instead.
 # 0: written. 1: not written. 2: the person's. 3: the same already. 4, 5, 6: vet_file did not take it (kept_why).
+# 7, 8, 9, 10: as plugin_hub_guide.
 hub_guide() {
   G="$HOME/.claude/skills/pazmo-hub-$1"
+  LINKED=""
   for P in "$HOME/.claude" "$HOME/.claude/skills" "$G" "$G/SKILL.md" "$G/.pazmo-managed"; do
-    if [ -L "$P" ]; then return 2; fi
+    if [ -L "$P" ]; then LINKED=1; fi
   done
+  if plugin_guide "$1"; then
+    plugin_hub_guide
+    return
+  fi
+  if [ -n "$LINKED" ]; then return 2; fi
   if [ -e "$G/SKILL.md" ]; then
     if [ ! -f "$G/SKILL.md" ] || [ "$(sha256_of "$G/SKILL.md")" != "$(sed -n 1p "$G/.pazmo-managed" 2>/dev/null </dev/null)" ]; then
       return 2
@@ -96,6 +166,10 @@ say_guide() {
     2) echo "\${GUIDE_NAME}: 고친 안내가 있어 그대로 둡니다" ;;
     3) echo "\${GUIDE_NAME}는 이미 최신입니다" ;;
     4 | 5 | 6) echo "\${GUIDE_NAME}: $(kept_why "$2")" ;;
+    7) echo "\${GUIDE_NAME}는 Claude Code의 pazmo-office 플러그인에 있어 ~/.claude/skills/pazmo-hub-$1에서 지웠습니다" ;;
+    8) echo "\${GUIDE_NAME}는 Claude Code의 pazmo-office 플러그인에 있습니다" ;;
+    9) echo "\${GUIDE_NAME}: 고친 안내가 ~/.claude/skills에 있어 두 안내가 함께 보입니다: ~/.claude/skills/pazmo-hub-$1/SKILL.md" ;;
+    10) echo "\${GUIDE_NAME}는 Claude Code의 pazmo-office 플러그인에 있지만 ~/.claude/skills/pazmo-hub-$1의 안내를 지우지 못했습니다" ;;
     *) echo "\${GUIDE_NAME}를 두지 못했습니다. ~/.pazmo/bin/pazmo-office team $1 --guide로 볼 수 있습니다" ;;
   esac
 }
@@ -107,7 +181,8 @@ const START_SCRIPT = `#!/bin/sh
 # start the Office's own Colima VM and the Office container on it. It makes nothing new: without the Office VM or the
 # Office container it only says so, and the install line makes them again. Once the Office container is on, it puts
 # what that Office has for this Mac in place, as the install line does: the Mac's command ~/.pazmo/bin/pazmo-office,
-# this script, and the claude guides of the hub upload and the result approval (a guide the person changed stays).
+# this script, and the claude guides of the hub upload and the result approval (a guide the person changed stays; where
+# Claude Code's pazmo-office plugin carries them, none goes in and the ones put there before go).
 # Each goes in only when the hub, asked over HTTPS, gives the same sha256 for it; every file written or left that way
 # is a line of ~/.pazmo/mac-files.log, which this script only adds to. So a later hub version reaches this Mac at its
 # next login.
@@ -255,12 +330,13 @@ unsettled() {
   esac
 }
 
-# What a look at this Mac's file $1 came to ($2). Not received from the image (1) or the hub could not say (5): looked
-# at again at the next look (say a network to the hub that comes up a minute or more after the Office). Anything else
-# (written, the same already, not there or the person's, not what the hub says, not recorded) stands for this image.
+# What a look at this Mac's file $1 came to ($2). Not received from the image (1), the hub could not say (5) or a guide
+# the plugin carries could not be removed (10): looked at again at the next look (say a network to the hub that comes up
+# a minute or more after the Office). Anything else (written, the same already, not there or the person's, not what the
+# hub says, not recorded, removed for the plugin) stands for this image.
 settle() {
   case "$2" in
-    1 | 5) LOOK_AGAIN=1 ;;
+    1 | 5 | 10) LOOK_AGAIN=1 ;;
     *) SETTLED="$SETTLED$1 $IMAGE$NL" ;;
   esac
 }

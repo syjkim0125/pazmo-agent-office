@@ -105,3 +105,89 @@ test("a failed write leaves no temp file", (t) => {
   noTemp(h);
   assert.equal(existsSync(target(h)), false, "no guide without its sidecar");
 });
+
+// ---- claude-plugin-installs-office T6 (E8, E6): where Claude Code's pazmo-office plugin carries the guides ----
+
+import { claudePluginGuide, installFinishGuide } from "../src/cli/mac.ts";
+import { claudePlugin, GUIDES, PLUGIN_CASES } from "./claude-plugin-fixture.mjs";
+
+/** An organization settings file of the test's own, in place of /Library/Application Support/ClaudeCode's. */
+const managed = (h) => join(h, "managed-settings.json");
+
+test("claude-plugin-installs-office T6, D12: the plugin's guide counts only where Claude Code keeps the plugin turned on in every folder, for this user or by the organization, with the guide in its installed copy", (t) => {
+  for (const { what, setup, counts } of PLUGIN_CASES) {
+    const h = home(t);
+    setup(h);
+    for (const guide of GUIDES) assert.equal(claudePluginGuide(h, guide, managed(h)), counts.includes(guide), `${what}: ${guide}`);
+  }
+  // The organization's settings file turns it off as the server's does.
+  const h = home(t);
+  claudePlugin(h);
+  put(managed(h), JSON.stringify({ enabledPlugins: { "pazmo-office@pazmo-agent-office": false } }));
+  assert.equal(claudePluginGuide(h, "pazmo-hub-upload", managed(h)), false);
+  put(managed(h), JSON.stringify({ enabledPlugins: { "pazmo-office@pazmo-agent-office": true } }));
+  assert.equal(claudePluginGuide(h, "pazmo-hub-upload", managed(h)), true);
+});
+
+test("claude-plugin-installs-office T6, E8: where the plugin carries the guide, mac connect writes none, removes the one it wrote and keeps the PL's; without the plugin it is written again", (t) => {
+  // None there: none is written, and nothing is made.
+  const fresh = home(t);
+  claudePlugin(fresh);
+  assert.equal(installUploadGuide(fresh, managed(fresh)), "plugin");
+  assert.equal(installFinishGuide(fresh, managed(fresh)), "plugin");
+  assert.equal(existsSync(join(fresh, ".claude", "skills")), false);
+
+  // Ours, written before the plugin: removed with its sidecar and its folder.
+  const h = home(t);
+  assert.equal(installUploadGuide(h, managed(h)), "written");
+  claudePlugin(h);
+  assert.equal(installUploadGuide(h, managed(h)), "plugin-removed");
+  assert.equal(existsSync(dir(h)), false);
+  assert.equal(installUploadGuide(h, managed(h)), "plugin");
+  // The plugin turned off: the guide goes back to ~/.claude/skills, as it did before.
+  claudePlugin(h, { enabled: false });
+  assert.equal(installUploadGuide(h, managed(h)), "written");
+  assert.equal(readFileSync(target(h), "utf8"), source);
+
+  // Ours beside a file of the PL's: the guide and its sidecar go, the folder and the PL's file stay.
+  const other = home(t);
+  installUploadGuide(other, managed(other));
+  put(join(dir(other), "notes.md"), "# mine\n");
+  claudePlugin(other);
+  assert.equal(installUploadGuide(other, managed(other)), "plugin-removed");
+  assert.deepEqual(readdirSync(dir(other)), ["notes.md"]);
+
+  // A sidecar left without its guide goes too.
+  const left = home(t);
+  put(mark(left), `${sha(source)}\n`);
+  claudePlugin(left);
+  assert.equal(installUploadGuide(left, managed(left)), "plugin");
+  assert.equal(existsSync(dir(left)), false);
+
+  // The PL's: changed, without the sidecar, or reached through a link. Each stays as it is.
+  const edited = home(t);
+  installUploadGuide(edited, managed(edited));
+  put(target(edited), "# 내가 고친 안내\n");
+  claudePlugin(edited);
+  assert.equal(installUploadGuide(edited, managed(edited)), "plugin-kept-user-edit");
+  assert.equal(readFileSync(target(edited), "utf8"), "# 내가 고친 안내\n");
+  assert.ok(existsSync(mark(edited)));
+  const own = home(t);
+  put(target(own), source);
+  claudePlugin(own);
+  assert.equal(installUploadGuide(own, managed(own)), "plugin-kept-user-edit");
+  assert.equal(readFileSync(target(own), "utf8"), source);
+  for (const withGuide of [true, false]) {
+    const linked = home(t);
+    const real = home(t);
+    if (withGuide) {
+      put(join(real, "pazmo-hub-upload", "SKILL.md"), source);
+      put(join(real, "pazmo-hub-upload", ".pazmo-managed"), `${sha(source)}\n`);
+    }
+    mkdirSync(join(linked, ".claude"), { recursive: true });
+    symlinkSync(real, join(linked, ".claude", "skills"));
+    claudePlugin(linked);
+    assert.equal(installUploadGuide(linked, managed(linked)), withGuide ? "plugin-kept-user-edit" : "plugin");
+    assert.deepEqual(readdirSync(real), withGuide ? ["pazmo-hub-upload"] : [], "nothing removed through the link");
+  }
+});

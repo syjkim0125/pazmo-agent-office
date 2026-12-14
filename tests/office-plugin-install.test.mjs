@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -439,4 +440,76 @@ test("claude-plugin-installs-office T3: the QA stand-in for the window refuses t
   assert.match(r.stderr, /HOME must be a test home/);
   assert.ok(statSync(STANDIN).mode & 0o100, "executable");
   assert.ok(statSync(LAUNCHER).mode & 0o100, "executable");
+});
+
+// ---- claude-plugin-installs-office T6 (E8, E6, D2): the hub upload and result approval guides of the plugin ----
+
+/** The first sentence of a skill's description: when to use it. */
+const whenToUse = (skill) => skill.match(/^description: (.*?\.)(?= [A-Z])/m)?.[1];
+
+test("claude-plugin-installs-office T6, E8, D2: the plugin carries the hub upload and result approval guides under the names the install line used, each following what this Mac's Office prints for the hub's version", () => {
+  const skills = readdirSync(join(PLUGIN, "skills")).sort();
+  assert.deepEqual(skills, ["office-install", "pazmo-hub-finish", "pazmo-hub-upload"]);
+  for (const [name, which] of [["pazmo-hub-upload", "upload"], ["pazmo-hub-finish", "finish"]]) {
+    const skill = readFileSync(join(PLUGIN, "skills", name, "SKILL.md"), "utf8");
+    const repo = readFileSync(join(ROOT, "skills", name, "SKILL.md"), "utf8");
+    // The same name as the guide the install line put in ~/.claude/skills (E6: never two of one name on a Mac).
+    assert.match(skill, new RegExp(`^---\\nname: ${name}\\ndescription: `));
+    const front = skill.slice(0, skill.indexOf("\n---\n", 4));
+    assert.doesNotMatch(front, /allowed-tools/, "no command runs without the person's prompt");
+    // When to use it is the hub's guide's own sentence, so it answers the same requests.
+    assert.ok(whenToUse(repo), name);
+    assert.equal(whenToUse(skill), whenToUse(repo), name);
+    // The steps are what this Mac's Office prints (D2): the plugin holds none of its own.
+    assert.ok(skill.includes(`Run \`~/.pazmo/bin/pazmo-office team ${which} --guide\``), name);
+    assert.ok(skill.includes(`run \`pazmo-office team ${which} --guide\``), name);
+    assert.ok(skill.includes("Where it and this file differ, it is right."), name);
+    assert.ok(!skill.includes("team plan start"), `${name} copies no step of the guide`);
+    assert.ok(skill.length < repo.length / 2, name);
+    // What the person hears when the Office cannot give the guide, and never a kit install.
+    assert.ok(skill.includes("say the `error`\n   sentence as it is, and stop."), name);
+    assert.ok(skill.replace(/\n\s*/g, " ").includes('"이 Mac에는 Office 명령(~/.pazmo/bin/pazmo-office)이 없어 허브 안내를 읽지 못했습니다. 허브의 /mac에 있는 문장으로 Office를 먼저 설치해 달라고 하세요."'), name);
+    assert.ok(skill.replace(/\n\s*/g, " ").includes('"이 Mac의 Office 명령이 허브 안내를 주지 못했습니다. 허브의 /mac에 있는 문장으로 Office를 다시 설치해 달라고 하세요."'), name);
+  }
+  assert.match(readFileSync(join(PLUGIN, "skills", "pazmo-hub-upload", "SKILL.md"), "utf8"), /Install a plugin \(the kit pazmo-story-to-dev included\)/);
+});
+
+test("claude-plugin-installs-office T6, E8: once done, status names a guide of the person's left in ~/.claude/skills beside the plugin's, under ~, and not one the install line wrote", (t) => {
+  const f = fixture(t);
+  f.record(doneRecord());
+  f.macCommand();
+  const all = setupLines(HUB, { rows: passing(), ready: true, version: "Office 0123456 · 허브와 같음" });
+  const guide = (which) => join(f.home, ".claude", "skills", `pazmo-hub-${which}`);
+  const sum = (text) => createHash("sha256").update(text).digest("hex");
+  const put = (which, text, mark) => {
+    mkdirSync(guide(which), { recursive: true });
+    writeFileSync(join(guide(which), "SKILL.md"), text);
+    if (mark !== undefined) writeFileSync(join(guide(which), ".pazmo-managed"), `${mark}\n`);
+  };
+  const said = (which) => `고친 안내가 ~/.claude/skills에 있어 두 안내가 함께 보입니다: ~/.claude/skills/pazmo-hub-${which}/SKILL.md`;
+  // None there: the four rows and the /mac sentence only.
+  assert.equal(f.run(["status"], { FAKE_MAC_STATUS: all }).out, `${all}${ALL_PASS}\n`);
+  // One the install line wrote (its sha256 beside it) is not the person's; one changed since, or without the sidecar, is.
+  put("upload", "# upload\n", sum("# upload\n"));
+  put("finish", "# my finish\n", sum("# finish\n"));
+  const r = f.run(["status"], { FAKE_MAC_STATUS: all });
+  assert.equal(r.code, 0);
+  assert.equal(r.out, `${all}${ALL_PASS}\n${said("finish")}\n`);
+  put("upload", "# my upload\n");
+  rmSync(join(guide("upload"), ".pazmo-managed"));
+  assert.equal(f.run(["status"], { FAKE_MAC_STATUS: all }).out, `${all}${ALL_PASS}\n${said("upload")}\n${said("finish")}\n`);
+  // Reached through a link: the person's. The path is said under ~, never with this Mac's user name; nothing changes.
+  rmSync(guide("upload"), { recursive: true });
+  const elsewhere = join(f.root, "dotfiles");
+  mkdirSync(elsewhere);
+  writeFileSync(join(elsewhere, "SKILL.md"), "# upload\n");
+  writeFileSync(join(elsewhere, ".pazmo-managed"), `${sum("# upload\n")}\n`);
+  symlinkSync(elsewhere, guide("upload"));
+  const linked = f.run(["status"], { FAKE_MAC_STATUS: all });
+  assert.equal(linked.out, `${all}${ALL_PASS}\n${said("upload")}\n${said("finish")}\n`);
+  assert.ok(!linked.out.includes(f.home));
+  assert.deepEqual(readdirSync(elsewhere).sort(), [".pazmo-managed", "SKILL.md"]);
+  // Only once the install is done: a stop says the stop.
+  f.record([`hub=${HUB}`, "time=2026-12-14T01:02:03Z", "state=stopped", "step=Office 준비", "reason=Office 이미지를 받지 못했습니다.", "fix="]);
+  assert.ok(!f.run(["status"]).out.includes("고친 안내"));
 });
