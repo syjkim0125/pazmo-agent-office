@@ -5,7 +5,9 @@
 #   E4-not-apple-silicon  the same BASE_URL; uname and sysctl stand-ins first on PATH answer as an Intel Mac would
 #   E4-no-homebrew        BASE_URL: a hub that gives its install line; PAZMO_BREW_PREFIX is an empty folder
 #   E3                    the same BASE_URL; the install line runs in the window stand-in and stops at a step
-# Each check is the person's conversation with this Mac's claude and this branch's plugin (claude -p --plugin-dir), in the
+#   E1                    the same BASE_URL; /mac as a member before the setup check, whose pazmo_hub session is the
+#                         one-line file QA_SESSION (mode 600, never printed); no claude, no token
+# Each other check is the person's conversation with this Mac's claude and this branch's plugin (claude -p --plugin-dir), in the
 # test home QA_HOME (HOME of the conversation; its .curlrc may route the hub's name), with the window stand-in
 # scripts/qa-fake-terminal and the QA names PAZMO_QA_NAME (QA_NAME, default pazmo-qa-cpi) and PAZMO_QA_LAUNCHCTL.
 # The claude token is the one-line file QA_CLAUDE_TOKEN_FILE (default ~/.pazmo-probe/claude-token); it is never printed.
@@ -22,7 +24,9 @@ CLAUDE_PATH="/opt/homebrew/opt/node@24/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/
 # claude reaches api.anthropic.com through this Mac's TLS-inspecting network with the company certificate (docs/qa.md).
 QA_NODE_CA="${QA_NODE_CA:-${NODE_EXTRA_CA_CERTS:-$HOME/.pazmo-probe/corp-ca.pem}}"
 failed=0
-[ -s "$TOKEN_FILE" ] || { echo "FAIL setup: no claude token file $TOKEN_FILE"; exit 2; }
+needs_claude=0
+for c in "$@"; do [ "$c" = E1 ] || needs_claude=1; done
+[ "$needs_claude" = 0 ] || [ -s "$TOKEN_FILE" ] || { echo "FAIL setup: no claude token file $TOKEN_FILE"; exit 2; }
 [ "$(cd "$QA_HOME" && pwd -P)" != "$(cd ~ && pwd -P)" ] || { echo "FAIL setup: QA_HOME is this user's own home"; exit 2; }
 mkdir -p "$QA_LOGS" "$QA_HOME/work" "$QA_HOME/tmp" || exit 1
 HOST=${BASE_URL#https://}; HOST=${HOST%%/*}
@@ -172,13 +176,77 @@ e3() {
   cp "$QA_HOME/terminal.log" "$QA_HOME/terminal-window.log" "$rec" "$QA_LOGS/" 2>/dev/null
 }
 
-[ $# -gt 0 ] || { echo "give one or more checks: E4-not-a-hub E4-not-apple-silicon E4-no-homebrew E3"; exit 2; }
+# page <path> <file>: the page as the member of QA_SESSION sees it, through the test home's .curlrc; prints the status.
+# The session goes in a header file of the test home (mode 600), never on a command line.
+page() {
+  local hdr="$QA_HOME/tmp/session.header" code
+  [ -s "${QA_SESSION:-}" ] || { echo 000; return; }
+  ( umask 077; printf 'Cookie: pazmo_hub=%s\n' "$(tr -d '\n' <"$QA_SESSION")" >"$hdr" )
+  code=$(HOME="$QA_HOME" curl -sS --max-time 15 -H @"$hdr" -o "$2" -w '%{http_code}' "$BASE_URL$1" 2>"$2.err")
+  rm -f "$hdr"
+  echo "${code:-000}"
+}
+# pre <id> <file>: the text of <pre id="<id>">, its HTML entities read back.
+pre() {
+  ID="$1" perl -0ne 'if (/<pre id="\Q$ENV{ID}\E">(.*?)<\/pre>/s) { $t = $1; $t =~ s/&lt;/</g; $t =~ s/&gt;/>/g;
+    $t =~ s/&quot;/"/g; $t =~ s/&#39;/\x27/g; $t =~ s/&amp;/&/g; print $t }' "$2"
+}
+# same <id> <what> <got> <expected>: exactly the expected text.
+same() {
+  if [ "$3" = "$4" ]; then pass "$1" "$2: \"$(printf '%s' "$3" | tr '\n' '|')\""
+  else fail "$1" "$2: \"$(printf '%s' "$3" | tr '\n' '|')\", expected \"$(printf '%s' "$4" | tr '\n' '|')\""; fi
+}
+# has <id> <file> <text>
+has() {
+  if grep -qF -- "$3" "$2"; then pass "$1" "shows \"$3\""; else fail "$1" "missing \"$3\""; fi
+}
+# in_order <id> <file> <what> <text>...: each text is in the page, each after the one before it.
+in_order() {
+  local id=$1 file=$2 what=$3
+  shift 3
+  if perl -0e 'my $s = do { local $/; open my $f, "<", shift or exit 2; <$f> }; my $at = -1;
+      for (@ARGV) { my $i = index($s, $_, $at + 1); exit 1 if $i < 0; $at = $i } exit 0' "$file" "$@"; then
+    pass "$id" "$what"
+  else fail "$id" "not in this order: $what"; fi
+}
+# copy_button <id> <target> <file>: a 복사 button that copies <pre id="<target>">.
+copy_button() {
+  if grep -qE "<button type=\"button\"[^>]*data-copy-target=\"$2\"[^>]*>복사</button>" "$3"; then
+    pass "$1" "$(grep -oE "<button type=\"button\"[^>]*data-copy-target=\"$2\"[^>]*>복사</button>" "$3" | head -1)"
+  else fail "$1" "no 복사 button for <pre id=\"$2\">"; fi
+}
+
+e1() {
+  local f="$QA_LOGS/e1-mac.html" code
+  code=$(page /mac "$f")
+  if [ "$code" != 200 ]; then fail E1 "/mac: status $code, expected 200 ($(head -c 200 "$f.err" 2>/dev/null))"; return; fi
+  pass E1 "/mac: status 200"
+  has E1 "$f" "설치가 확인되면 허브를 쓸 수 있습니다."
+  # The install line, its 복사 and what it does, as they are.
+  has E1 "$f" "Apple Silicon Mac의 터미널에서 아래 한 줄을 실행하세요."
+  same E1 "the install line" "$(pre copy-value "$f")" "curl -fsSL $BASE_URL/install.sh | sh"
+  copy_button E1 copy-value "$f"
+  has E1 "$f" "<h3>이 명령이 하는 일</h3>"
+  # Under them, "Claude Code로 설치하기": the two plugin commands with 복사, the sentence for Claude with 복사.
+  has E1 "$f" ">Claude Code로 설치하기</h2>"
+  same E1 "the plugin commands" "$(pre copy-plugin "$f")" "claude plugin marketplace add syjkim0125/pazmo-agent-office
+claude plugin install pazmo-office@pazmo-agent-office"
+  copy_button E1 copy-plugin "$f"
+  same E1 "the sentence for Claude" "$(pre copy-ask "$f")" "$BASE_URL 허브에 Office 설치해줘"
+  copy_button E1 copy-ask "$f"
+  in_order E1 "$f" "install line, its 복사, 이 명령이 하는 일, then Claude Code로 설치하기 with the commands, their 복사, the sentence, its 복사" \
+    '<pre id="copy-value">' 'data-copy-target="copy-value"' '<h3>이 명령이 하는 일</h3>' '>Claude Code로 설치하기</h2>' \
+    '<pre id="copy-plugin">' 'data-copy-target="copy-plugin"' '<pre id="copy-ask">' 'data-copy-target="copy-ask"'
+}
+
+[ $# -gt 0 ] || { echo "give one or more checks: E1 E4-not-a-hub E4-not-apple-silicon E4-no-homebrew E3"; exit 2; }
 for c in "$@"; do
   case "$c" in
     E4-not-a-hub) e4_not_a_hub ;;
     E4-not-apple-silicon) e4_not_apple_silicon ;;
     E4-no-homebrew) e4_no_homebrew ;;
     E3) e3 ;;
+    E1) e1 ;;
     *) echo "unknown check $c"; failed=1 ;;
   esac
 done

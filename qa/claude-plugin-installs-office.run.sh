@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
+set -u
 # Whole QA run for docs/stories/claude-plugin-installs-office.md, no model needed. Run: bash qa/claude-plugin-installs-office.run.sh [--serve]
-# Needs an agent: none
+# Needs an agent: E1's three 복사 on /mac copy their blocks (a browser click; open the --serve browser address)
 # Needs a person: E2 and E5 (the QA Hub deployed from this branch: `oc login --web` and the QA Hub reachable from this
 #   Mac, then a full install line with the pairing approved; a Mac already connected to that hub for E5).
 # Runs on this Mac only, never on the person's own home: a fresh short test home (Colima's sockets need a short path) with
@@ -8,18 +9,20 @@
 #   1. this branch's hub in its company-certificate mode on 127.0.0.1 (no install line): E4-not-a-hub, E4-not-apple-silicon
 #   2. this branch's hub in router mode (public URL https://hub.example.test, Office commit HEAD, whose image is on no
 #      registry) behind a TLS front with a test CA; the test home's .curlrc routes hub.example.test to it and trusts that
-#      CA: E4-no-homebrew, E3 (the install line stops at a step in the window stand-in).
-# On exit it deletes the test home's VM and folder. --serve: step 2 only, prints the test home and keeps it until stopped.
-set -u
+#      CA: E1 (/mac as a test member before the setup check), E4-no-homebrew, E3 (the install line stops at a step in the
+#      window stand-in). Its test data: the first admin (exempt from the setup check, so they can invite) invites the test
+#      member qa-member@example.test; random passwords, the member's session kept in the temp folder, never printed.
+# On exit it deletes the test home's VM and folder. --serve: step 2 only, with a forwarding proxy that signs a browser in
+#   as the test member; prints the test home and the proxy's address and keeps them until stopped.
 cd "$(git rev-parse --show-toplevel)" || exit 1
 T=$(mktemp -d) || exit 1
 QA_HOME=$(mktemp -d /tmp/pqc.XXXX) || exit 1
 QA_NAME=pazmo-qa-cpi
-APP_PID=""; FRONT_PID=""; PORTS=""
+APP_PID=""; FRONT_PID=""; PROXY_PID=""; HUB_PORT=""; PORTS=""
 export PATH="/opt/homebrew/opt/node@24/bin:/opt/homebrew/bin:$PATH"
 stop_app() {
-  for p in $APP_PID $FRONT_PID; do pkill -P "$p" 2>/dev/null; kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done
-  APP_PID=""; FRONT_PID=""
+  for p in $APP_PID $FRONT_PID $PROXY_PID; do pkill -P "$p" 2>/dev/null; kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done
+  APP_PID=""; FRONT_PID=""; PROXY_PID=""""
 }
 cleanup() {
   stop_app
@@ -52,7 +55,7 @@ lan_hub() {
 # 2. The router-mode hub with a TLS front for https://hub.example.test, reached from the test home only.
 router_hub() {
   local port front
-  port=$(free_port); front=$(free_port); PORTS="$PORTS $port $front"
+  port=$(free_port); front=$(free_port); PORTS="$PORTS $port $front"; HUB_PORT=$port
   mkdir -p "$T/hub" || return 1
   openssl req -x509 -newkey rsa:2048 -nodes -keyout "$T/ca.key" -out "$T/ca.pem" -days 2 -subj "/CN=pazmo QA test CA" \
     -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" >/dev/null 2>&1 &&
@@ -82,10 +85,64 @@ EOF
     { echo "FAIL setup: router-mode hub not ready behind its TLS front"; tail -20 "$T/hub.log" "$T/front.log"; return 1; }
 }
 
+# The test member before the setup check (E1), through the router-mode hub's own routes: the first admin accepts their
+# invite and exempts themself on /mac (so /members opens), invites qa-member@example.test, who accepts. Writes the
+# member's session to $T/member.session (mode 600).
+member_session() {
+  head -1 "$T/hub.log" >"$T/first.json"
+  cat >"$T/member.mjs" <<'EOF'
+import { randomBytes } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const [root, via, first, out] = process.argv.slice(2);
+const c = await import(join(root, "scripts/qa-hub-client.mjs"));
+const t = c.hubTarget({ hub: "https://hub.example.test", via });
+const csrfOf = (html) => /name="csrf" value="([^"]+)"/.exec(html)?.[1] ?? c.refuse("no csrf on the page");
+const sessionOf = (a) => [a.headers["set-cookie"] ?? []].flat().map((l) => /^pazmo_hub=([^;]+)/.exec(l)?.[1]).find(Boolean);
+const accept = async (link, email) => {
+  const token = /\/invite\/([A-Za-z0-9_-]{43})/.exec(link)?.[1] ?? c.refuse("no invite link");
+  const password = randomBytes(18).toString("base64url");
+  const a = await c.hubRequest(t, "POST", `/invite/${token}`, { body: new URLSearchParams({ email, password, password2: password, label: "QA" }) });
+  return sessionOf(a) ?? c.refuse(`the invite of ${email} was not accepted (${a.status})`);
+};
+await c.runFixture(async () => {
+  const admin = await accept(JSON.parse(readFileSync(first, "utf8")).adminInvite, "qa-admin@example.test");
+  const mac = await c.hubRequest(t, "GET", "/mac", { cookie: admin });
+  await c.hubRequest(t, "POST", "/mac/exempt", { cookie: admin, body: new URLSearchParams({ csrf: csrfOf(mac.text) }) });
+  const members = await c.hubRequest(t, "GET", "/members", { cookie: admin });
+  if (members.status !== 200) c.refuse(`the admin cannot open /members (${members.status})`);
+  const made = await c.hubRequest(t, "POST", "/invites", { cookie: admin, body: new URLSearchParams({ csrf: csrfOf(members.text), name: "QA 팀원", email: "qa-member@example.test" }) });
+  writeFileSync(out, await accept(made.text, "qa-member@example.test"), { mode: 0o600 });
+});
+EOF
+  node "$T/member.mjs" "$PWD" "http://127.0.0.1:$HUB_PORT" "$T/first.json" "$T/member.session" >"$T/member.log" 2>&1
+  tail -1 "$T/member.log" | grep -q 'RESULT: OK' || { echo "FAIL setup: test member: $(tail -1 "$T/member.log")"; return 1; }
+}
+
+# A forwarding proxy for a browser (docs/qa.md "Browser access to a router-mode Hub") that also sends the test member's
+# session, so a browser opens /mac as that member without a password. Sets PROXY_URL.
+browser_proxy() {
+  local pf="$T/proxy.port"
+  node -e '
+const http=require("http"),fs=require("fs");const [port,sess,pf]=process.argv.slice(1);const cookie="pazmo_hub="+fs.readFileSync(sess,"utf8").trim();
+const s=http.createServer((q,r)=>{const h={...q.headers,host:"hub.example.test",cookie};if(q.headers.origin)h.origin="https://hub.example.test";
+const o=http.request({host:"127.0.0.1",port,path:q.url,method:q.method,headers:h},(u)=>{const hs={...u.headers};delete hs["set-cookie"];r.writeHead(u.statusCode,hs);u.pipe(r)});
+o.on("error",()=>{r.writeHead(502);r.end()});q.pipe(o)});s.listen(0,"127.0.0.1",()=>fs.writeFileSync(pf,String(s.address().port)));
+process.on("SIGTERM",()=>process.exit(0));' "$HUB_PORT" "$T/member.session" "$pf" &
+  PROXY_PID=$!
+  for _ in $(seq 1 20); do [ -s "$pf" ] && break; sleep 0.5; done
+  [ -s "$pf" ] || { echo "FAIL setup: browser proxy"; return 1; }
+  PROXY_URL="http://127.0.0.1:$(cat "$pf")"; PORTS="$PORTS $(cat "$pf")"
+}
+
 if [ "${1:-}" = "--serve" ]; then
   router_hub || exit 2
+  member_session || exit 2
+  browser_proxy || exit 2
   echo "Serving https://hub.example.test to the test home $QA_HOME (its .curlrc routes the name), Office commit ${COMMIT:0:7}"
   echo "Conversation: BASE_URL=https://hub.example.test QA_HOME=$QA_HOME bash qa/claude-plugin-installs-office.sh <check>"
+  echo "E1: BASE_URL=https://hub.example.test QA_HOME=$QA_HOME QA_SESSION=$T/member.session bash qa/claude-plugin-installs-office.sh E1"
+  echo "Browser as the test member qa-member@example.test (before the setup check): $PROXY_URL/mac"
   wait "$APP_PID"; exit 0
 fi
 
@@ -93,8 +150,9 @@ if lan_hub; then
   BASE_URL="$LAN_URL" QA_HOME="$QA_HOME" QA_NAME="$QA_NAME" bash qa/claude-plugin-installs-office.sh E4-not-a-hub E4-not-apple-silicon || status=1
 else status=2; fi
 stop_app
-if router_hub; then
-  BASE_URL=https://hub.example.test QA_HOME="$QA_HOME" QA_NAME="$QA_NAME" bash qa/claude-plugin-installs-office.sh E4-no-homebrew E3 || status=1
+if router_hub && member_session; then
+  BASE_URL=https://hub.example.test QA_HOME="$QA_HOME" QA_NAME="$QA_NAME" QA_SESSION="$T/member.session" \
+    bash qa/claude-plugin-installs-office.sh E1 E4-no-homebrew E3 || status=1
 else status=2; fi
 
 cleanup; trap - EXIT
