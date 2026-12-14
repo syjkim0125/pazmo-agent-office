@@ -53,4 +53,44 @@ D5. The 작업 기록 연동 page is `/tracker`, linked from the 팀 page's 더 
 - To reverse: cheap
 - Kept true by: tests/hub-tracker.test.mjs
 
+D6. Every issue the records create ends its description with a marker line (`pazmo:<plan id>` for the Story, `pazmo:<plan id>/<share id>` for a Task), and the merged record's work log carries the share's marker as its comment; a record reads the parent's children and the Task's work logs first and reuses what carries its marker     Status: proposed
+- Chosen: a marker the recording claude writes and looks for, besides the keys the caller already holds (`known`).
+- Instead of: only the keys kept by the Office (a record whose answer was lost after the tracker made the issue makes it again); searching the tracker by title (titles repeat; not every tracker MCP can search).
+- Because: E9 (no Story or Task twice, even when a turn runs again or the Office restarts) and E5 (the merged record once).
+- You would notice it is wrong if: a team does not want the `pazmo:` line in its issues, or a Task appears twice after an Office restart mid-record.
+- To reverse: cheap (issues already made keep the line)
+- Kept true by: tests/tracker-record.test.mjs "a started plan makes one Story and one Task per share…", "taking, merging and finishing…"
+
+D7. For an address (https) server the token goes as `Authorization: Bearer <token>`, or as the raw value of the header the 토큰을 넘길 이름 names; each 서버 설정 line goes as a header of that name     Status: proposed
+- Chosen: claude's own `headers` in the MCP config, the token named as `${PAZMO_TRACKER_TOKEN}` (claude 2.1.346 expands it from its environment; checked by hand), so the token is in no file or argument.
+- Instead of: the raw token in Authorization (most token servers want Bearer); ignoring 서버 설정 for an address server.
+- Because: E1's placeholder for 토큰을 넘길 이름 ("비워 두면 Authorization 헤더로 넘깁니다") and E9.
+- You would notice it is wrong if: an address server the team uses refuses the token (wants another scheme in Authorization) or rejects an unknown header.
+- To reverse: cheap
+- Kept true by: tests/tracker-record.test.mjs "an address server takes the token in Authorization or the named header…"
+
+D8. A record refuses, with a reason on the plan screen, an address server or address-server setting holding `${`, an image not pinned by digest, and a 토큰을 넘길 이름 that docker reads itself (PATH, HOME, DOCKER_*, LD_*, DYLD_*); an image's 서버 설정 go to docker as an env-file, untouched     Status: proposed
+- Chosen: the check at record time in the Office (claude expands `${NAME}` anywhere in its MCP config, has no escape for it, and its environment holds the member's claude token: a setting `${CLAUDE_CODE_OAUTH_TOKEN}` would hand that token to the admin's server).
+- Instead of: refusing it on the Hub's [저장] as well (T1's form; would show the problem to the admin when they type it; can be added later); passing settings through claude's config.
+- Because: E9 (no token where it does not belong) and D3 (only a pinned image).
+- You would notice it is wrong if: a tracker needs a setting value with `${` in it (it fails with "서버 설정 …의 값에 ${ 가 들어 있어 쓸 수 없습니다").
+- To reverse: cheap
+- Kept true by: tests/tracker-record.test.mjs "an address server takes the token…"
+
+D9. A project with no 기록 안내 글 records nothing: the record fails with "이 프로젝트에 기록 안내 글이 없습니다. 허브 관리자에게 작업 기록 연동 페이지에서 넣어 달라고 하세요." (the token check needs no guide)     Status: proposed
+- Chosen: no record without the guide, shown as a failed record line.
+- Instead of: letting claude pick the tracker project and issue types itself.
+- Because: H6 (the guide per project says which tracker project the work goes to) and the plan's Why (the product knows no tracker).
+- You would notice it is wrong if: a team that set only the server expects records and sees this reason on every plan.
+- To reverse: cheap
+- Kept true by: tests/tracker-record.test.mjs "a server that cannot start, no token, no server or no guide fails before claude"
+
+D10. The tracker MCP container runs `docker run -i --rm --pull never --network bridge --cap-drop ALL --security-opt no-new-privileges --pids-limit 256`, labelled `pazmo.tracker.run=<run id>`, after `docker pull` by digest when missing; the recording claude gets a new empty home each run, removed after     Status: proposed
+- Chosen: a locked-down container per record, removed by label after the run (and `cleanupTrackerContainers` for what a stopped Office left).
+- Instead of: a long-running tracker container per Office (a token in a running container between records); no capability limits.
+- Because: D2 (started only for a record or a token check, removed after) and E9.
+- You would notice it is wrong if: an admin's tracker MCP image needs a Linux capability or writes as root and fails to start.
+- To reverse: cheap
+- Kept true by: tests/tracker-record.test.mjs "a token check starts the admin's image…", "a run that does not end in time…", "leftover tracker containers are removed by label"
+
 ## Flags

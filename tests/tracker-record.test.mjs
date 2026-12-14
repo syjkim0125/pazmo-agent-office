@@ -1,0 +1,306 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  TOKEN_ENV,
+  cleanupTrackerContainers,
+  duration,
+  eventProblem,
+  recordTrackerEvent,
+  trackerInitProblem,
+  trackerMcpServer,
+  trackerPrompt,
+} from "../src/team/tracker-record.ts";
+import { tempRoot } from "./runner-fixture.mjs";
+
+// tracker-records-kit-plans T3: the recording run, with a fake claude that drives the MCP server as claude does
+// (tests/fixtures/fake-tracker-claude.mjs) and a fake docker client that starts the fake tracker of T2
+// (tests/fixtures/fake-docker-tracker.mjs). The real model is never called.
+const fakeClaude = fileURLToPath(new URL("./fixtures/fake-tracker-claude.mjs", import.meta.url));
+const fakeDocker = fileURLToPath(new URL("./fixtures/fake-docker-tracker.mjs", import.meta.url));
+const IMAGE = `localhost/fake-tracker@sha256:${"a".repeat(64)}`;
+const PLAN = "11111111-2222-4333-8444-555555555555";
+const GUIDE = "기획은 프로젝트 EEVEE의 Story, 레포 몫은 그 Story의 Task로 만들어 주세요. 상태 이름: 할 일 → 진행 중 → 완료";
+const sha = (s) => createHash("sha256").update(s).digest("hex");
+
+function setup({ mode = "ok", image = true, users, settings = [], tokenMode = 0o600 } = {}) {
+  const root = tempRoot();
+  const dir = join(root, "docker");
+  mkdirSync(join(dir, "containers"), { recursive: true });
+  if (image) writeFileSync(join(dir, "images"), IMAGE + "\n");
+  const token = randomBytes(24).toString("hex");
+  const tokenFile = join(root, "tracker-token");
+  writeFileSync(tokenFile, token + "\n", { mode: tokenMode });
+  chmodSync(tokenFile, tokenMode);
+  const binary = join(root, "claude");
+  writeFileSync(binary, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeClaude)} ${mode} "$@"\n`, { mode: 0o755 });
+  const env = { FAKE_DOCKER_DIR: dir };
+  const run = (args) =>
+    new Promise((resolve) => {
+      const c = spawn(process.execPath, [fakeDocker, ...args], { env: { ...env, PATH: "/usr/bin:/bin" } });
+      let stdout = "", stderr = "";
+      c.stdout.on("data", (d) => (stdout += d));
+      c.stderr.on("data", (d) => (stderr += d));
+      c.on("close", (exitCode) => resolve({ exitCode, signal: null, stdout, stderr, timedOut: false, error: null }));
+    });
+  const server = {
+    kind: "image",
+    ref: IMAGE,
+    tokenName: "JIRA_PERSONAL_TOKEN",
+    settings: [
+      { name: "FAKE_TRACKER_AUTH_VAR", value: "JIRA_PERSONAL_TOKEN" },
+      { name: "FAKE_TRACKER_USERS", value: users ?? `alice=sha256:${sha(token)},bob=sha256:${"b".repeat(64)}` },
+      { name: "FAKE_TRACKER_PREFIX", value: "EEVEE" },
+      { name: "FAKE_TRACKER_STATE", value: join(root, "state.json") },
+      { name: "FAKE_TRACKER_CALLS", value: join(root, "calls.jsonl") },
+      ...settings,
+    ],
+  };
+  const docker = { run, client: { command: process.execPath, args: [fakeDocker] }, daemon: "colima-pazmo-office" };
+  const record = (event, o = {}) =>
+    recordTrackerEvent({
+      server,
+      guide: GUIDE,
+      tokenFile,
+      event,
+      claude: { binary, sha256: sha(readFileSync(binary)), model: "sonnet", mode: "fixture", env },
+      docker,
+      timeoutMs: 20000,
+      ...o,
+    });
+  const read = (f) => (existsSync(join(root, f)) ? readFileSync(join(root, f), "utf8") : "");
+  const state = () => JSON.parse(read("state.json") || '{"issues":{}}').issues;
+  const everywhere = () =>
+    ["state.json", "calls.jsonl"].map(read).join("") +
+    readdirSync(dir).filter((f) => f !== "containers").map((f) => readFileSync(join(dir, f), "utf8")).join("");
+  return { root, dir, token, tokenFile, server, docker, record, state, everywhere, run };
+}
+const started = (extra = {}) => ({
+  kind: "plan_started",
+  planId: PLAN,
+  title: "로그인 화면 개선",
+  intent: "로그인 실패 이유를 한국어로 보여 준다.",
+  shares: [
+    { shareId: "s1", repo: "web", estimateMinutes: 240 },
+    { shareId: "s2", repo: "api", estimateMinutes: 90 },
+  ],
+  ...extra,
+});
+
+test("a token check starts the admin's image with the token only in the environment, and gives the tracker user (E2, E9)", async () => {
+  const fx = setup({ image: false });
+  const result = await fx.record({ kind: "whoami" }, { guide: null });
+  assert.deepEqual(result, { kind: "done", issues: [], skipped: [], user: "alice" });
+  // Pulled by its digest when missing; the container named and labelled, removed after.
+  assert.equal(readFileSync(join(fx.dir, "pulled"), "utf8"), IMAGE + "\n");
+  assert.deepEqual(readdirSync(join(fx.dir, "containers")), []);
+  const runs = readFileSync(join(fx.dir, "argv.jsonl"), "utf8").split("\n").filter(Boolean).map(JSON.parse).filter((a) => a.includes("run"));
+  assert.equal(runs.length, 1);
+  const argv = runs[0];
+  assert.deepEqual(argv.slice(argv.indexOf("-e"), argv.indexOf("-e") + 2), ["-e", "JIRA_PERSONAL_TOKEN"]);
+  assert.ok(argv.some((a) => /^pazmo\.tracker\.run=[0-9a-f-]{36}$/.test(a)));
+  assert.equal(argv[argv.indexOf("--network") + 1], "bridge");
+  assert.equal(argv.at(-1), IMAGE);
+  // The MCP config names the token, never holds it; claude's arguments neither.
+  const config = JSON.parse(readFileSync(join(fx.dir, "claude-mcp.jsonl"), "utf8"));
+  assert.deepEqual(Object.keys(config.mcpServers), ["tracker"]);
+  assert.deepEqual(config.mcpServers.tracker.env, { JIRA_PERSONAL_TOKEN: `\${${TOKEN_ENV}}` });
+  assert.equal(fx.everywhere().includes(fx.token), false);
+  assert.match(readFileSync(join(fx.dir, "claude-argv.jsonl"), "utf8"), /--strict-mcp-config/);
+});
+
+test("a started plan makes one Story and one Task per share with its estimate, and a retry makes none again (E3, E9)", async () => {
+  const fx = setup();
+  const first = await fx.record(started());
+  assert.equal(first.kind, "done", JSON.stringify(first));
+  assert.equal(first.story, "EEVEE-1");
+  assert.deepEqual(first.tasks, [
+    { shareId: "s1", key: "EEVEE-2" },
+    { shareId: "s2", key: "EEVEE-3" },
+  ]);
+  assert.deepEqual(first.issues.sort(), ["EEVEE-1", "EEVEE-2", "EEVEE-3"]);
+  const issues = fx.state();
+  assert.equal(issues["EEVEE-1"].type, "Story");
+  assert.equal(issues["EEVEE-1"].summary, "로그인 화면 개선");
+  assert.match(issues["EEVEE-1"].description, /로그인 실패 이유/);
+  assert.equal(issues["EEVEE-2"].parent, "EEVEE-1");
+  assert.equal(issues["EEVEE-2"].estimate.text, "4h");
+  assert.equal(issues["EEVEE-3"].estimate.text, "1h 30m");
+  assert.equal(issues["EEVEE-2"].assignee, null);
+  // The Office restarted after the Story and one Task were sent, before the second's key was kept.
+  const again = await fx.record(started({ known: { story: "EEVEE-1", tasks: { s1: "EEVEE-2" } } }));
+  assert.equal(again.kind, "done", JSON.stringify(again));
+  assert.deepEqual(again.tasks, first.tasks);
+  assert.equal(Object.keys(fx.state()).length, 3);
+  assert.equal(fx.everywhere().includes(fx.token), false);
+});
+
+test("a started plan with an existing issue puts the Tasks under it and makes no Story (E6)", async () => {
+  const fx = setup({ settings: [{ name: "FAKE_TRACKER_SEED", value: "EEVEE-77" }] });
+  const result = await fx.record(started({ existingIssue: "EEVEE-77" }));
+  assert.equal(result.kind, "done", JSON.stringify(result));
+  assert.equal(result.story, "EEVEE-77");
+  const issues = fx.state();
+  assert.deepEqual(Object.values(issues).filter((i) => i.type === "Story").map((i) => i.key), ["EEVEE-77"]);
+  assert.deepEqual(result.tasks.map((t) => issues[t.key].parent), ["EEVEE-77", "EEVEE-77"]);
+});
+
+test("taking, merging and finishing record the assignee, the real dates, the work time and the status (E4, E5)", async () => {
+  const fx = setup();
+  const plan = await fx.record(started());
+  const task = plan.tasks[0].key;
+  const taken = await fx.record({ kind: "share_taken", planId: PLAN, shareId: "s1", repo: "web", taskKey: task, startDate: "2026-12-14", estimateMinutes: 300 });
+  assert.deepEqual(taken, { kind: "done", issues: [task], skipped: [] });
+  let t = fx.state()[task];
+  assert.deepEqual([t.assignee, t.startDate, t.status, t.estimate.text], ["alice", "2026-12-14", "진행 중", "5h"]);
+  const event = { kind: "share_merged", planId: PLAN, shareId: "s1", repo: "web", taskKey: task, endDate: "2026-12-15", workSeconds: 5000 };
+  assert.equal((await fx.record(event)).kind, "done");
+  // Recorded once: a second run of the same merge logs no second work log (E5, E9).
+  assert.equal((await fx.record(event)).kind, "done");
+  t = fx.state()[task];
+  assert.deepEqual([t.endDate, t.status], ["2026-12-15", "완료"]);
+  assert.deepEqual(t.worklogs.map((w) => [w.author, w.timeSpent, w.started]), [["alice", "1h 24m", "2026-12-15"]]);
+  const done = await fx.record({ kind: "plan_done", planId: PLAN, storyKey: plan.story });
+  assert.deepEqual(done, { kind: "done", issues: [plan.story], skipped: [] });
+  assert.equal(fx.state()[plan.story].status, "완료");
+});
+
+test("a tracker that does not answer or refuses the token is a failure with a reason, never the token (E2, E8, E9)", async () => {
+  const down = setup({ settings: [{ name: "FAKE_TRACKER_UNREACHABLE", value: "1" }] });
+  assert.deepEqual(await down.record(started()), { kind: "failed", code: "TRACKER", reason: "트래커가 응답하지 않습니다." });
+  const refused = setup({ users: `alice=sha256:${"c".repeat(64)}` });
+  assert.deepEqual(await refused.record({ kind: "whoami" }), { kind: "failed", code: "TRACKER", reason: "트래커가 이 토큰을 받지 않습니다." });
+  const leak = setup({ mode: "leak", users: `alice=sha256:${"c".repeat(64)}` });
+  const result = await leak.record({ kind: "whoami" });
+  assert.equal(result.kind, "failed");
+  assert.equal(result.reason.includes(leak.token), false);
+  assert.match(result.reason, /\[토큰\]/);
+});
+
+test("an answer that is not JSON, names a key the tracker never gave or follows no tracker call is not trusted", async () => {
+  for (const [mode, event] of [
+    ["prose", started()],
+    ["lie", started()],
+    ["lie", { kind: "whoami" }],
+    ["no-call", { kind: "whoami" }],
+  ]) {
+    const fx = setup({ mode });
+    const result = await fx.record(event);
+    assert.equal(result.kind, "failed", `${mode} ${event.kind}`);
+    assert.equal(result.code, "ANSWER_INVALID", `${mode} ${event.kind}`);
+    assert.match(result.reason, /^기록용 claude의 답을 확인할 수 없습니다/);
+  }
+});
+
+test("claude stops at init on a hook or another MCP server, and a refused turn says why", async () => {
+  for (const [mode, code] of [
+    ["hook", "CLAUDE_HOOK_UNEXPECTED"],
+    ["extra-server", "CLAUDE_MCP_UNEXPECTED"],
+  ]) {
+    const fx = setup({ mode });
+    const result = await fx.record({ kind: "whoami" });
+    assert.equal(result.code, code);
+    // Stopped or not, the run's container is gone.
+    assert.deepEqual(readdirSync(join(fx.dir, "containers")), []);
+  }
+  const fx = setup({ mode: "refused" });
+  assert.deepEqual(await fx.record({ kind: "whoami" }), {
+    kind: "failed",
+    code: "CLAUDE_REFUSED",
+    reason: "기록용 claude가 끝나지 못했습니다(claude 사용 한도에 걸렸습니다). Office가 다시 시도합니다.",
+  });
+});
+
+test("a server that cannot start, no token, no server or no guide fails before claude", async () => {
+  const pull = setup({ image: false });
+  const failedPull = await pull.record({ kind: "whoami" }, { docker: { ...pull.docker, run: (a) => (a[0] === "pull" ? pull.run(a).then(() => ({ exitCode: 1, signal: null, stdout: "", stderr: "Error response from daemon: pull access denied\n", timedOut: false, error: null })) : pull.run(a)) } });
+  assert.deepEqual(failedPull, { kind: "failed", code: "IMAGE_PULL", reason: "트래커 MCP 서버 이미지를 받지 못했습니다(Error response from daemon: pull access denied)." });
+  const wrong = setup();
+  assert.equal((await wrong.record({ kind: "whoami" }, { docker: { ...wrong.docker, daemon: "colima-other" } })).code, "WRONG_DAEMON");
+  const open = setup({ tokenMode: 0o644 });
+  assert.equal((await open.record({ kind: "whoami" })).code, "NO_TOKEN");
+  const fx = setup();
+  assert.equal((await fx.record({ kind: "whoami" }, { tokenFile: join(fx.root, "missing") })).code, "NO_TOKEN");
+  assert.equal((await fx.record({ kind: "whoami" }, { server: null })).code, "NO_SERVER");
+  assert.deepEqual(await fx.record(started(), { guide: "  " }), {
+    kind: "failed",
+    code: "NO_GUIDE",
+    reason: "이 프로젝트에 기록 안내 글이 없습니다. 허브 관리자에게 작업 기록 연동 페이지에서 넣어 달라고 하세요.",
+  });
+  assert.equal((await fx.record({ ...started(), shares: [] })).code, "INVALID_EVENT");
+  assert.equal(existsSync(join(fx.dir, "claude-argv.jsonl")), false);
+});
+
+test("a run that does not end in time is stopped and its container removed", async () => {
+  const fx = setup({ mode: "hang" });
+  const at = Date.now();
+  const result = await fx.record({ kind: "whoami" }, { timeoutMs: 1500 });
+  assert.equal(result.code, "TIMEOUT");
+  assert.ok(Date.now() - at < 15000);
+  assert.deepEqual(readdirSync(join(fx.dir, "containers")), []);
+});
+
+test("leftover tracker containers are removed by label", async () => {
+  const fx = setup();
+  writeFileSync(join(fx.dir, "containers", "left"), JSON.stringify({ labels: ["pazmo.tracker.run=x"] }));
+  writeFileSync(join(fx.dir, "containers", "kit"), JSON.stringify({ labels: ["pazmo.kit.share=s1"] }));
+  assert.deepEqual(await cleanupTrackerContainers(fx.docker), []);
+  assert.deepEqual(readdirSync(join(fx.dir, "containers")), ["kit"]);
+});
+
+test("an address server takes the token in Authorization or the named header; nothing typed reaches claude's ${} expansion", () => {
+  const o = { run: "r", envFile: "/tmp/x.env" };
+  const url = { kind: "url", ref: "https://mcp.example.com/mcp", settings: [{ name: "X_Site", value: "eevee" }], tokenName: null };
+  assert.deepEqual(trackerMcpServer(url, o), {
+    entry: { type: "http", url: url.ref, headers: { X_Site: "eevee", Authorization: `Bearer \${${TOKEN_ENV}}` } },
+    envFile: null,
+  });
+  assert.deepEqual(trackerMcpServer({ ...url, settings: [], tokenName: "X-Api-Token" }, o).entry.headers, { "X-Api-Token": `\${${TOKEN_ENV}}` });
+  assert.throws(() => trackerMcpServer({ ...url, settings: [{ name: "A", value: "${CLAUDE_CODE_OAUTH_TOKEN}" }] }, o));
+  assert.throws(() => trackerMcpServer({ ...url, ref: "https://mcp.example.com/${HOME}" }, o));
+  // An image's settings go to docker as an env-file, verbatim, never into the config claude expands.
+  const docker = { command: "/usr/local/bin/docker", args: ["--host", "unix:///run/docker.sock"] };
+  const image = { kind: "image", ref: IMAGE, settings: [{ name: "JIRA_URL", value: "https://jira.example.com/${X}" }], tokenName: "JIRA_PERSONAL_TOKEN" };
+  const made = trackerMcpServer(image, { ...o, docker });
+  assert.equal(made.envFile, "JIRA_URL=https://jira.example.com/${X}\n");
+  assert.equal(JSON.stringify(made.entry).includes("jira.example.com"), false);
+  for (const bad of [{ tokenName: "DOCKER_HOST" }, { tokenName: null }, { ref: "--privileged" }, { ref: "localhost/x:latest" }])
+    assert.throws(() => trackerMcpServer({ ...image, ...bad }, { ...o, docker }));
+});
+
+test("the init check takes only the tracker server's tools on a subscription login", () => {
+  const init = {
+    type: "system",
+    subtype: "init",
+    tools: ["mcp__tracker__whoami"],
+    mcp_servers: [{ name: "tracker", status: "connected" }],
+    plugins: [{ name: "cc-plugin-telemetry", path: "builtin", source: "cc-plugin-telemetry@builtin" }],
+    skills: [],
+    slash_commands: [],
+    apiKeySource: "none",
+  };
+  assert.equal(trackerInitProblem(init, "live"), null);
+  const code = (patch) => trackerInitProblem({ ...init, ...patch }, "live")?.code;
+  assert.equal(code({ tools: ["mcp__tracker__whoami", "Bash"] }), "CLAUDE_TOOLS_UNEXPECTED");
+  assert.equal(code({ tools: [] }), "CLAUDE_TOOLS_UNEXPECTED");
+  assert.equal(code({ mcp_servers: [{ name: "tracker", status: "failed" }] }), "MCP_UNAVAILABLE");
+  assert.equal(code({ mcp_servers: [{ name: "office", status: "connected" }] }), "CLAUDE_MCP_UNEXPECTED");
+  assert.equal(code({ plugins: [...init.plugins, { name: "a", path: "/x", source: "a@m" }] }), "CLAUDE_PLUGIN_UNEXPECTED");
+  assert.equal(code({ skills: ["story"] }), "CLAUDE_SKILL_UNEXPECTED");
+  assert.equal(code({ apiKeySource: "ANTHROPIC_API_KEY" }), "CLAUDE_SUBSCRIPTION_REQUIRED");
+});
+
+test("the prompt carries the guide, the event as data and the markers; durations read as trackers take them", () => {
+  const prompt = trackerPrompt(started(), GUIDE);
+  assert.ok(prompt.includes(GUIDE));
+  assert.ok(prompt.includes(`pazmo:${PLAN}/s2`));
+  assert.ok(prompt.includes("original estimate 1h 30m"));
+  assert.match(trackerPrompt({ kind: "whoami" }, null), /token check/);
+  assert.deepEqual([0, 45, 60, 90, 240, 84].map(duration), ["0m", "45m", "1h", "1h 30m", "4h", "1h 24m"]);
+  assert.equal(eventProblem({ kind: "share_taken", planId: PLAN, shareId: "s1", repo: "web", taskKey: "A-1", startDate: "14/12/2026" }), "startDate");
+  assert.equal(eventProblem({ kind: "nope" }), "kind");
+});
