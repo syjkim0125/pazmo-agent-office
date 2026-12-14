@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { request } from "node:http";
+import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { HubStore, MAC_CODE_TTL } from "../src/hub/store.ts";
 import { StoryBoard } from "../src/hub/story-store.ts";
@@ -399,6 +400,49 @@ test("/mac in OpenShift mode shows curl -fsSL <origin>/install.sh | sh with a co
     assert.match(page.text, /<a href="\/start">내 Office 연결<\/a>/, label);
     assert.doesNotMatch(page.text, /curl|install\.sh|copy-value|copy\.js/i, `${label}: no command and no copy script`);
     assert.doesNotMatch(page.text, /<script(?! src="\/live\.js" defer><\/script>)/i, `${label}: no script but /live.js`);
+  }
+});
+
+test("claude-plugin-installs-office T4, E1, D10: under the install line and what it does, /mac shows Claude Code로 설치하기 with the plugin's two install commands and the sentence for Claude, each with its own 복사; a hub without the install line shows neither", async (t) => {
+  const os = await openshift(t, INSTALLER);
+  const admin = await os.enter(os.store.bootstrapAdmin());
+  const page = (await os.get("/mac", admin)).text;
+  // A member before the setup check (E1's state); the install line, its 복사 and what it does stay as they were.
+  assert.match(page, /<p><b>설치가 확인되면 허브를 쓸 수 있습니다\.<\/b><\/p>/);
+  assert.ok(page.includes(`<pre id="copy-value">curl -fsSL ${PUBLIC}/install.sh | sh</pre><p><span aria-live="polite"><button type="button" data-copy-target="copy-value">복사</button></span></p><h3>이 명령이 하는 일</h3>`));
+
+  const section = /<section aria-labelledby="claude-install-title">([\s\S]*?)<\/section>/.exec(page)?.[1] ?? "";
+  assert.match(section, /^<h2 id="claude-install-title">Claude Code로 설치하기<\/h2>/);
+  const at = (part) => page.indexOf(part);
+  assert.ok(at("이 명령이 하는 일") < at("Claude Code로 설치하기"), "under what the install line does");
+  assert.ok(at("Claude Code로 설치하기") < at('<h2 id="setup-title">설치 확인</h2>'), "above the setup check");
+
+  // The commands name the marketplace and plugin as this repository publishes them (T3, D8).
+  const market = JSON.parse(readFileSync(new URL("../.claude-plugin/marketplace.json", import.meta.url), "utf8"));
+  const plugin = JSON.parse(readFileSync(new URL("../plugins/pazmo-office/.claude-plugin/plugin.json", import.meta.url), "utf8"));
+  const repo = new URL(plugin.repository).pathname.slice(1);
+  assert.deepEqual(market.plugins.map((p) => p.name), [plugin.name]);
+  const commands = `claude plugin marketplace add ${repo}\nclaude plugin install ${plugin.name}@${market.name}`;
+  assert.equal(commands, "claude plugin marketplace add syjkim0125/pazmo-agent-office\nclaude plugin install pazmo-office@pazmo-agent-office", "E1's two lines");
+  const pres = [...section.matchAll(/<pre id="([^"]+)">([^<]*)<\/pre><p><span aria-live="polite"><button type="button" class="secondary" data-copy-target="([^"]+)" aria-describedby="([^"]+)">복사<\/button><\/span><\/p>/g)];
+  assert.deepEqual(
+    pres.map(([, id, text, target, described]) => ({ id, text, target, described })),
+    [
+      { id: "copy-plugin", text: commands, target: "copy-plugin", described: "copy-plugin" },
+      { id: "copy-ask", text: `${PUBLIC} 허브에 Office 설치해줘`, target: "copy-ask", described: "copy-ask" },
+    ],
+    "each block with its own 복사, which a screen reader hears with what it copies",
+  );
+  assert.equal((section.match(/<button/g) ?? []).length, 2);
+  assert.match(section, /Claude가 새 터미널 창을 열어 같은 설치를 시작하고, 로그인은 그 창에서 합니다\./);
+  const ids = [...page.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
+  assert.equal(new Set(ids).size, ids.length, `ids are unique on the page: ${ids}`);
+  assert.equal((page.match(/<script/g) ?? []).length, 2, "still /live.js and /copy.js only");
+
+  for (const [label, h] of [["self-CA", await lan(t)], ["router without an installer", await openshift(t)]]) {
+    const who = await h.enter(h.store.bootstrapAdmin());
+    const other = (await h.get("/mac", who)).text;
+    assert.doesNotMatch(other, /Claude Code로 설치하기|claude plugin|허브에 Office 설치해줘/, `${label}: the plugin needs the hub's install line (E4)`);
   }
 });
 

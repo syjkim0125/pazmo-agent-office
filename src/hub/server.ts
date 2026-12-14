@@ -513,7 +513,7 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
       if (path === "/mac") {
         // The setup check is shown only where it gates: a hub that can install a Mac in one line.
         const setup = install === null ? null : c.store.setupCheck(me.id, install);
-        return html(res, 200, page.mac(me, s.csrf, { macs: c.store.macs(me.id), install, approved: url.searchParams.get("approved") === "1", setup, officeCommit }, live()));
+        return html(res, 200, page.mac(me, s.csrf, { macs: c.store.macs(me.id), install, approved: url.searchParams.get("approved") === "1", setup, officeCommit, hub: base }, live()));
       }
       if (path === "/mac/approve") {
         // Checked before the lookup, so a member who is over the limit cannot tell a live code from a dead one.

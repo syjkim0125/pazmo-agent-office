@@ -82,4 +82,12 @@ D9. What Claude says about the install is the launcher's fixed words, said as th
 - To reverse: cheap
 - Kept true by: tests/office-plugin-install.test.mjs "claude-plugin-installs-office T3, E4: …" (three tests), "… T3, E2: the hub is the one its install line names …", "… T3, E5: a Mac already connected to the hub is started the same way; a record from before this launch is not read as this run's", "… T3, E3: a stop is said with its step, the reason and fix the install line left, and 다시 시작할까요?"
 
+D10. /mac's "Claude Code로 설치하기" is its own section right under the install line's (above 설치 확인), shown wherever the install line is: three sentences of its own, the two plugin commands in one block with one [복사], the sentence `<hub origin> 허브에 Office 설치해줘` in a second block with its [복사]. Both 복사 are neutral (secondary) buttons, each described by the block it copies. Nothing like it was on /mac before.   Status: proposed
+- Chosen: "Mac에서 Claude Code를 쓴다면 위 한 줄 대신 Claude에게 설치를 부탁할 수 있습니다. Claude가 새 터미널 창을 열어 같은 설치를 시작하고, 로그인은 그 창에서 합니다.", "먼저 터미널에서 아래 두 줄로 플러그인을 설치하세요. 처음 한 번이면 됩니다.", "그다음 Claude Code를 새로 시작해 아래 문장을 붙여 넣으세요." (a Claude Code already open when the plugin was installed may not have it yet); the hub address is the hub's own origin, as in its install line; a hub without the install line (사내 인증서) shows no section, since the plugin starts only from `/install.sh` (E4).
+- Instead of: a 복사 for each command line (two pastes for one step); the install line's filled 복사 style (three primary actions on one page, design checklist rule 5); three buttons named only 복사 with nothing a screen reader can tell apart; the section only before the setup check passes (the install line stays after it too).
+- Because: E1, Unchanged (the line, its 복사 and "이 명령이 하는 일" stay as they are) and the keyboard and screen reader quality bars.
+- You would notice it is wrong if: pasting the first block into the Mac's terminal does not leave `pazmo-office` installed, the sentence names another address than the install line's, or a screen reader on /mac cannot tell which 복사 copies the sentence.
+- To reverse: cheap
+- Kept true by: tests/hub-mac-pages.test.mjs "claude-plugin-installs-office T4, E1, D10: under the install line and what it does, /mac shows Claude Code로 설치하기 …"
+
 ## Flags
