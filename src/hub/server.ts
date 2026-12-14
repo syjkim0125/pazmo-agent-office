@@ -575,7 +575,9 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
     }
     if (path === "/invites") {
       const raw = c.store.createInvite(me, f("name"), f("email"), form.getAll("repo"));
-      return html(res, 200, page.created(me, "초대 링크", `받는 사람에게만 전달하세요.${fingerprintNote}`, `${base}/invite/${raw}`, chrome(), "72시간 동안 한 번만 쓸 수 있습니다."));
+      // claude-plugin-installs-office E7 (D11): where the hub gives the install line, the words to send with the link.
+      const more = install === null ? "" : page.sendWith(base);
+      return html(res, 200, page.created(me, "초대 링크", `받는 사람에게만 전달하세요.${fingerprintNote}`, `${base}/invite/${raw}`, chrome(), "72시간 동안 한 번만 쓸 수 있습니다.", more));
     }
     if ((m = new RegExp(`^/members/${ID}/password-reset$`).exec(path))) {
       const raw = c.store.createPasswordReset(me, m[1]);

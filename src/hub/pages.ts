@@ -445,9 +445,12 @@ export function start(me: Member, csrf: string, o: { macNudge: boolean }, chrome
 export function connectHelp() {
   return layout("Office에 붙여넣기", null, `<section><h1>Office에 붙여넣기</h1><p>${lns("이 주소는 연결 문자열입니다.", "Mac 한 줄 설치를 쓸 수 없는 허브에서는 레포 폴더마다 터미널에서 <code>pazmo-office hub-link --project &lt;레포 폴더&gt; --connect '&lt;연결 문자열&gt;'</code> 를 실행하세요.")}</p><p class="muted">연결 문자열은 허브의 <a href="/start">내 Office 연결</a>에서 만들 수 있습니다.</p></section>`);
 }
-/** `side`: a note behind an ⓘ (U49), such as how long the value stays usable. */
-export function created(me: Member, title: string, note: string, value: string, chrome: Chrome = {}, side = "") {
-  return layout(title, me, `<section><h1>${esc(title)}</h1><p>${say(note, false, side ? info("info-created", `${title} 설명`, side) : "")}</p><pre id="copy-value">${esc(value)}</pre><p><span aria-live="polite"><button type="button" data-copy-target="copy-value">복사</button></span></p><p class="muted">이 값은 다시 보여 주지 않습니다.</p><p><a href="/">돌아가기</a></p></section><script src="/copy.js" defer></script>`, chrome);
+/**
+ * `side`: a note behind an ⓘ (U49), such as how long the value stays usable. `more`: trusted markup under the value and
+ * its note, before 돌아가기 (the invite's 함께 보낼 말).
+ */
+export function created(me: Member, title: string, note: string, value: string, chrome: Chrome = {}, side = "", more = "") {
+  return layout(title, me, `<section><h1>${esc(title)}</h1><p>${say(note, false, side ? info("info-created", `${title} 설명`, side) : "")}</p><pre id="copy-value">${esc(value)}</pre><p><span aria-live="polite"><button type="button" data-copy-target="copy-value">복사</button></span></p><p class="muted">이 값은 다시 보여 주지 않습니다.</p>${more}<p><a href="/">돌아가기</a></p></section><script src="/copy.js" defer></script>`, chrome);
 }
 export function board(me: Member, csrf: string, rows: RequestRow[], repos: RepoView[], view: string, chrome: Chrome = {}) {
   const tabs = [["all", "전체"], ["mine", "내 요청·맡은 일"], ["repos", "내 레포"]]
@@ -618,6 +621,13 @@ export const officeAsk = (hub: string) => `${hub} 허브에 Office 설치해줘`
 /** A copy button for the `<pre>` `target`, which also describes it, so a screen reader tells this page's 복사 buttons apart. */
 const copyButton = (target: string) =>
   `<p><span aria-live="polite"><button type="button" class="secondary" data-copy-target="${target}" aria-describedby="${target}">복사</button></span></p>`;
+/**
+ * claude-plugin-installs-office E7 (D11): what an admin sends along with an invite link, so the invitee asks their Mac's
+ * Claude Code with the sentence /mac gives. The backticks stay in what is copied: a messenger shows the sentence as code.
+ */
+export const inviteNote = (hub: string) => `초대 링크로 들어온 뒤 Mac의 Claude Code에서 \`${officeAsk(hub)}\`라고 하면 설치됩니다.`;
+/** E7: the invite link page's 함께 보낼 말 under the link, with its own 복사 (described by what it copies, as on /mac). */
+export const sendWith = (hub: string) => `<p>함께 보낼 말:</p><pre id="copy-with">${esc(inviteNote(hub))}</pre>${copyButton("copy-with")}`;
 /** claude-plugin-installs-office E1 (D10): installing through the Mac's Claude Code, under the install line it starts. */
 const claudeInstall = (hub: string) =>
   `<section aria-labelledby="claude-install-title"><h2 id="claude-install-title">Claude Code로 설치하기</h2><p>${say("Mac에서 Claude Code를 쓴다면 위 한 줄 대신 Claude에게 설치를 부탁할 수 있습니다. Claude가 새 터미널 창을 열어 같은 설치를 시작하고, 로그인은 그 창에서 합니다.")}</p><p>${say("먼저 터미널에서 아래 두 줄로 플러그인을 설치하세요. 처음 한 번이면 됩니다.")}</p><pre id="copy-plugin">${esc(PLUGIN_INSTALL)}</pre>${copyButton("copy-plugin")}<p>${say("그다음 Claude Code를 새로 시작해 아래 문장을 붙여 넣으세요.")}</p><pre id="copy-ask">${esc(officeAsk(hub))}</pre>${copyButton("copy-ask")}</section>`;

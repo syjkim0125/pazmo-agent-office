@@ -90,4 +90,12 @@ D10. /mac's "Claude Code로 설치하기" is its own section right under the ins
 - To reverse: cheap
 - Kept true by: tests/hub-mac-pages.test.mjs "claude-plugin-installs-office T4, E1, D10: under the install line and what it does, /mac shows Claude Code로 설치하기 …"
 
+D11. The invite link page's 함께 보낼 말 sits under the link and its "이 값은 다시 보여 주지 않습니다.", above 돌아가기: a line "함께 보낼 말:", then the words to send in a block with its own neutral 복사 (described by that block), copied with the backticks around /mac's sentence; only for an invite (not a password reset link) and only on a hub that gives the install line. Nothing was sent along with an invite link before.   Status: proposed
+- Chosen: the words as E7 gives them, backticks included (`초대 링크로 들어온 뒤 Mac의 Claude Code에서 \`<hub origin> 허브에 Office 설치해줘\`라고 하면 설치됩니다.`), the sentence being `officeAsk(hub)`, the one /mac shows (D10); the same words for every invite (no link or code in them).
+- Instead of: the sentence without backticks (it runs into 라고: "…설치해줘라고"); Korean quotation marks; the words between the link and "이 값은 다시 보여 주지 않습니다." (that line is about the link); the section on a self-CA hub or on a reset link (the plugin starts only from `/install.sh`, E4; a reset member already has their Mac).
+- Because: E7, Unchanged ("받는 사람에게만 전달하세요.", "72시간 동안 한 번만 쓸 수 있습니다." and the link's 복사 stay as they are), and the keyboard and screen reader quality bars (two 복사 a screen reader tells apart).
+- You would notice it is wrong if: the copied words name another address than the invitee's /mac sentence, a messenger shows the backticks where it should show code, or a self-CA hub's invite page tells the invitee to ask Claude Code.
+- To reverse: cheap
+- Kept true by: tests/hub-mac-pages.test.mjs "claude-plugin-installs-office T5, E7, D11: under the invite link the page shows 함께 보낼 말 …"
+
 ## Flags
