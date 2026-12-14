@@ -7,19 +7,19 @@
       "rounds": 0
     },
     "E2": {
-      "status": "todo",
+      "status": "not run",
       "rounds": 0
     },
     "E3": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E4": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E5": {
-      "status": "todo",
+      "status": "not run",
       "rounds": 0
     },
     "E6": {
@@ -82,7 +82,7 @@
       "commits": [
         "b44213e"
       ],
-      "note": null
+      "note": "QA 1 (E2-E5): E3, E4 passed; E2, E5 not run (QA Hub needs the person's oc login --web to deploy this branch). Seen: Claude adds a sentence of its own after the launcher's fixed words (skill says to say them as they are and stop)."
     },
     {
       "id": "T4",
