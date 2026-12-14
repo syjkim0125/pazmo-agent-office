@@ -177,5 +177,7 @@ try {
 } catch (e) {
   if (!(e instanceof Refused)) throw e;
   const reason = /401/.test(e.message) ? "트래커가 이 토큰을 받지 않습니다." : /unreachable/i.test(e.message) ? "트래커가 응답하지 않습니다." : `트래커가 거절했습니다: ${e.message}`;
-  finish({ ok: false, reason: mode === "leak" ? `${reason} 토큰 ${process.env.PAZMO_TRACKER_TOKEN}` : reason });
+  // A token check the tracker refused for the token itself says so, as the prompt asks (tracker-records-kit-plans T5).
+  const token = event.kind === "whoami" && /401/.test(e.message) ? { token: "refused" } : {};
+  finish({ ok: false, reason: mode === "leak" ? `${reason} 토큰 ${process.env.PAZMO_TRACKER_TOKEN}` : reason, ...token });
 }

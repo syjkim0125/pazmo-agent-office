@@ -3,7 +3,10 @@ import { officeVersionText } from "./pages.ts";
 import { HUB_MAC_PROTOCOL } from "./protocol.ts";
 import type { RateLimit } from "./rate-limit.ts";
 import { FORM_LIMIT, json, readBody, type LinkHandler } from "./server.ts";
+import { trackerRow } from "./setup.ts";
 import { HubError, type HubStore } from "./store.ts";
+import { TRACKER_KEY } from "./tracker-protocol.ts";
+import type { TrackerSettings } from "./tracker-store.ts";
 
 const invalid = (message: string): never => {
   throw new HubError("INVALID", 400, message);
@@ -36,7 +39,10 @@ const ROUTES: Record<string, readonly Method[]> = {
   "/api/mac/link": ["POST"],
   "/api/mac/heartbeat": ["POST"],
   "/api/mac/revoke": ["POST"],
+  "/api/mac/tracker": ["GET"],
+  "/api/mac/tracker-token": ["POST"],
 };
+const TOKEN_STATES = ["ok", "refused", "missing"] as const;
 
 /**
  * Member-level API for a paired Mac: the device flow (`start`, `token`) needs no credential, everything else a Bearer Mac
@@ -55,6 +61,9 @@ export function macApi(
     install?: () => string | null;
     /** share-pool-distribution E6: after each heartbeat, a share waiting for an owner whose Mac is on may go to one. */
     beat?: () => void;
+    /** tracker-records-kit-plans T5: the Hub's 작업 기록 settings (the server an Office checks a token on, the token
+     * states). Absent: the tracker routes are 404, as on a hub from before them, and /api/mac/setup has no tracker row. */
+    tracker?: Pick<TrackerSettings, "team" | "officeSettings" | "token" | "setTokenState" | "forgetToken">;
   },
 ): LinkHandler {
   return async (req, res, url) => {
@@ -98,14 +107,29 @@ export function macApi(
     // for the Mac's `mac status`. Read only.
     if (path === "/api/mac/setup") {
       const setup = store.macSetup(mac, o.install?.() ?? null);
+      // tracker-records-kit-plans T5: the fifth row apart from `rows`, which a Mac from before it checks key by key.
+      const tracker = o.tracker && o.tracker.team().kind !== null ? trackerRow(o.tracker.token(mac.member.id), setup.rows) : null;
       return json(res, 200, {
         rows: setup.rows,
         ready: setup.ready,
         version: officeVersionText(setup.office, o.officeCommit ?? null, { reason: true }),
+        ...(tracker ? { tracker } : {}),
       });
     }
-    // Nothing to type-check, so no body is required: a Mac that posts nothing can still disconnect itself.
-    if (path === "/api/mac/revoke") return json(res, 200, store.revokeOwnMac(mac));
+    // tracker-records-kit-plans T5: the Hub's tracker MCP server, for the member's Office to check its token on (null
+    // when the Hub has none). No token is here: it is the Office's.
+    if (path === "/api/mac/tracker") {
+      if (!o.tracker) return json(res, 404, { error: "NOT_FOUND", message: "찾을 수 없는 경로입니다." });
+      return json(res, 200, { server: o.tracker.officeSettings(mac.member.id).server });
+    }
+    // Nothing to type-check, so no body is required: a Mac that posts nothing can still disconnect itself. Its Office
+    // leaves with the member's tracker token (mac disconnect removes it): the Hub knows no token of theirs until another
+    // Office says.
+    if (path === "/api/mac/revoke") {
+      const revoked = store.revokeOwnMac(mac);
+      o.tracker?.forgetToken(mac.member.id);
+      return json(res, 200, revoked);
+    }
     const raw = await readBody(req, FORM_LIMIT);
     // The Mac may have been revoked, or replaced by a newer one, while the body arrived. A stale Mac must not mint a link
     // (that would end the new Mac's link to the repo) or record a beat, so it is checked again with no await before the store call.
@@ -113,6 +137,16 @@ export function macApi(
     if (!mac) return unauthorized();
     const body = parse(raw);
     if (path === "/api/mac/link") return json(res, 200, store.macLink(mac, str(body, "repoId")));
+    // tracker-records-kit-plans T5: what the member's Office found of its tracker token (H4 reads it, /mac shows it).
+    if (path === "/api/mac/tracker-token") {
+      if (!o.tracker) return json(res, 404, { error: "NOT_FOUND", message: "찾을 수 없는 경로입니다." });
+      const state = str(body, "state");
+      if (!(TOKEN_STATES as readonly string[]).includes(state)) invalid("state는 ok, refused, missing 중 하나여야 합니다.");
+      const user = body.user === undefined || body.user === null ? null : str(body, "user");
+      if (state === "ok" && (user === null || !TRACKER_KEY.test(user))) invalid("ok에는 트래커의 사용자 아이디(user)가 필요합니다.");
+      o.tracker.setTokenState(mac.member.id, state as (typeof TOKEN_STATES)[number], state === "ok" ? user : null);
+      return json(res, 200, { ok: true });
+    }
     const detail = body.detail === undefined || body.detail === null ? null : str(body, "detail");
     const report = body.office === undefined && body.update === undefined ? null : { office: body.office, update: body.update };
     const beat = store.macHeartbeat(mac, str(body, "state"), detail, num(body, "until"), report);

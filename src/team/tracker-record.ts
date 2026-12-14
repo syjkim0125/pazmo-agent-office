@@ -37,6 +37,8 @@ import { dockerClient } from "../runners/container-verifier.ts";
 import { CONTAINER_DOCKER, CONTAINER_DOCKER_SOCKET, claudeContainerEnv, inOfficeContainer } from "../runtime/container.ts";
 import { officeVmDaemon } from "../runtime/qa-settings.ts";
 
+/** A token check's failure when the tracker refused the token itself (T5): the Hub keeps it as `refused`. */
+export const TOKEN_REFUSED = "TOKEN_REFUSED";
 /** The MCP server's name in the config: its tools are `mcp__tracker__<tool>`. */
 export const TRACKER_SERVER = "tracker";
 /** The environment variable of claude's own process that holds the person's tracker token. */
@@ -242,7 +244,7 @@ ${tasks}`;
 export function trackerPrompt(event: TrackerEvent, guide: string | null): string {
   const head = `You record one event of Pazmo Office's work in the team's tracker. Use only the tracker tools you have (mcp__${TRACKER_SERVER}__*). This run is not interactive: ask nothing, do nothing else.`;
   if (event.kind === "whoami")
-    return `${head}\n\nThis is a token check: call the tracker's tool that tells who the token belongs to (whoami or the like) and nothing else. Answer with its user id as "user". If the tracker refuses the token, answer ok false.\n\n${ANSWER}\n`;
+    return `${head}\n\nThis is a token check: call the tracker's tool that tells who the token belongs to (whoami or the like) and nothing else. Answer with its user id as "user". If the tracker refuses the token itself (unauthorized, 401, 403, an invalid or expired token), answer ok false and add "token": "refused" to that answer; for any other failure (no answer, a timeout, a server error) answer ok false without "token".\n\n${ANSWER}\n`;
   return `${head}
 
 The team's recording guide (기록 안내 글), written by the Hub admin. Follow it for the project, the issue types, the fields the values go in and the status names:
@@ -508,6 +510,10 @@ export function checkAnswer(event: TrackerEvent, t: Transcript, token: string | 
   if (!a) return unchecked("JSON이 아님");
   if (a.ok === false) {
     const reason = typeof a.reason === "string" && a.reason.trim() ? a.reason : "트래커가 기록을 받지 않았습니다.";
+    // T5: a token check the tracker refused for the token itself, as the tracker's own tool said it in this run; any
+    // other failure is no judgment of the token (a tracker that is down must not mark every token refused, H4).
+    if (event.kind === "whoami" && a.token === "refused" && t.calls > 0)
+      return { kind: "failed", code: TOKEN_REFUSED, reason: "트래커가 이 토큰을 받지 않습니다." };
     return { kind: "failed", code: "TRACKER", reason: readable(reason, token) };
   }
   if (a.ok !== true) return unchecked("ok가 없음");

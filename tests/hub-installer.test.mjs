@@ -233,6 +233,8 @@ case "$name" in
         # What the Office printed for the Mac command's team upload, finish or plan.
         case "$*" in
           *" container upload"* | *" container finish "* | *" container plan "*) if [ -n "\${FAKE_EXEC_OUT:-}" ]; then echo "$FAKE_EXEC_OUT"; fi ;;
+          # tracker-records-kit-plans T5: the Office's lines for tracker login; FAKE_TRACKER_EXIT is its exit status.
+          *" container tracker-login") if [ -n "\${FAKE_EXEC_OUT:-}" ]; then echo "$FAKE_EXEC_OUT"; fi; exit "\${FAKE_TRACKER_EXIT:-0}" ;;
         esac ;;
     esac ;;
 esac
@@ -2855,4 +2857,43 @@ test("claude-plugin-installs-office T6, E8: at login, on a Mac whose Claude Code
   assert.equal(r.log.split(FINISH_LABEL).length - 1, 1, r.log);
   assert.equal(w.docker().some((c) => c.endsWith(" --guide")), false);
   assert.deepEqual(records(w).filter((l) => l.includes("claude/skills")), []);
+});
+
+test("tracker-records-kit-plans T5, E2, E9, H8: tracker login hands the token from a pipe to the Office container on its standard input, never as an argument, and prints what the Office printed", async (t) => {
+  const w = await installed(t);
+  const TOKEN_LINE = "test-tracker-token-0123456789";
+  const said = "트래커 토큰을 화면에 보이지 않게 이 Mac의 Office 데이터에만 두었습니다.\n작업 기록 연결됨: alice";
+  const r = await command(w, ["tracker", "login"], { ...ON, FAKE_EXEC_OUT: said }, `${TOKEN_LINE}\n`);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.stdout, `${said}\n`);
+  assert.deepEqual(w.docker(), ["docker container inspect --format {{.State.Running}} pazmo-office", "docker exec -i pazmo-office pazmo-office container tracker-login"]);
+  assert.equal(w.input("docker"), `${TOKEN_LINE}\n`, "the token on the Office's standard input");
+  assert.equal(readFileSync(w.log, "utf8").includes(TOKEN_LINE), false, "no command got the token as an argument");
+  assert.equal(r.text.includes(TOKEN_LINE), false, "nor printed it");
+
+  // What the Office refused (a token the tracker does not take) is its exit status.
+  const refused = await command(w, ["tracker", "login"], { ...ON, FAKE_EXEC_OUT: "아직: 트래커가 이 토큰을 받지 않습니다. 다시 넣으세요.", FAKE_TRACKER_EXIT: "1" }, `${TOKEN_LINE}\n`);
+  assert.equal(refused.code, 1);
+  assert.match(refused.stdout, /트래커가 이 토큰을 받지 않습니다/);
+});
+
+test("tracker-records-kit-plans T5, E9: tracker login refuses before sending anything a standard input that is neither the terminal nor a pipe, an empty token, an Office that is off, and any argument", async (t) => {
+  const w = await installed(t);
+  const sent = () => w.docker().some((c) => c.startsWith("docker exec"));
+  const json = (text) => JSON.parse(text.trim());
+  const none = await command(w, ["tracker", "login"], ON);
+  assert.equal(none.code, 1);
+  assert.equal(json(none.stderr).code, "TRACKER_TTY");
+  assert.match(json(none.stderr).error, /토큰은 Mac 터미널에서 넣습니다/);
+  const empty = await command(w, ["tracker", "login"], ON, "\n");
+  assert.equal(json(empty.stderr).code, "TRACKER_TOKEN_EMPTY");
+  const off = await command(w, ["tracker", "login"], { FAKE_STATES: "pazmo-office=false" }, "test-tracker-token-0123456789\n");
+  assert.equal(json(off.stderr).code, "OFFICE_OFF");
+  assert.equal(sent(), false);
+  for (const args of [["tracker"], ["tracker", "login", "test-tracker-token-0123456789"], ["tracker", "logout"]]) {
+    const usage = await command(w, args, ON, "x\n");
+    assert.equal(usage.code, 2, args.join(" "));
+    assert.match(usage.stderr, /tracker login/);
+    assert.deepEqual(w.calls(), [], "a command it does not know touches nothing");
+  }
 });

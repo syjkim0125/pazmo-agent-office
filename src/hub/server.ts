@@ -14,6 +14,7 @@ import { safePath } from "./paths.ts";
 import { COPY_SCRIPT } from "./copy-script.ts";
 import { LIVE_SCRIPT } from "./live-script.ts";
 import { macApi } from "./mac-api.ts";
+import { trackerRow } from "./setup.ts";
 import { createRateLimit } from "./rate-limit.ts";
 import { installScript, macFileSums, type InstallerConfig } from "./installer.ts";
 import type { StoryBoard } from "./story-store.ts";
@@ -192,6 +193,7 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
     officeCommit,
     install: installLine,
     ...(kitBoard ? { beat: () => kitBoard.assignWaiting() } : {}),
+    ...(c.board ? { tracker: c.board.tracker } : {}),
   });
   /** hub-setup-first: a hub that installs a Mac in one line holds a member at /mac until they pass the setup check. A hub
    * on its own certificate cannot pair a Mac, so it gates nobody. */
@@ -523,7 +525,11 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
         return html(res, 200, page.members(me, s.csrf, c.store.members(), chrome(), c.store.repos(me.id).map((r) => ({ id: r.id, name: r.name }))));
       if (path === "/mac") {
         // The setup check is shown only where it gates: a hub that can install a Mac in one line.
-        const setup = install === null ? null : c.store.setupCheck(me.id, install);
+        const checked = install === null ? null : c.store.setupCheck(me.id, install);
+        // tracker-records-kit-plans S6, E2: the 작업 기록 연결됨 row beside the four, on a hub with a tracker server.
+        const tracker = c.board?.tracker;
+        const setup =
+          checked && tracker && tracker.team().kind !== null ? { ...checked, tracker: trackerRow(tracker.token(me.id), checked.rows) } : checked;
         return html(res, 200, page.mac(me, s.csrf, { macs: c.store.macs(me.id), install, approved: url.searchParams.get("approved") === "1", setup, officeCommit, hub: base }, live()));
       }
       if (path === "/mac/approve") {

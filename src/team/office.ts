@@ -54,6 +54,7 @@ import { newPlanHolder, planLink } from "./plan-link.ts";
 import type { PlanLink } from "./plan-link.ts";
 import { createKitSplitter } from "./kit-splitter.ts";
 import { TRACKER_MODEL, createTrackerLane } from "./tracker-lane.ts";
+import { createTrackerTokenWatch, type TrackerTokenWatch } from "./tracker-token.ts";
 import type { TrackerLane } from "./tracker-lane.ts";
 import type { TrackerRecordInput, TrackerRecordResult } from "./tracker-record.ts";
 import { createPlanner, planGitOps } from "./planner.ts";
@@ -178,6 +179,9 @@ export type TeamConfig = {
   /** Tests only: the tracker records' recording run (tracker-records-kit-plans T4); default `recordTrackerEvent` with
    * the image's claude and the token file in the Office data volume. */
   trackerRecord?: (input: TrackerRecordInput) => Promise<TrackerRecordResult>;
+  /** Tests only: the member's tracker token file (tracker-records-kit-plans T5). Given, the token check runs as in the
+   * Office image, where it always runs (default CONTAINER_TRACKER_TOKEN). */
+  trackerTokenFile?: string;
   /** The gh login for a Git host; default: `gh auth status --hostname` with `host`'s PATH and HOME. */
   ghOf?: (host: string) => Promise<GhResult>;
   /** The person's own HOME and PATH (and ssh agent) for the host git and gh of a Story Task; default: this
@@ -417,6 +421,8 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
   let kitLane: KitLane | undefined;
   /** The tracker records this member owes (tracker-records-kit-plans T4), live only. */
   let trackerLane: TrackerLane | undefined;
+  /** The member's tracker token check (tracker-records-kit-plans T5), in the Office image. */
+  let tokenWatch: TrackerTokenWatch | undefined;
   const timers: ReturnType<typeof setInterval>[] = [];
   let stopped = false;
   let store: TeamStore | undefined;
@@ -443,6 +449,7 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
       kitSplitter?.stop();
       kitLane?.stop();
       trackerLane?.stop();
+      tokenWatch?.stop();
       gate.stop();
       let failure: unknown;
       for (const result of await Promise.allSettled(engines.map(async (engine) => engine.office?.close())))
@@ -764,6 +771,7 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
     !kitSplitter?.active() &&
     !kitLane?.active() &&
     !trackerLane?.active() &&
+    !tokenWatch?.active() &&
     !checker?.active() &&
     !finisher?.active() &&
     !devWork?.active() &&
@@ -773,7 +781,7 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
    * Task's open record waits for its PL and runs nothing, so it does not keep the Office on its old version. */
   const updateIdle = (): boolean => {
     if (stopped || claimTicking || ex.busy() || gate.busy()) return false;
-    if (planner?.active() || kitSplitter?.active() || kitLane?.active() || trackerLane?.active() || checker?.active() || finisher?.active() || devWork?.active()) return false;
+    if (planner?.active() || kitSplitter?.active() || kitLane?.active() || trackerLane?.active() || tokenWatch?.active() || checker?.active() || finisher?.active() || devWork?.active()) return false;
     const open = teamStore.openClaim();
     return open === null || open.phase === "failed";
   };
@@ -1075,6 +1083,28 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
       ...(c.trackerRecord ? { record: c.trackerRecord } : {}),
       log,
     });
+  // The member's tracker token (tracker-records-kit-plans T5): checked when the Hub's tracker server or the token changed
+  // and every few hours, through the Mac link, so that /mac shows 작업 기록 연결됨 and the Hub knows who has none (H4).
+  // A token that is not there is told without claude; a check needs a live Office with its runners ready.
+  if (inOfficeContainer() || c.trackerTokenFile !== undefined) {
+    const imageClaude = async () => {
+      const install = (await discovery.load(imageHome, imagePath)).installs.claude;
+      return install.status === "ready" && !install.blocked && install.path && install.sha256
+        ? { binary: install.path, sha256: install.sha256, model: TRACKER_MODEL }
+        : null;
+    };
+    tokenWatch = createTrackerTokenWatch({
+      root: c.root,
+      link: c.macLinkOf ?? readMacLinkOnce,
+      client: macClientFor,
+      claude: imageClaude,
+      canCheck: () => live && !held() && !stopped && runnersUsable(),
+      ...(c.trackerTokenFile !== undefined ? { tokenFile: c.trackerTokenFile } : {}),
+      ...(c.trackerRecord ? { record: c.trackerRecord } : {}),
+      log,
+      now: clock,
+    });
+  }
   /** The kit session runner on the Office VM's docker (only in the Office image: elsewhere a turn says so). */
   function defaultKitSessions(kitLanes: () => KitLaneRepo[]): KitSessions {
     let client: ReturnType<typeof dockerClient> | null = null;
@@ -1203,12 +1233,15 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
     if (firstChecked) await watch.beat();
   });
   every(recheckMs, "mac repo check", () => watch.check());
+  if (tokenWatch) every(recheckMs, "tracker token check", () => tokenWatch!.tick());
   // The image the last change left behind, once its replacer has gone.
   if (images) every(recheckMs, "old Office image removal", () => images.retire());
   void (firstCheck ?? Promise.resolve())
     .catch((error) => log(`team: the start's runner check failed (${describe(error)}); trying again next cycle`))
     .then(() => {
       firstChecked = true;
+      // The token check right after the start's runner check (nothing to do while the last one stands).
+      if (!stopped && tokenWatch) void tokenWatch.tick().catch((error) => log(`team: the tracker token check failed (${describe(error)}); trying again next cycle`));
       if (!stopped) return watch.beat();
     })
     .catch((error) => log(`team: the presence failed (${describe(error)}); trying again next cycle`));
@@ -1249,6 +1282,7 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
       kitSplitter?.stop();
       kitLane?.stop();
       trackerLane?.stop();
+      tokenWatch?.stop();
       checker?.stop();
       finisher?.stop();
       devWork?.stop();

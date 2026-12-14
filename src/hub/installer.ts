@@ -428,9 +428,9 @@ const MAC_COMMAND = `#!/bin/sh
 # version: the Office runs in a container on its own Colima VM (pazmo-office), and this is how a person reaches it
 # from the Mac.
 #   ~/.pazmo/bin/pazmo-office mac disconnect
-#     Ends this Mac's connection to the hub, removes the member's claude and GitHub logins and the commit author (git
-#     user.name and user.email) from the Office's data, removes the Office container and stops the Office starting at
-#     login. The hub's install line connects it again.
+#     Ends this Mac's connection to the hub, removes the member's claude and GitHub logins, the tracker token and the
+#     commit author (git user.name and user.email) from the Office's data, removes the Office container and stops the
+#     Office starting at login. The hub's install line connects it again.
 #   ~/.pazmo/bin/pazmo-office uninstall
 #     The same, but this Mac stays connected to the hub: to go back to the Office an earlier hub's install line set up.
 # A Task under way refuses both, and then nothing changes. The Office VM and the Office's data (the repos it cloned)
@@ -453,6 +453,11 @@ const MAC_COMMAND = `#!/bin/sh
 #     it): start one from the conversation, list the projects one may start in, show the PL's plans and what waits on
 #     the PL, and send the PL's answer, plan approval or final review. They run in the Office container too, on its hub
 #     connection; the PL's words go to it byte for byte on standard input.
+#   ~/.pazmo/bin/pazmo-office tracker login
+#     Puts the member's tracker token (작업 기록) in the Office's data: typed or pasted at the terminal, which does not
+#     show it, or given on standard input from a pipe; never as an argument. The Office, which must be on, checks it with
+#     the hub's tracker MCP server and tells the hub, whose /mac row 작업 기록 연결됨 shows the result; it prints the
+#     result too, never the token.
 BREW="\${PAZMO_BREW_PREFIX:-/opt/homebrew}"
 PROFILE=__NAME__
 CONTAINER=__NAME__
@@ -480,6 +485,7 @@ usage() {
   echo "        ~/.pazmo/bin/pazmo-office team plan approve --share <shareId> --turn <turn> --hash <계획 hash>" >&2
   echo "        ~/.pazmo/bin/pazmo-office team plan review --share <shareId> --turn <turn> --verdict accept|fix|redirect [--text <파일 또는 ->]" >&2
   echo "        ~/.pazmo/bin/pazmo-office team upload --guide | team finish --guide | team plan --guide" >&2
+  echo "        ~/.pazmo/bin/pazmo-office tracker login" >&2
   exit 2
 }
 
@@ -663,6 +669,39 @@ team_plan() {
   fi
 }
 
+# tracker login (tracker-records-kit-plans T5, E2, H8): the member's tracker token goes to the Office on its standard
+# input, read here with the terminal's echo off (or from a pipe, for a script; a file or nothing is refused), never from an
+# argument. printf is the shell's own, so the token is in no process's arguments. The Office writes it into its data
+# (mode 600), checks it through its recording run, tells the hub and prints the result without the token.
+tracker_login() {
+  TOKEN=""
+  if [ -t 0 ]; then
+    office_on
+    printf '%s' "트래커 토큰을 붙여 넣고 Enter를 누르세요(화면에 보이지 않습니다): " >&2
+    if ! SAVED="$(stty -g 2>/dev/null)"; then
+      refuse TRACKER_TTY "터미널 설정을 읽지 못해 토큰을 받지 않았습니다. Mac 터미널에서 다시 실행하세요."
+    fi
+    trap 'stty "$SAVED" 2>/dev/null; echo >&2; exit 130' INT TERM HUP
+    stty -echo
+    IFS= read -r TOKEN || :
+    stty "$SAVED"
+    trap - INT TERM HUP
+    echo >&2
+  elif [ -p /dev/stdin ] || [ -S /dev/stdin ]; then
+    # A pipe from another program (a shell's pipe, or a socket pair as node gives its children).
+    office_on
+    IFS= read -r TOKEN || :
+  else
+    refuse TRACKER_TTY "토큰은 Mac 터미널에서 넣습니다(화면에 보이지 않게 입력받습니다). 터미널에서 ~/.pazmo/bin/pazmo-office tracker login 을 실행하세요."
+  fi
+  if [ -z "$TOKEN" ]; then
+    refuse TRACKER_TOKEN_EMPTY "토큰을 받지 못했습니다. 다시 실행해 트래커에서 받은 토큰을 붙여 넣으세요."
+  fi
+  if printf '%s\n' "$TOKEN" | office_docker_input exec -i "$CONTAINER" pazmo-office container tracker-login; then CODE=0; else CODE=$?; fi
+  TOKEN=""
+  return "$CODE"
+}
+
 # mac status (claude-plugin-installs-office T1, D1): the hub's setup check for this Mac's member and the Office version
 # line, in the hub's own words. The hub is asked with this Mac's token, which only the Office's data holds: in the
 # Office container when it is on, else in a container of its own on that data from the Office's image (as mac
@@ -797,6 +836,9 @@ case "$*" in
   "mac restart")
     mac_restart
     exit ;;
+  "tracker login")
+    tracker_login
+    exit ;;
   "mac disconnect") WHAT=disconnect ;;
   uninstall) WHAT=uninstall ;;
   *) usage ;;
@@ -864,7 +906,7 @@ drop_autostart
 echo "로그인할 때 Office 자동 실행을 지웠습니다"
 
 # On the Office's data, in a container of its own where no Office runs: disconnect ends the hub connection, and the
-# member's claude and GitHub logins and the commit author go. It says what it did; its result says whether the hub took the disconnect.
+# member's claude and GitHub logins, the tracker token and the commit author go. It says what it did; its result says whether the hub took the disconnect.
 if ! RESULT="$(office_docker run --rm -v "$VOLUME:/home/node" "$IMAGE" pazmo-office container "$WHAT")"; then
   echo "Office 데이터에서 마치지 못했습니다. 위의 메시지를 확인한 뒤 다시 실행하세요: ~/.pazmo/bin/pazmo-office $*" >&2
   exit 1
@@ -1319,7 +1361,7 @@ PLIST_EOF
   # This Mac has no Office of its own, nor node: what a person runs here to disconnect the Office or remove it is a sh
   # script (docs/stories/office-in-container.md, T8, Personal data, Operability). Both stop the Office the way the
   # install line does (a Task under way refuses it, and nothing changes), stop its starting at login, take the member's
-  # claude and GitHub logins and the commit author (D29, H8) out of its data and remove the Office container. disconnect also ends this Mac's hub
+  # claude and GitHub logins, the tracker token and the commit author (D29, H8) out of its data and remove the Office container. disconnect also ends this Mac's hub
   # connection; uninstall keeps it, for the Office an earlier hub's install line set up (roll back). The Office VM, the
   # data volume (the clones) and the image stay: the earlier Office runs its sandboxes on the same VM. Written first,
   # so that an install that stops half way can be undone.

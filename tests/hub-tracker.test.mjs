@@ -172,3 +172,61 @@ test("T1 E1: the 내 설정 switch turns 작업 기록 on and off for the member
   assert.match((await get("/team", pl)).text, /<a href="\/tracker">작업 기록 연동<\/a>/);
   assert.equal(safePath("/tracker"), "/tracker");
 });
+
+// ---- T5: the member's token as the Hub hears of it (E2, H4, the plan's Events to record) ----
+
+test("T5: what a member's Office found of the token is kept with the tracker user only while it works; a change is a 토큰 통함 / 안 통함 event, the same again none", () => {
+  const { t, pl, b } = withProject();
+  assert.deepEqual(t.token(pl.id), { state: "unknown", user: null, checkedAt: null });
+  t.setTokenState(pl.id, "missing", null);
+  t.setTokenState(pl.id, "missing", null);
+  t.setTokenState(pl.id, "ok", "alice");
+  assert.deepEqual([t.token(pl.id).state, t.token(pl.id).user], ["ok", "alice"]);
+  assert.equal(t.tokenState(pl.id), "ok");
+  t.setTokenState(pl.id, "ok", "alice");
+  t.setTokenState(pl.id, "ok", "alice2");
+  t.setTokenState(pl.id, "refused", "ignored");
+  assert.deepEqual(t.token(pl.id).user, null, "a user is kept only for a working token");
+  assert.deepEqual(
+    t.events(pl.id, 10).map((e) => [e.kind, e.detail]),
+    [
+      ["token_not_ok", '{"state":"refused"}'],
+      ["token_ok", '{"user":"alice2"}'],
+      ["token_ok", '{"user":"alice"}'],
+      ["token_not_ok", '{"state":"missing"}'],
+    ],
+  );
+  assert.deepEqual(t.events(b.id), [], "one member's token is theirs only");
+  t.forgetToken(pl.id);
+  assert.equal(t.tokenState(pl.id), "unknown");
+  assert.throws(() => t.setTokenState(pl.id, "unknown", null), { code: "INVALID" });
+});
+
+test("S6, E2: trackerRow passes with the tracker user, says what to run for a refused or missing token, and waits on the Mac and the Office until one has said", async () => {
+  const { trackerRow } = await import("../src/hub/setup.ts");
+  const rows = (mac, office) => [
+    { key: "mac", label: "Mac 연결됨", state: mac, text: "" },
+    { key: "office", label: "Office 켜짐", state: office, text: "" },
+  ];
+  const on = rows("pass", "pass");
+  assert.deepEqual(trackerRow({ state: "ok", user: "alice" }, on), { key: "tracker", label: "작업 기록 연결됨", state: "pass", text: "작업 기록 연결됨: alice" });
+  assert.deepEqual(trackerRow({ state: "refused", user: null }, on), {
+    key: "tracker",
+    label: "작업 기록 연결됨",
+    state: "wait",
+    text: "트래커가 이 토큰을 받지 않습니다. 다시 넣으세요.",
+    command: TRACKER_LOGIN,
+  });
+  assert.deepEqual(trackerRow({ state: "missing", user: null }, on), {
+    key: "tracker",
+    label: "작업 기록 연결됨",
+    state: "wait",
+    text: "이 Mac의 Office에 트래커 토큰이 없습니다. 넣으세요.",
+    command: TRACKER_LOGIN,
+  });
+  assert.deepEqual(trackerRow({ state: "unknown", user: null }, on).state, "checking");
+  assert.equal(trackerRow({ state: "unknown", user: null }, rows("wait", "wait")).text, "Mac을 연결하면 확인합니다.");
+  assert.equal(trackerRow({ state: "unknown", user: null }, rows("pass", "wait")).text, "Office가 켜지면 확인합니다.");
+  // What the Office last found stands while it is off: the token stays in its data.
+  assert.equal(trackerRow({ state: "ok", user: "alice" }, rows("pass", "wait")).state, "pass");
+});

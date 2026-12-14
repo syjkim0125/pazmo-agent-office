@@ -149,6 +149,46 @@ D17. The Office records one record at a time in the background, asked for in its
 - To reverse: cheap
 - Kept true by: tests/team-tracker-lane.test.mjs
 
+D18. The /mac row 작업 기록 연결됨 comes after the four rows, only on a hub with a tracker MCP server, and never counts in the setup check: the hub opens with the four rows as before; `/api/mac/setup` gives it apart from `rows`, as `tracker`, and `mac status` prints it last     Status: proposed
+- Chosen: pass `작업 기록 연결됨: <트래커의 내 아이디>`; refused `아직: 트래커가 이 토큰을 받지 않습니다. 다시 넣으세요.` and no token `아직: 이 Mac의 Office에 트래커 토큰이 없습니다. 넣으세요.`, each with `~/.pazmo/bin/pazmo-office tracker login`; before an Office has said, `확인 중: Office가 트래커 토큰을 확인하는 중입니다.` (or the earlier rows' `Mac을 연결하면 확인합니다.` / `Office가 켜지면 확인합니다.`); what the Office last found stands while it is off; with the row shown and the four not passed, the line above reads `아래 처음 네 칸이 모두 통과하면 허브로 들어갑니다. 작업 기록 연결됨은 작업 기록을 쓸 때만 필요합니다.`
+- Instead of: a fifth row in `rows` that the hub's gate waits on (members who never record would be held at /mac; a Mac from before T5 refuses an unknown row key in `mac status`).
+- Because: S6, E2 and the plan's Unchanged (the four rows' names and judgments; 작업 기록 off is the default).
+- You would notice it is wrong if: a team expects members without a token to be held at /mac, or the row shows on a hub whose tracker server is empty.
+- To reverse: cheap
+- Kept true by: tests/hub-setup.test.mjs "tracker-records-kit-plans S6, E2…", tests/hub-mac-api.test.mjs "tracker-records-kit-plans T5…", tests/hub-tracker.test.mjs "S6, E2: trackerRow…"
+
+D19. A token is `refused` only when the recording claude says, after a tracker tool call, that the tracker refused the token itself (whoami's answer carries `"token": "refused"`, code `TOKEN_REFUSED`); `missing` when the Office has no token file; any other failed check (tracker down, MCP server not connecting, claude not ready) is no judgment: nothing goes to the Hub, which keeps what it knew     Status: proposed
+- Chosen: the whoami prompt asks claude to mark a refusal of the token apart from other failures; `tracker login` prints `토큰을 확인하지 못했습니다: <이유>. Office가 나중에 다시 확인합니다.` for the rest.
+- Instead of: any failed whoami as refused (a tracker outage during a check would mark every member refused, and D14 skips their records for good).
+- Because: H4, D14 and E8 (the tracker being down is H5's, not a missing token).
+- You would notice it is wrong if: an address (https) server that refuses a bad token already at connection never shows `트래커가 이 토큰을 받지 않습니다` on /mac, only `토큰을 확인하지 못했습니다` at `tracker login`.
+- To reverse: cheap
+- Kept true by: tests/tracker-record.test.mjs "a tracker that does not answer or refuses the token…", tests/tracker-token.test.mjs
+
+D20. The Office checks the token at `tracker login`, when the Hub's tracker server or the token file changed, every 6 hours after a settled result and every hour after a check that could not judge; a missing token is told without claude; the last check is kept in `<Office data>/team/tracker-check.json` as a hash of the server and the token file's identity (inode, size, time, mode), never of the token     Status: proposed
+- Chosen: a token watch beside the record lane in the Office image, looking every 5 minutes (the Mac check's period) and running whoami only when a check is due, live and with its runners ready; `tracker login` and the watch share the file, so neither checks what the other just did.
+- Instead of: hourly checks (24 claude runs a day per member with a token); checks only at login (an expired token would show as working on /mac for good).
+- Because: E2 ("몇 분 안에" after login), the plan's Events to record and the cost of a claude run per check.
+- You would notice it is wrong if: a token revoked in the tracker still shows `작업 기록 연결됨` on /mac hours later (until the next check, or the next record fails with H5's line).
+- To reverse: cheap
+- Kept true by: tests/tracker-token.test.mjs "T5: the Office tells the Hub a token that is not there without claude…", "T5, H4…"
+
+D21. The Hub keeps each member's token state in `hub_tracker_tokens` (state, the tracker user only while it works, when checked), told by their Office over the Mac token (`GET /api/mac/tracker` gives the server, `POST /api/mac/tracker-token` takes `ok`+user, `refused` or `missing`); a change is a `token_ok` (detail: user) or `token_not_ok` (detail: state) event in `hub_tracker_events`, the same answer again none; `mac disconnect` (`/api/mac/revoke`) forgets the state (unknown), `uninstall` does not reach the Hub and leaves it     Status: proposed
+- Chosen: the Mac API rather than a repo link (a member with no repo still has a Mac link); stored rows kept, no token or token hash on the Hub.
+- Instead of: putting the state in the heartbeat (every beat would carry it; an old Hub would refuse the field); keeping the state after a disconnect (H4 would go on recording for a token that is gone).
+- Because: E2, E9 (no token on the Hub), H4 and the plan's Events to record (토큰 통함/안 통함).
+- You would notice it is wrong if: after `mac disconnect` and a new install, /mac shows the earlier tracker user before the new Office has checked.
+- To reverse: costly (stored rows and events)
+- Kept true by: tests/hub-tracker.test.mjs "T5: what a member's Office found…", tests/hub-mac-api.test.mjs "tracker-records-kit-plans T5…"
+
+D22. `~/.pazmo/bin/pazmo-office tracker login` takes no argument; it reads the token at the terminal with echo off, or one line from a pipe (a socket pair counts, as node gives its children); a file or no input is refused (`TRACKER_TTY`), so is an empty token (`TRACKER_TOKEN_EMPTY`) and an Office that is off (`OFFICE_OFF`); the Office takes one line of 8–4000 printable characters without spaces, and the command exits 1 unless the token was confirmed working or the hub has no server yet     Status: proposed
+- Chosen: the token on the Office container's standard input through the shell's own printf (in no process's arguments); `mac disconnect` and `uninstall` remove it with the claude and GitHub logins (`Office 데이터에서 claude와 GitHub 로그인, 트래커 토큰, 커밋 작성자를 지웠습니다`).
+- Instead of: taking the token as an argument or from a file (shell history, file left behind).
+- Because: E2, E9 and H8.
+- You would notice it is wrong if: a person's script that redirects a file into the command is refused.
+- To reverse: cheap
+- Kept true by: tests/hub-installer.test.mjs "tracker-records-kit-plans T5…", tests/container-setup.test.mjs "forgetContainerLogins removes…"
+
 ## Flags
 
 F1. Company certificate for the tracker MCP container (from T3)

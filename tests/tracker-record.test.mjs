@@ -172,10 +172,13 @@ test("taking, merging and finishing record the assignee, the real dates, the wor
 test("a tracker that does not answer or refuses the token is a failure with a reason, never the token (E2, E8, E9)", async () => {
   const down = setup({ settings: [{ name: "FAKE_TRACKER_UNREACHABLE", value: "1" }] });
   assert.deepEqual(await down.record(started()), { kind: "failed", code: "TRACKER", reason: "트래커가 응답하지 않습니다." });
+  // T5: a token check the tracker refused for the token is TOKEN_REFUSED (the Hub keeps `refused`); one the tracker did
+  // not answer is no judgment of the token.
   const refused = setup({ users: `alice=sha256:${"c".repeat(64)}` });
-  assert.deepEqual(await refused.record({ kind: "whoami" }), { kind: "failed", code: "TRACKER", reason: "트래커가 이 토큰을 받지 않습니다." });
+  assert.deepEqual(await refused.record({ kind: "whoami" }), { kind: "failed", code: "TOKEN_REFUSED", reason: "트래커가 이 토큰을 받지 않습니다." });
+  assert.deepEqual(await down.record({ kind: "whoami" }), { kind: "failed", code: "TRACKER", reason: "트래커가 응답하지 않습니다." });
   const leak = setup({ mode: "leak", users: `alice=sha256:${"c".repeat(64)}` });
-  const result = await leak.record({ kind: "whoami" });
+  const result = await leak.record(started());
   assert.equal(result.kind, "failed");
   assert.equal(result.reason.includes(leak.token), false);
   assert.match(result.reason, /\[토큰\]/);

@@ -2458,3 +2458,34 @@ test("office-in-container E3: an idle Office replaces its container with the Hub
   assert.ok(n.reports.every((r) => r.update === null));
   assert.ok(claims(same) > 0);
 });
+
+test("tracker-records-kit-plans T5: a team Office whose Mac is connected tells the Hub at its start that it has no tracker token, without claude, and asks the Hub again each Mac check but tells it again only when something changed", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const f = fixture(t);
+  f.link(await f.repo("alpha"), "a");
+  const mac = fakeMac();
+  const SERVER = { kind: "image", ref: `ghcr.io/team/tracker-mcp@sha256:${"a".repeat(64)}`, settings: [], tokenName: "JIRA_PERSONAL_TOKEN" };
+  const reports = [];
+  let asked = 0;
+  await f.open({
+    ...mac.config,
+    macClientFor: (file) => ({
+      ...mac.config.macClientFor(file),
+      async trackerServer() {
+        asked++;
+        return SERVER;
+      },
+      async reportTrackerToken(r) {
+        reports.push(r);
+      },
+    }),
+    trackerTokenFile: join(f.data, "no-tracker-token"),
+    trackerRecord: async () => assert.fail("no claude run for a token that is not there"),
+  });
+  await flush();
+  assert.deepEqual(reports, [{ state: "missing" }]);
+  t.mock.timers.tick(300000);
+  await flush();
+  assert.equal(asked, 2, "asked again at the Mac check");
+  assert.deepEqual(reports, [{ state: "missing" }], "the same is not told again");
+});

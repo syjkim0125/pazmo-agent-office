@@ -702,3 +702,14 @@ test("claude-plugin-installs-office T7, E9: with this hub's own Mac command, sta
   assert.equal(vm.out, "Office VM을 켭니다\nOffice VM을 켜지 못했습니다. 잠시 뒤 다시 실행하세요. 계속 안 되면 허브의 /mac 화면에 있는 설치 명령을 Mac 터미널에서 다시 실행하세요.\n");
   assert.ok(f.calls().some((c) => c.startsWith("colima start pazmo-office ")));
 });
+
+test("tracker-records-kit-plans T5: mac status prints 작업 기록 연결됨 after the four rows when the hub gives it: the tracker user when it passes, what to run when it waits", () => {
+  const pass = { key: "tracker", label: "작업 기록 연결됨", state: "pass", text: "작업 기록 연결됨: alice" };
+  const wait = { key: "tracker", label: "작업 기록 연결됨", state: "wait", text: "트래커가 이 토큰을 받지 않습니다. 다시 넣으세요.", command: "~/.pazmo/bin/pazmo-office tracker login" };
+  const ok = setupLines(HUB, { rows: passing(), ready: true, version: null, tracker: pass }).split("\n");
+  assert.equal(ok.at(-2), "작업 기록 연결됨: alice");
+  assert.equal(ok.at(-3), "담당 레포 연결됨: 통과");
+  const no = setupLines(HUB, { rows: passing(), ready: true, version: null, tracker: wait }).split("\n");
+  assert.deepEqual(no.slice(-3, -1), ["작업 기록 연결됨: 아직: 트래커가 이 토큰을 받지 않습니다. 다시 넣으세요.", "  ~/.pazmo/bin/pazmo-office tracker login"]);
+  assert.equal(setupLines(HUB, { rows: passing(), ready: true, version: null }).includes("작업 기록"), false, "a hub without a tracker server: the four rows only");
+});

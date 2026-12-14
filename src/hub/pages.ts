@@ -599,7 +599,8 @@ const SETUP_STATE: Record<SetupRow["state"], string> = { pass: "통과", wait: "
 const SETUP_TONE: Record<SetupRow["state"], Tone> = { pass: "done", wait: "need", checking: "run" };
 /** hub-setup-first: the four rows of the setup check, what each waits for, and the way into the hub once they pass. */
 function setupPanel(me: Member, csrf: string, v: SetupView): string {
-  const rows = v.rows
+  // tracker-records-kit-plans S6, E2: the 작업 기록 연결됨 row after the four, on a hub with a tracker server (D18).
+  const rows = [...v.rows, ...(v.tracker ? [v.tracker] : [])]
     .map((r) => {
       const text = r.state === "pass" ? r.text : `${SETUP_STATE[r.state]}: ${r.text}`;
       const command = r.command ? `<pre class="mono">${esc(r.command)}</pre>` : "";
@@ -608,7 +609,9 @@ function setupPanel(me: Member, csrf: string, v: SetupView): string {
     .join("");
   const head = v.passed
     ? `<p role="status"><b>${v.exempt && !v.verified ? "설치 확인 면제" : "설치 확인 완료"}</b></p><p><a class="btn" href="/">허브로 가기</a></p>`
-    : `<p class="muted">아래 네 칸이 모두 통과하면 허브로 들어갑니다. 이 화면은 저절로 바뀝니다.</p>`;
+    : v.tracker
+      ? `<p class="muted">${say("아래 처음 네 칸이 모두 통과하면 허브로 들어갑니다. 작업 기록 연결됨은 작업 기록을 쓸 때만 필요합니다. 이 화면은 저절로 바뀝니다.")}</p>`
+      : `<p class="muted">아래 네 칸이 모두 통과하면 허브로 들어갑니다. 이 화면은 저절로 바뀝니다.</p>`;
   const self = !v.passed && me.admin
     ? `<p class="muted">${say("관리자는 Mac 없이 허브를 쓰도록 자신을 면제할 수 있습니다.")}</p><div class="row">${exemptForm("/mac/exempt", csrf, true)}</div>`
     : "";

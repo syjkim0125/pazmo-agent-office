@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { transaction } from "../core/approvals.ts";
+import { TRACKER_LOGIN_COMMAND } from "./setup.ts";
 import { HubError, type Member } from "./store.ts";
 
 /**
@@ -20,7 +21,7 @@ CREATE TABLE IF NOT EXISTS hub_tracker_tokens(member_id TEXT PRIMARY KEY REFEREN
 
 export const TRACKER_LIMITS = { server: 500, settingLines: 40, settingLine: 1000, tokenName: 64, guide: 4000 };
 /** E2: the Mac command a member runs to put their token in; the Hub only names it. */
-export const TRACKER_LOGIN = "~/.pazmo/bin/pazmo-office tracker login";
+export const TRACKER_LOGIN = TRACKER_LOGIN_COMMAND;
 
 /** A container image pinned by digest (D2): `[registry[:port]/]path[:tag]@sha256:<64 hex>`. */
 const IMAGE = /^(?:[a-z0-9]+(?:[.-][a-z0-9]+)*(?::\d{1,5})?\/)?[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:\/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:[0-9a-f]{64}$/;
@@ -56,7 +57,8 @@ export type TrackerOfficeSettings = {
   server: { kind: TrackerServerKind; ref: string; settings: TrackerSetting[]; tokenName: string | null } | null;
   guides: { projectId: string; guide: string }[];
 };
-export type TrackerEventKind = "records_on" | "records_off" | "settings_saved";
+/** `token_ok` / `token_not_ok` (T5): 토큰 통함 / 안 통함, when what a member's Office found of the token changed. */
+export type TrackerEventKind = "records_on" | "records_off" | "settings_saved" | "token_ok" | "token_not_ok";
 /**
  * What the Hub knows of a member's tracker token (T4 reads it, T5 reports it from the member's Office): `ok` the tracker
  * took it, `refused` the tracker did not, `missing` the Office has none; `unknown` until an Office has said (no row).
@@ -64,6 +66,8 @@ export type TrackerEventKind = "records_on" | "records_off" | "settings_saved";
  */
 export type TrackerTokenState = "unknown" | "ok" | "refused" | "missing";
 export type TrackerEvent = { kind: string; detail: string | null; at: number };
+/** What the Hub knows of a member's token for the /mac row (T5): its state, the tracker's id of its user when it works. */
+export type TrackerTokenView = { state: TrackerTokenState; user: string | null; checkedAt: number | null };
 
 type Arg = string | number | null;
 const invalid = (message: string): never => {
@@ -246,14 +250,35 @@ export class TrackerSettings {
   tokenState(memberId: string): TrackerTokenState {
     return this.#get<{ state: TrackerTokenState }>("SELECT state FROM hub_tracker_tokens WHERE member_id=?", memberId)?.state ?? "unknown";
   }
-  /** Keeps what a member's Office found of its token (T5 reports it; `user` is the tracker's id of the token's user). */
+  /** The member's token as /mac shows it (T5): state, tracker user (only while it works) and when it was checked. */
+  token(memberId: string): TrackerTokenView {
+    const row = this.#get<{ state: TrackerTokenState; user: string | null; checked_at: number }>(
+      "SELECT state,user,checked_at FROM hub_tracker_tokens WHERE member_id=?", memberId,
+    );
+    return row ? { state: row.state, user: row.state === "ok" ? row.user : null, checkedAt: row.checked_at } : { state: "unknown", user: null, checkedAt: null };
+  }
+  /**
+   * Keeps what a member's Office found of its token (T5 reports it; `user` is the tracker's id of the token's user).
+   * A change of state or user is a 토큰 통함 / 안 통함 event (the plan's Events to record); the same answer again only
+   * moves `checked_at`.
+   */
   setTokenState(memberId: string, state: Exclude<TrackerTokenState, "unknown">, user: string | null): void {
     if (!["ok", "refused", "missing"].includes(state)) invalid("토큰 상태는 ok, refused, missing 중 하나여야 합니다.");
-    this.#run(
-      `INSERT INTO hub_tracker_tokens(member_id,state,user,checked_at) VALUES (?,?,?,?)
-       ON CONFLICT(member_id) DO UPDATE SET state=excluded.state,user=excluded.user,checked_at=excluded.checked_at`,
-      memberId, state, state === "ok" ? user : null, this.#now(),
-    );
+    const kept = state === "ok" ? user : null;
+    transaction(this.#db, () => {
+      const before = this.token(memberId);
+      this.#run(
+        `INSERT INTO hub_tracker_tokens(member_id,state,user,checked_at) VALUES (?,?,?,?)
+         ON CONFLICT(member_id) DO UPDATE SET state=excluded.state,user=excluded.user,checked_at=excluded.checked_at`,
+        memberId, state, kept, this.#now(),
+      );
+      if (before.state === state && before.user === kept) return;
+      this.#event(memberId, state === "ok" ? "token_ok" : "token_not_ok", JSON.stringify(state === "ok" ? { user: kept } : { state }));
+    });
+  }
+  /** The token's Office is gone (its Mac disconnected, T5): the Hub knows nothing of a token until another Office says. */
+  forgetToken(memberId: string): void {
+    this.#run("DELETE FROM hub_tracker_tokens WHERE member_id=?", memberId);
   }
 
   /** What a member's Office reads to record (T3, T4): see TrackerOfficeSettings. */

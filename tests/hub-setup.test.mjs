@@ -469,3 +469,39 @@ test("setupRows: each row's state and words, from no Mac to every reason a resti
   const rows = setupRows({ mac: mac("limited", "claude: login"), repos: [], starting: false, install: line });
   assert.deepEqual(rows[2], { key: "runners", label: "실행기 준비됨", state: "wait", text: fix("claude 토큰이 없거나 만료됐습니다.").text, command: line });
 });
+
+test("tracker-records-kit-plans S6, E2: /mac shows 작업 기록 연결됨 after the four rows only on a hub with a tracker server, with its pass, refused and missing words; the four rows and the way in stay as they were", async (t) => {
+  const h = await hubWithInstaller(t);
+  const b = await h.enter(h.store.createInvite(h.admin.member, "B", "b@example.com"));
+  const mac = h.pair(b.member);
+  h.store.macHeartbeat(mac.auth, "idle", null);
+  const before = (await h.get("/mac", b)).text;
+  assert.doesNotMatch(before, /작업 기록 연결됨/, "no row on a hub without a tracker server (Unchanged)");
+
+  const t1 = h.board.tracker;
+  t1.save(h.admin.member, { server: `ghcr.io/team/tracker-mcp@sha256:${"a".repeat(64)}`, settings: "", tokenName: "JIRA_PERSONAL_TOKEN", guides: {} });
+  let page = (await h.get("/mac", b)).text;
+  assert.deepEqual(row(page, "작업 기록 연결됨"), { tone: "run", state: "확인 중", text: "확인 중: Office가 트래커 토큰을 확인하는 중입니다." });
+  for (const label of ["Mac 연결됨", "Office 켜짐", "실행기 준비됨", "담당 레포 연결됨"]) assert.equal(row(page, label).state, "통과", label);
+  assert.ok(page.indexOf("담당 레포 연결됨") < page.indexOf("작업 기록 연결됨"), "the fifth row comes after the four");
+  assert.match(page, /설치 확인 완료/, "the four rows let the member in: the fifth does not hold them");
+
+  t1.setTokenState(b.member.id, "missing", null);
+  page = (await h.get("/mac", b)).text;
+  assert.deepEqual(row(page, "작업 기록 연결됨"), { tone: "need", state: "아직", text: "아직: 이 Mac의 Office에 트래커 토큰이 없습니다. 넣으세요." });
+  assert.match(page, /<pre class="mono">~\/\.pazmo\/bin\/pazmo-office tracker login<\/pre>/);
+  t1.setTokenState(b.member.id, "refused", null);
+  page = (await h.get("/mac", b)).text;
+  assert.deepEqual(row(page, "작업 기록 연결됨"), { tone: "need", state: "아직", text: "아직: 트래커가 이 토큰을 받지 않습니다. 다시 넣으세요." });
+  assert.match(page, /<pre class="mono">~\/\.pazmo\/bin\/pazmo-office tracker login<\/pre>/);
+  t1.setTokenState(b.member.id, "ok", "b.kim");
+  page = (await h.get("/mac", b)).text;
+  assert.deepEqual(row(page, "작업 기록 연결됨"), { tone: "done", state: "통과", text: "작업 기록 연결됨: b.kim" });
+  assert.doesNotMatch(page, /pazmo-office tracker login/);
+
+  // A member who has not passed the four yet reads that the fifth is not what holds them.
+  const c = await h.enter(h.store.createInvite(h.admin.member, "C", "c@example.com"));
+  const held = (await h.get("/mac", c)).text;
+  assert.match(held, /아래 처음 네 칸이 모두 통과하면 허브로 들어갑니다/);
+  assert.equal(row(held, "작업 기록 연결됨").text, "아직: Mac을 연결하면 확인합니다.");
+});

@@ -652,3 +652,46 @@ test("the heartbeat takes until as a number or null and refuses a string with IN
     assert.deepEqual([res.status, res.json.error], [400, "INVALID"], String(until));
   }
 });
+
+test("tracker-records-kit-plans T5, E2, H4: a Mac token reads the Hub's tracker server and tells the member's token state; /api/mac/setup adds 작업 기록 연결됨 apart from the four rows only while the Hub has a server; a disconnect forgets the state", async (t) => {
+  const { mac, pair, board, admin, b } = await seeded(t);
+  const { macToken } = await pair();
+  const tracker = board.tracker;
+  const IMAGE = `ghcr.io/team/tracker-mcp@sha256:${"a".repeat(64)}`;
+  const report = (body) => mac("POST", "/api/mac/tracker-token", { token: macToken, body });
+  const setup = async () => (await mac("GET", "/api/mac/setup", { token: macToken })).json;
+
+  // No server: none to check on, and no fifth row.
+  assert.deepEqual((await mac("GET", "/api/mac/tracker", { token: macToken })).json, { server: null });
+  assert.equal("tracker" in (await setup()), false);
+  tracker.save(admin, { server: IMAGE, settings: "JIRA_URL=https://jira.example.com", tokenName: "JIRA_PERSONAL_TOKEN", guides: {} });
+  assert.deepEqual((await mac("GET", "/api/mac/tracker", { token: macToken })).json, {
+    server: { kind: "image", ref: IMAGE, settings: [{ name: "JIRA_URL", value: "https://jira.example.com" }], tokenName: "JIRA_PERSONAL_TOKEN" },
+  });
+  let s = await setup();
+  assert.equal(s.rows.length, 4, "the four rows stay as a Mac from before the fifth reads them");
+  assert.deepEqual([s.tracker.key, s.tracker.state], ["tracker", "checking"]);
+
+  assert.deepEqual((await report({ state: "ok", user: "alice" })).json, { ok: true });
+  assert.deepEqual(tracker.token(b.id).state, "ok");
+  s = await setup();
+  assert.deepEqual(s.tracker, { key: "tracker", label: "작업 기록 연결됨", state: "pass", text: "작업 기록 연결됨: alice" });
+  assert.equal(s.ready, false, "the fifth row never counts in ready");
+  await report({ state: "refused", user: null });
+  assert.deepEqual((await setup()).tracker.command, "~/.pazmo/bin/pazmo-office tracker login");
+  assert.equal(tracker.tokenState(b.id), "refused");
+
+  for (const body of [{ state: "unknown" }, { state: "ok" }, { state: "ok", user: "two words" }, { state: 1 }, { state: "ok", user: 7 }, {}]) {
+    const res = await report(body);
+    assert.equal(res.status, 400, JSON.stringify(body));
+    assert.equal(res.json.error, "INVALID");
+  }
+  assert.equal(tracker.tokenState(b.id), "refused", "a refused report changes nothing");
+  for (const [method, path] of [["POST", "/api/mac/tracker"], ["GET", "/api/mac/tracker-token"]]) assert.equal((await mac(method, path, { token: macToken })).status, 405);
+  assert.equal((await mac("GET", "/api/mac/tracker", { token: "x".repeat(43) })).status, 401);
+
+  // mac disconnect: the Office leaves with the token, and the Hub knows no token of the member's.
+  await mac("POST", "/api/mac/revoke", { token: macToken, body: {} });
+  assert.equal(tracker.tokenState(b.id), "unknown");
+  assert.equal((await report({ state: "ok", user: "alice" })).status, 401);
+});
