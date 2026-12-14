@@ -316,7 +316,12 @@ export function claudePluginGuide(home: string, name: string, managedSettings: s
   return entries.some((entry: { scope?: unknown; installPath?: unknown } | null) => {
     if (!entry || typeof entry.installPath !== "string" || !entry.installPath.startsWith("/")) return false;
     if (entry.scope !== "managed" && !(entry.scope === "user" && user)) return false;
-    return statSync(join(entry.installPath, "skills", name, "SKILL.md"), { throwIfNoEntry: false })?.isFile() ?? false;
+    // A copy this user cannot search, or a path through a file, is one it cannot read: no plugin.
+    try {
+      return statSync(join(entry.installPath, "skills", name, "SKILL.md"), { throwIfNoEntry: false })?.isFile() ?? false;
+    } catch {
+      return false;
+    }
   });
 }
 

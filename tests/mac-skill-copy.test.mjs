@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -127,6 +127,21 @@ test("claude-plugin-installs-office T6, D12: the plugin's guide counts only wher
   assert.equal(claudePluginGuide(h, "pazmo-hub-upload", managed(h)), false);
   put(managed(h), JSON.stringify({ enabledPlugins: { "pazmo-office@pazmo-agent-office": true } }));
   assert.equal(claudePluginGuide(h, "pazmo-hub-upload", managed(h)), true);
+  // A copy this user cannot search (EACCES), or a record whose path runs through a file (ENOTDIR): what it cannot read
+  // counts as no plugin, never as an error that stops mac connect.
+  const shut = home(t);
+  claudePlugin(shut);
+  const copy = join(shut, ".claude", "plugins", "cache", "pazmo-agent-office");
+  chmodSync(copy, 0o000);
+  try {
+    for (const guide of GUIDES) assert.equal(claudePluginGuide(shut, guide, managed(shut)), false, `unsearchable copy: ${guide}`);
+  } finally {
+    chmodSync(copy, 0o755);
+  }
+  const through = home(t);
+  put(join(through, "a-file"), "not a folder\n");
+  claudePlugin(through, { installPath: join(through, "a-file") });
+  for (const guide of GUIDES) assert.equal(claudePluginGuide(through, guide, managed(through)), false, `a path through a file: ${guide}`);
 });
 
 test("claude-plugin-installs-office T6, E8: where the plugin carries the guide, mac connect writes none, removes the one it wrote and keeps the PL's; without the plugin it is written again", (t) => {
