@@ -277,7 +277,7 @@ D33. A share's record (맡음, 머지) first reads the Task the Hub names and ch
 - To reverse: cheap
 - Kept true by: tests/tracker-record.test.mjs "E9: a share's record given an issue that is not that share's Task…"
 
-D34. A Mac ended on the web (`/macs/<id>/revoke` while it was connected, or `/members/<id>/revoke`) makes the Hub forget the member's token state, as `mac disconnect` does (D21); the Office's last token check is keyed by the Mac's connection too, so a Mac connected again checks at once     Status: proposed
+D34. A Mac ended on the web (`/macs/<id>/revoke` once the member has no connected Mac left, or `/members/<id>/revoke`) makes the Hub forget the member's token state, as `mac disconnect` does (D21); the Office's last token check is keyed by the Mac's connection too, so a Mac connected again checks at once     Status: proposed
 - Chosen: `forgetToken` on both web routes; `trackerCheckKey(server, tokenFile, macId)`.
 - Instead of: only `/api/mac/revoke` forgetting (the /mac row then said 작업 기록 연결됨 for a member whose Mac was ended); deleting the check file at disconnect (the disconnect does not know the Office data folder).
 - Because: E2 (the row says what is true now) and H4 (a member with no working token is skipped).

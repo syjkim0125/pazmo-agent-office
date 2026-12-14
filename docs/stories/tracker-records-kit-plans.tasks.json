@@ -18,12 +18,12 @@
     "E4": {
       "status": "passed",
       "rounds": 0,
-      "note": "rerun with T6: estimate at take passes; records by a host driver, not inside an Office container"
+      "note": "rerun with T6: estimate at take passes; records by a host driver, not inside an Office container; rerun passed after eabd2dc (share records read the Task first)"
     },
     "E5": {
       "status": "passed",
       "rounds": 0,
-      "note": "workSeconds sent through the link API; the Office measuring real kit turns is unit-tested only"
+      "note": "workSeconds sent through the link API; the Office measuring real kit turns is unit-tested only; rerun passed after eabd2dc (share records read the Task first)"
     },
     "E6": {
       "status": "passed",
@@ -32,17 +32,18 @@
     },
     "E7": {
       "status": "passed",
-      "rounds": 0
+      "rounds": 0,
+      "note": "rerun passed after eabd2dc (share records read the Task first)"
     },
     "E8": {
       "status": "passed",
       "rounds": 0,
-      "note": "only 접속 안 됨 exercised"
+      "note": "only 접속 안 됨 exercised; rerun passed after eabd2dc (share records read the Task first)"
     },
     "E9": {
-      "status": "failed",
+      "status": "passed",
       "rounds": 1,
-      "note": "duplicate Story after an Office restart mid start record; kit session bullets not run"
+      "note": "passed on the full run after 1b1c540 and again after eabd2dc; kit session container bullets not run"
     }
   },
   "tasks": [
@@ -54,7 +55,7 @@
         "E9",
         "Unchanged"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "fe51a56"
       ],
@@ -117,7 +118,7 @@
         "E2",
         "E9"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "4177615"
       ],
@@ -153,7 +154,7 @@
       "serves": [
         "E6"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "18b197f"
       ],
@@ -166,7 +167,7 @@
         "E2",
         "E9"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "8ed6d1d"
       ],
