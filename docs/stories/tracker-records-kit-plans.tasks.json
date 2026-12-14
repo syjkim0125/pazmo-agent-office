@@ -124,8 +124,10 @@
       "serves": [
         "E3"
       ],
-      "status": "todo",
-      "commits": [],
+      "status": "built",
+      "commits": [
+        "88a63e8"
+      ],
       "note": null
     },
     {
