@@ -36,16 +36,22 @@ usage() {
   exit 2
 }
 
-# A value as it may be said: control characters dropped, at most 400 bytes.
+# What a byte limit cut off of a character at the end of a line (UTF-8: a lead byte without all its continuation bytes)
+# is dropped, so what is said is never a broken character.
+whole() {
+  LC_ALL=C sed -E "s/($(printf '[\300-\337]')|$(printf '[\340-\357][\200-\277]?')|$(printf '[\360-\367][\200-\277]{0,2}'))\$//"
+}
+
+# A value as it may be said: control characters dropped, at most 400 bytes, ending on a whole character.
 said() {
-  printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177' | cut -c 1-400
+  printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177' | LC_ALL=C cut -c 1-400 | whole
 }
 
 # The address the person gave as it may be shown back: <scheme>://<host>[:<port>], or what comes before the first /, ?
 # or # of a bare one; never a path, a query or a user part (an invite link's token stays out of the conversation).
 shown() {
   said "$1" | sed -E -e 's/^[[:space:]]+//' -e 's|^(([A-Za-z][A-Za-z0-9+.-]*://)?[^/?#]*).*|\1|' \
-    -e 's|^([A-Za-z][A-Za-z0-9+.-]*://)?[^@]*@|\1|' -e 's/[[:space:]]+$//' | cut -c 1-200
+    -e 's|^([A-Za-z][A-Za-z0-9+.-]*://)?[^@]*@|\1|' -e 's/[[:space:]]+$//' | LC_ALL=C cut -c 1-200 | whole
 }
 
 # The https origin to ask for the install line: https://<host>[:<port>] in lower case without :443, from an https
@@ -143,11 +149,11 @@ launch() {
   if [ -n "${PAZMO_QA_TERMINAL:-}" ]; then
     case "$PAZMO_QA_TERMINAL" in
       /*) ;;
-      *) rm -rf "$DIR"; echo "PAZMO_QA_TERMINAL cannot be used: it is an absolute path" >&2; exit 1 ;;
+      *) rm -rf "$DIR"; echo "PAZMO_QA_TERMINAL cannot be used: it is not an absolute path" >&2; exit 1 ;;
     esac
     if [ ! -f "$PAZMO_QA_TERMINAL" ] || [ ! -x "$PAZMO_QA_TERMINAL" ]; then
       rm -rf "$DIR"
-      echo "PAZMO_QA_TERMINAL cannot be used: it is an executable file" >&2
+      echo "PAZMO_QA_TERMINAL cannot be used: it is not an executable file" >&2
       exit 1
     fi
     TERMINAL_STANDIN="$PAZMO_QA_TERMINAL"

@@ -427,7 +427,7 @@ test("claude-plugin-installs-office T3: a window that does not open says so with
     const g = fixture(t);
     const refused = g.run(["launch", HUB], { PAZMO_QA_TERMINAL: standin });
     assert.equal(refused.code, 1, standin);
-    assert.match(refused.err, /^PAZMO_QA_TERMINAL cannot be used: /);
+    assert.equal(refused.err, `PAZMO_QA_TERMINAL cannot be used: it is not ${standin.startsWith("/") ? "an executable file" : "an absolute path"}\n`);
     assert.equal(g.calls().some((c) => c.startsWith("open ")), false);
     assert.deepEqual(readdirSync(g.tmp), []);
   }
@@ -603,6 +603,15 @@ test("claude-plugin-installs-office T7, E9: status says mac status's four rows a
   assert.ok(!waiting.out.includes("허브로 가기"));
   // Control characters the command printed are not said.
   assert.equal(manage(f, ["status"], { FAKE_MAC_OUT: "Office 켜짐: 통과\u001b[31m\r\n" }).out, "Office 켜짐: 통과[31m\n");
+  // A row longer than 4000 bytes is said up to its last whole character within them, never with a broken one.
+  const long = `담당 레포 연결됨: 아직: ${"가".repeat(1400)}`;
+  const bytes = Buffer.from(long);
+  let end = 4000;
+  while ((bytes[end] & 0xc0) === 0x80) end -= 1;
+  assert.notEqual(end, 4000, "the limit falls inside a character");
+  const cut = manage(f, ["status"], { FAKE_MAC_OUT: `${long}\nOffice 켜짐: 통과\n` }).out;
+  assert.equal(cut, `${bytes.subarray(0, end).toString()}\nOffice 켜짐: 통과\n`);
+  assert.ok(!cut.includes("\ufffd"));
   assert.deepEqual(readdirSync(f.tmp), [], "no file of its own left");
 });
 

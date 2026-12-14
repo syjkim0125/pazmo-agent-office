@@ -25,9 +25,11 @@ usage() {
 }
 
 # Lines as they may be said: control characters other than the line break dropped, each line at most 4000 bytes (a
-# setup row names every repo it waits for).
+# setup row names every repo it waits for), ending on a whole character: what the byte limit cut off of a character at
+# the end of a line (UTF-8: a lead byte without all its continuation bytes) is dropped.
 said() {
-  LC_ALL=C tr -d '\000-\011\013-\037\177' | LC_ALL=C cut -c 1-4000
+  LC_ALL=C tr -d '\000-\011\013-\037\177' | LC_ALL=C cut -c 1-4000 |
+    LC_ALL=C sed -E "s/($(printf '[\300-\337]')|$(printf '[\340-\357][\200-\277]?')|$(printf '[\360-\367][\200-\277]{0,2}'))\$//"
 }
 
 # The Mac command's mac <action>, its standard output said as it is; for a failure, its refusal's sentence
