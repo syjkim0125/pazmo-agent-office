@@ -204,14 +204,30 @@ case "$name" in
         case "$*" in
           *" stop --team --hold")
             if [ -n "\${FAKE_TASK:-}" ]; then echo '{"code":"TASK_ACTIVE","error":"A Task is running."}' >&2; exit 1; fi ;;
+          # The Office's own restart of its team Office (claude-plugin-installs-office T7): refused the same way.
+          *" mac restart")
+            if [ -n "\${FAKE_TASK:-}" ]; then echo '{"code":"TASK_ACTIVE","error":"A Task is running."}' >&2; exit 1; fi ;;
+          # The team Office in the container: running, or stopped for the first FAKE_TEAM_UP_AFTER asks (counted in
+          # FAKE_LOG.team-n), as one its container's main process is still starting.
+          *" status --team")
+            n=$(( $(cat "$FAKE_LOG.team-n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE_LOG.team-n"
+            if [ "$n" -le "\${FAKE_TEAM_UP_AFTER:-0}" ]; then echo '{"status":"stopped","execution":"locked"}'
+            else echo '{"status":"running","execution":"live","engine":"team"}'; fi ;;
+          # mac status in the Office: FAKE_STATUS_REFUSE is its refusal; else for the first FAKE_HUB_ON_AFTER asks (counted
+          # in FAKE_LOG.status-n) FAKE_EXEC_OUT_EARLY, as before the Office's first heartbeat reached the hub; then FAKE_EXEC_OUT.
+          *" container mac-status")
+            if [ -n "\${FAKE_STATUS_REFUSE:-}" ]; then echo "$FAKE_STATUS_REFUSE" >&2; exit 1; fi
+            n=$(( $(cat "$FAKE_LOG.status-n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE_LOG.status-n"
+            if [ "$n" -le "\${FAKE_HUB_ON_AFTER:-0}" ]; then echo "$FAKE_EXEC_OUT_EARLY"
+            elif [ -n "\${FAKE_EXEC_OUT:-}" ]; then echo "$FAKE_EXEC_OUT"; fi ;;
           *" team upload --guide" | *" team finish --guide")
             # The image's guide: FAKE_LOG.guide.<upload|finish> when a test wrote one, else a small one of that name.
             g="$5"
             if [ -f "$FAKE_LOG.guide.$g" ]; then cat "$FAKE_LOG.guide.$g"; else printf -- '---\nname: pazmo-hub-%s\ndescription: test guide\n---\n# %s\n' "$g" "$g"; fi ;;
           # team plan --guide prints the upload's guide (mac-upload-starts-kit-plan T3).
           *" team plan --guide") printf -- '---\nname: pazmo-hub-upload\ndescription: test guide\n---\n# upload\n' ;;
-          # What the Office printed for the Mac command's team plan that sends no words, or for its mac status.
-          *" container plan "* | *" container mac-status") if [ -n "\${FAKE_EXEC_OUT:-}" ]; then echo "$FAKE_EXEC_OUT"; fi ;;
+          # What the Office printed for the Mac command's team plan that sends no words.
+          *" container plan "*) if [ -n "\${FAKE_EXEC_OUT:-}" ]; then echo "$FAKE_EXEC_OUT"; fi ;;
         esac ;;
       "exec -i")
         # What the Office printed for the Mac command's team upload, finish or plan.
@@ -1137,6 +1153,166 @@ test("claude-plugin-installs-office T1: mac status with the Office VM off says s
     error: "이 Mac에는 Office가 없습니다. 허브의 /mac 화면에 있는 설치 명령을 Mac 터미널에서 실행하세요.",
   });
   changedNothing(w);
+});
+
+// ---- claude-plugin-installs-office T7: mac restart, the Office on again from the Mac (E9, D15) ----
+
+const STATUS_EARLY = STATUS_OUT.replace("Office 켜짐: 통과", "Office 켜짐: 아직: Office가 꺼져 있습니다. Mac 터미널에서 설치 명령을 다시 실행하세요.");
+/** `mac restart` as a person types it, its counted asks (the team Office's state, the hub's check) starting over. */
+function restart(w, env = {}) {
+  for (const n of ["team-n", "status-n"]) rmSync(`${w.log}.${n}`, { force: true });
+  return command(w, ["mac", "restart"], env);
+}
+/** Nothing a restart must make, remove or move: no container made or removed, no image, no start at login touched. */
+const madeNothing = (w) => {
+  assert.equal(w.docker().some((c) => /^docker (run|rm|stop|create|pull|volume|image|rmi) /.test(c) || / stop --team/.test(c)), false, w.docker().join("\n"));
+  assert.equal(w.calls().some((c) => /^(launchctl|brew) /.test(c)), false, w.calls().join("\n"));
+  for (const f of startFiles(w)) assert.ok(existsSync(f), f);
+};
+
+test("claude-plugin-installs-office T7, E9, D15: mac restart has an Office that is on restart its team Office in its container, waits for it, and ends with the hub's Office 켜짐 row", async (t) => {
+  const w = await installed(t);
+  const r = await restart(w, { FAKE_STATES: "pazmo-office=true", FAKE_EXEC_OUT: STATUS_OUT });
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.stdout, "Office를 다시 켭니다\nOffice 켜짐: 통과\n");
+  assert.equal(r.stderr, "");
+  assert.deepEqual(w.docker(), [
+    "docker version --format {{.Server.Version}}",
+    "docker container inspect --format {{.State.Running}} pazmo-office-update",
+    "docker container inspect --format {{.State.Running}} pazmo-office-previous",
+    "docker container inspect --format {{.State.Running}} pazmo-office",
+    "docker exec pazmo-office pazmo-office mac restart",
+    "docker exec pazmo-office pazmo-office status --team",
+    "docker exec pazmo-office pazmo-office container mac-status",
+  ]);
+  // The Office VM's own docker, never ~/.docker; nothing started that was on; no tool reads anything but /dev/null.
+  assert.ok(w.calls().filter((c) => c.startsWith("docker ")).every((c) => c.startsWith(`docker --host ${w.socket} `)));
+  assert.equal(w.calls().some((c) => /^(colima|sleep) /.test(c)), false, w.calls().join("\n"));
+  assert.deepEqual(w.stdinKinds().slice(-w.calls().length).filter((l) => !l.endsWith(" char")), []);
+  madeNothing(w);
+  // The hub has not seen the restarted Office yet: asked again, ten seconds apart, until its row passes.
+  const later = await restart(w, { FAKE_STATES: "pazmo-office=true", FAKE_HUB_ON_AFTER: "2", FAKE_EXEC_OUT_EARLY: STATUS_EARLY, FAKE_EXEC_OUT: STATUS_OUT });
+  assert.equal(later.code, 0, later.text);
+  assert.equal(later.stdout, "Office를 다시 켭니다\nOffice 켜짐: 통과\n");
+  assert.equal(w.docker().filter((c) => c.endsWith(" container mac-status")).length, 3);
+  assert.deepEqual(w.calls().filter((c) => c.startsWith("sleep ")), ["sleep 10", "sleep 10"]);
+  // It never does: after about two minutes the row as the hub gives it, said as not seen yet.
+  const never = await restart(w, { FAKE_STATES: "pazmo-office=true", FAKE_EXEC_OUT: STATUS_EARLY });
+  assert.equal(never.code, 0, never.text);
+  assert.equal(
+    never.stdout,
+    "Office를 다시 켭니다\nOffice는 켜졌지만 허브가 아직 켜진 Office를 보지 못했습니다. 몇 분 뒤 Office 상태를 보세요.\nOffice 켜짐: 아직: Office가 꺼져 있습니다. Mac 터미널에서 설치 명령을 다시 실행하세요.\n",
+  );
+  assert.equal(w.docker().filter((c) => c.endsWith(" container mac-status")).length, 12);
+  assert.equal(w.calls().filter((c) => c === "sleep 10").length, 11);
+  madeNothing(w);
+});
+
+test("claude-plugin-installs-office T7, E9, D15: mac restart starts the Office VM and the Office container that are off, as at login, and waits for the team Office its container starts", async (t) => {
+  const w = await installed(t);
+  const r = await restart(w, {
+    FAKE_FAIL_IN: "version --format",
+    FAKE_STATES: "pazmo-office=false",
+    FAKE_TEAM_UP_AFTER: "2",
+    FAKE_HUB_ON_AFTER: "1",
+    FAKE_EXEC_OUT_EARLY: STATUS_EARLY,
+    FAKE_EXEC_OUT: STATUS_OUT,
+  });
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.stdout, "Office VM을 켭니다\nOffice를 켭니다\nOffice 켜짐: 통과\n");
+  const calls = w.calls();
+  assert.ok(calls.includes(VM_START), calls.join("\n"));
+  assert.ok(calls.indexOf(VM_START) < calls.findIndex((c) => c.endsWith(" start pazmo-office") && c.startsWith("docker ")));
+  assert.deepEqual(w.docker().slice(1), [
+    "docker container inspect --format {{.State.Running}} pazmo-office-update",
+    "docker container inspect --format {{.State.Running}} pazmo-office-previous",
+    "docker container inspect --format {{.State.Running}} pazmo-office",
+    "docker start pazmo-office",
+    "docker exec pazmo-office pazmo-office status --team",
+    "docker exec pazmo-office pazmo-office status --team",
+    "docker exec pazmo-office pazmo-office status --team",
+    "docker exec pazmo-office pazmo-office container mac-status",
+    "docker exec pazmo-office pazmo-office container mac-status",
+  ]);
+  assert.deepEqual(calls.filter((c) => c.startsWith("sleep ")), ["sleep 5", "sleep 5", "sleep 10"]);
+  // Nothing to restart in it: it was off.
+  assert.equal(w.docker().some((c) => c.endsWith(" mac restart")), false);
+  madeNothing(w);
+
+  // A change of version the Mac's shutdown cut off half way left only the earlier container: it is the Office.
+  const cut = await restart(w, { FAKE_STATES: "pazmo-office-previous=false", FAKE_EXEC_OUT: STATUS_OUT });
+  assert.equal(cut.code, 0, cut.text);
+  assert.deepEqual(w.docker().filter((c) => /^docker (rename|start) /.test(c)), ["docker rename pazmo-office-previous pazmo-office", "docker start pazmo-office"]);
+
+  // A team Office that does not come up in two minutes is said so; the hub is not asked.
+  const down = await restart(w, { FAKE_STATES: "pazmo-office=false", FAKE_TEAM_UP_AFTER: "100" });
+  assert.equal(down.code, 1);
+  assert.equal(down.stdout, "Office를 켭니다\n");
+  assert.equal(JSON.parse(down.stderr).code, "OFFICE_NOT_ON");
+  assert.equal(w.docker().filter((c) => c.endsWith(" status --team")).length, 24);
+  assert.equal(w.docker().some((c) => c.endsWith(" container mac-status")), false);
+});
+
+test("claude-plugin-installs-office T7, E9: mac restart changes nothing under a Task, while the Office changes version, or with no Office; what it cannot start or ask is its refusal", async (t) => {
+  const w = await installed(t);
+  const changed = () => w.docker().filter((c) => /^docker (start|stop|rm|rename|run) /.test(c) || c.endsWith(" status --team") || c.endsWith(" mac-status"));
+  const refusal = (r) => (assert.equal(r.code, 1, r.text), JSON.parse(r.stderr.trim().split("\n").at(-1)));
+
+  const busy = await restart(w, { FAKE_STATES: "pazmo-office=true", FAKE_TASK: "1", FAKE_EXEC_OUT: STATUS_OUT });
+  assert.deepEqual(refusal(busy), { code: "TASK_ACTIVE", error: "Office가 일하는 중이라 다시 켜지 않았습니다. 일이 끝난 뒤 다시 실행하세요." });
+  assert.equal(busy.stdout, "Office를 다시 켭니다\n");
+  assert.deepEqual(changed(), []);
+
+  const failed = await restart(w, { FAKE_STATES: "pazmo-office=true", FAKE_FAIL_IN: " mac restart" });
+  assert.equal(refusal(failed).code, "OFFICE_RESTART");
+  assert.deepEqual(changed(), []);
+
+  for (const states of ["pazmo-office-update=true pazmo-office=true", "pazmo-office-previous=true"]) {
+    const updating = await restart(w, { FAKE_STATES: states });
+    assert.deepEqual(refusal(updating), {
+      code: "OFFICE_CHANGING",
+      error: "Office가 새 버전으로 바뀌는 중이라 다시 켜지 않았습니다. 바뀐 Office는 저절로 켜집니다. 몇 분 뒤 Office 상태를 보세요.",
+    });
+    assert.equal(updating.stdout, "");
+    assert.equal(w.docker().some((c) => / (exec|start|rename) /.test(c)), false, w.docker().join("\n"));
+  }
+
+  const gone = await restart(w, { FAKE_STATES: "" });
+  assert.deepEqual(refusal(gone), { code: "OFFICE_NONE", error: "Office 컨테이너가 없습니다. 허브의 /mac 화면에 있는 설치 명령을 Mac 터미널에서 다시 실행하세요." });
+  assert.equal(w.docker().some((c) => / (exec|start|run|create) /.test(c)), false, w.docker().join("\n"));
+
+  const noStart = await restart(w, { FAKE_STATES: "pazmo-office=false", FAKE_FAIL: "docker --host" + ` ${w.socket} start` });
+  assert.equal(refusal(noStart).code, "OFFICE_START");
+
+  const vmDown = await restart(w, { FAKE_FAIL_IN: "version --format", FAKE_FAIL: "colima start", FAKE_STATES: "pazmo-office=false" });
+  assert.equal(refusal(vmDown).code, "OFFICE_VM_START");
+  assert.equal(vmDown.stdout, "Office VM을 켭니다\n");
+  assert.equal(w.docker().some((c) => / (exec|start) /.test(c)), false);
+
+  // No Office VM: colima start would make a new one.
+  rmSync(join(w.home, ".colima", "pazmo-office"), { recursive: true });
+  const none = await restart(w, { FAKE_FAIL_IN: "version --format" });
+  assert.deepEqual(refusal(none), { code: "OFFICE_NONE", error: "이 Mac에는 Office가 없습니다. 허브의 /mac 화면에 있는 설치 명령을 Mac 터미널에서 실행하세요." });
+  assert.equal(w.calls().some((c) => c.startsWith("colima ")), false);
+  mkdirSync(join(w.home, ".colima", "pazmo-office"));
+
+  // The hub's own refusal: one that waiting does not change is said at once; any other after the last ask.
+  const revoked = '{"code":"MAC_REVOKED","error":"허브(https://pazmo-hub.apps.example.com)에서 이 Mac 연결이 해제됐습니다."}';
+  const off = await restart(w, { FAKE_STATES: "pazmo-office=true", FAKE_STATUS_REFUSE: revoked });
+  assert.equal(off.code, 1);
+  assert.equal(off.stdout, "Office를 다시 켭니다\n");
+  assert.equal(off.stderr, `${revoked}\n`);
+  assert.equal(w.calls().some((c) => c.startsWith("sleep ")), false);
+  const away = '{"code":"HUB_UNREACHABLE","error":"허브에 닿지 않아 설치 확인을 받지 못했습니다."}';
+  const unreachable = await restart(w, { FAKE_STATES: "pazmo-office=true", FAKE_STATUS_REFUSE: away });
+  assert.equal(unreachable.stderr, `${away}\n`);
+  assert.equal(w.docker().filter((c) => c.endsWith(" container mac-status")).length, 12);
+
+  // It takes no option: anything after restart is the usage, and touches nothing.
+  const usage = await command(w, ["mac", "restart", "--now"]);
+  assert.equal(usage.code, 2);
+  assert.match(usage.stderr, /~\/\.pazmo\/bin\/pazmo-office mac status \| restart/);
+  assert.deepEqual(w.calls(), []);
 });
 
 // ---- T9: the PL's hub upload and result approval from the Mac (H5) ----

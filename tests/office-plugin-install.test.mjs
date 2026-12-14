@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { installScript } from "../src/hub/installer.ts";
+import { installScript, macCommandFile } from "../src/hub/installer.ts";
 import { setupLines } from "../src/cli/mac.ts";
 
 // Claude Code's pazmo-office plugin and its install launcher (claude-plugin-installs-office T3, D3). No test opens a
@@ -449,7 +449,8 @@ const whenToUse = (skill) => skill.match(/^description: (.*?\.)(?= [A-Z])/m)?.[1
 
 test("claude-plugin-installs-office T6, E8, D2: the plugin carries the hub upload and result approval guides under the names the install line used, each following what this Mac's Office prints for the hub's version", () => {
   const skills = readdirSync(join(PLUGIN, "skills")).sort();
-  assert.deepEqual(skills, ["office-install", "pazmo-hub-finish", "pazmo-hub-upload"]);
+  // With the install (T3) and the Office management (T7) skills.
+  assert.deepEqual(skills, ["office-install", "office-manage", "pazmo-hub-finish", "pazmo-hub-upload"]);
   for (const [name, which] of [["pazmo-hub-upload", "upload"], ["pazmo-hub-finish", "finish"]]) {
     const skill = readFileSync(join(PLUGIN, "skills", name, "SKILL.md"), "utf8");
     const repo = readFileSync(join(ROOT, "skills", name, "SKILL.md"), "utf8");
@@ -512,4 +513,179 @@ test("claude-plugin-installs-office T6, E8: once done, status names a guide of t
   // Only once the install is done: a stop says the stop.
   f.record([`hub=${HUB}`, "time=2026-12-14T01:02:03Z", "state=stopped", "step=Office 준비", "reason=Office 이미지를 받지 못했습니다.", "fix="]);
   assert.ok(!f.run(["status"]).out.includes("고친 안내"));
+});
+
+// ---- claude-plugin-installs-office T7 (E9, E6, D16): the Office on this Mac, by chat ----
+
+const MANAGE = join(PLUGIN, "scripts", "office-manage.sh");
+const ASK_DISCONNECT = "이 Mac의 허브 연결과 토큰을 지웁니다. 진행할까요?";
+const LEFT_MAC = "허브 /mac의 내 Mac 표에서 이 Mac이 빠졌습니다.";
+const OLDER = "이 Mac의 Office 명령(~/.pazmo/bin/pazmo-office)은 이 요청을 모르는 이전 버전입니다. 허브의 /mac에 있는 문장으로 Office를 다시 설치해 달라고 하세요.";
+/** What the Mac command printed for its disconnect once the hub took it (office-in-container T8). */
+const DISCONNECTED = [
+  "Office를 멈춥니다",
+  "로그인할 때 Office 자동 실행을 지웠습니다",
+  "이 Mac의 허브 연결을 끊고 Office를 지웠습니다. Office가 받은 repo는 Office 데이터에 남아 있습니다. 다시 연결하려면 허브 /mac의 설치 명령을 실행하세요.",
+];
+
+/** ~/.pazmo/bin/pazmo-office as a stand-in: it records its call and the kind of its standard input, prints FAKE_MAC_OUT,
+ * writes FAKE_MAC_ERR on standard error and exits FAKE_MAC_EXIT. */
+function macStandIn(f) {
+  mkdirSync(join(f.home, ".pazmo", "bin"), { recursive: true });
+  const file = join(f.home, ".pazmo", "bin", "pazmo-office");
+  writeFileSync(
+    file,
+    `#!/bin/sh
+if [ -c /dev/stdin ]; then kind=char; else kind=other; fi
+echo "pazmo-office $* <$kind" >>"$FAKE_LOG"
+printf '%s' "\${FAKE_MAC_OUT:-}"
+if [ -n "\${FAKE_MAC_ERR:-}" ]; then printf '%s\\n' "$FAKE_MAC_ERR" >&2; fi
+exit "\${FAKE_MAC_EXIT:-0}"
+`,
+  );
+  chmodSync(file, 0o755);
+  return file;
+}
+function manage(f, args, more = {}) {
+  const r = spawnSync("/bin/sh", [MANAGE, ...args], { env: { ...f.env, ...more }, encoding: "utf8" });
+  return { code: r.status, out: r.stdout, err: r.stderr };
+}
+
+test("claude-plugin-installs-office T7, E9, E6: the plugin's office-manage skill answers 상태, 다시 켜기 and 연결 해제 with its own launcher, asks once before a disconnect and does nothing unasked", () => {
+  const skill = readFileSync(join(PLUGIN, "skills", "office-manage", "SKILL.md"), "utf8");
+  assert.match(skill, /^---\nname: office-manage\ndescription: Use when the person asks about or manages the Pazmo team Office/);
+  for (const ask of ["Office 상태 봐줘", "Office 다시 켜줘", "이 Mac 연결 해제해줘"]) assert.ok(whenToUse(skill)?.includes(`"${ask}"`), ask);
+  const front = skill.slice(0, skill.indexOf("\n---\n", 4));
+  assert.doesNotMatch(front, /allowed-tools/, "no command runs without the person's prompt");
+  // Its own launcher only, by the plugin's path, with sh (a cached copy may lose its mode), once for each request.
+  const runs = [...skill.matchAll(/`sh "\$\{CLAUDE_PLUGIN_ROOT\}\/([^"]+)" ([a-z]+)`/g)].map(([, path, action]) => [join(PLUGIN, path), action]);
+  assert.deepEqual(runs, [[MANAGE, "status"], [MANAGE, "restart"], [MANAGE, "disconnect"]]);
+  const flat = skill.replace(/\n\s*/g, " ");
+  // E9: one question before the disconnect, in the plan's words, and the disconnect only on its yes.
+  assert.ok(flat.includes(`first ask, in these words: "${ASK_DISCONNECT}" Ask it once`));
+  assert.ok(flat.includes("The person says yes: run `sh \"${CLAUDE_PLUGIN_ROOT}/scripts/office-manage.sh\" disconnect`"));
+  assert.ok(flat.includes('Anything else: run nothing, and say "이 Mac 연결을 그대로 두었습니다."'));
+  assert.ok(flat.includes('you may ask "Office를 다시 켤까요?". Only when the person says yes, go to step 2.'));
+  // E6: nothing unasked, nothing by hand, no secret in the conversation, no kit.
+  assert.ok(flat.includes("Never turn the Office on again or disconnect this Mac unless the person asks for it in this conversation"));
+  assert.ok(flat.includes("Never run `~/.pazmo/bin/pazmo-office`, its `uninstall`, `colima`, `docker` or `launchctl` yourself"));
+  assert.ok(flat.includes("Never ask for, accept, repeat or write down a token, a password, a login code or an invite link."));
+  assert.ok(flat.includes("Never install a plugin (the kit pazmo-story-to-dev included)."));
+  assert.ok(flat.includes("Say what the launcher printed, as it is"));
+  // A restart and a disconnect wait for the Office: the Bash tool's longest timeout.
+  assert.equal((flat.match(/timeout set to 600000 ms/g) ?? []).length, 2);
+  assert.equal(spawnSync("/bin/sh", ["-n", MANAGE]).status, 0);
+  assert.ok(statSync(MANAGE).mode & 0o100, "executable");
+  // The plugin says what it now does, in the marketplace and in its manifest alike.
+  const market = JSON.parse(readFileSync(join(ROOT, ".claude-plugin", "marketplace.json"), "utf8"));
+  const manifest = JSON.parse(readFileSync(join(PLUGIN, ".claude-plugin", "plugin.json"), "utf8"));
+  assert.equal(market.plugins[0].description, manifest.description);
+  assert.ok(manifest.description.endsWith("Office 상태 보기, 다시 켜기와 이 Mac의 허브 연결 해제도 대화로 합니다."));
+});
+
+test("claude-plugin-installs-office T7, E9: status says mac status's four rows and the Office version line as they are, and changes nothing", (t) => {
+  const f = fixture(t);
+  macStandIn(f);
+  const all = setupLines(HUB, { rows: passing(), ready: true, version: "Office 0123456 · 허브와 같음" });
+  const r = manage(f, ["status"], { FAKE_MAC_OUT: all });
+  assert.equal(r.code, 0);
+  assert.equal(r.out, all);
+  assert.deepEqual(r.out.split("\n").slice(1, 6), ["Mac 연결됨: 통과", "Office 켜짐: 통과", "실행기 준비됨: 통과", "담당 레포 연결됨: 통과", "Office 0123456 · 허브와 같음"]);
+  assert.equal(r.err, "");
+  assert.deepEqual(f.calls(), ["pazmo-office mac status <char"], "the Mac command's status only, reading nothing");
+  // While the Office changes to the hub's version, and with a row that waits: the hub's words as they are, and no
+  // sentence of the install's (허브로 가기).
+  const rows = passing();
+  rows[1] = row("office", "Office 켜짐", "wait", "Office가 꺼져 있습니다. Mac 터미널에서 설치 명령을 다시 실행하세요.");
+  const off = setupLines(HUB, { rows, ready: false, version: "Office 0123456 · 일이 끝나면 새 버전으로 바뀜" });
+  const waiting = manage(f, ["status"], { FAKE_MAC_OUT: off });
+  assert.equal(waiting.out, off);
+  assert.ok(!waiting.out.includes("허브로 가기"));
+  // Control characters the command printed are not said.
+  assert.equal(manage(f, ["status"], { FAKE_MAC_OUT: "Office 켜짐: 통과\u001b[31m\r\n" }).out, "Office 켜짐: 통과[31m\n");
+  assert.deepEqual(readdirSync(f.tmp), [], "no file of its own left");
+});
+
+test("claude-plugin-installs-office T7, E9: restart says the Mac command's lines, which end with the hub's Office 켜짐 row; a refusal is its own sentence", (t) => {
+  const f = fixture(t);
+  macStandIn(f);
+  const r = manage(f, ["restart"], { FAKE_MAC_OUT: "Office를 다시 켭니다\nOffice 켜짐: 통과\n", FAKE_MAC_ERR: "colima: INFO starting" });
+  assert.equal(r.code, 0);
+  assert.equal(r.out, "Office를 다시 켭니다\nOffice 켜짐: 통과\n", "what the Mac command wrote on standard error is not said");
+  assert.deepEqual(f.calls(), ["pazmo-office mac restart <char"]);
+  // A refusal ({"code":…,"error":…} on standard error, the last one): its sentence after what was said before it.
+  const busy = manage(f, ["restart"], {
+    FAKE_MAC_OUT: "Office를 다시 켭니다\n",
+    FAKE_MAC_ERR: `fake noise\n${JSON.stringify({ code: "TASK_ACTIVE", error: "Office가 일하는 중이라 다시 켜지 않았습니다. \"일\"이 끝난 뒤 다시 실행하세요." })}`,
+    FAKE_MAC_EXIT: "1",
+  });
+  assert.equal(busy.code, 1);
+  assert.equal(busy.out, "Office를 다시 켭니다\nOffice가 일하는 중이라 다시 켜지 않았습니다. \"일\"이 끝난 뒤 다시 실행하세요.\n");
+  // A failure without a refusal: the last line it wrote; with nothing at all, a sentence of the launcher's.
+  assert.equal(manage(f, ["restart"], { FAKE_MAC_ERR: "first\nError response from daemon: no such container\n\n", FAKE_MAC_EXIT: "1" }).out, "Error response from daemon: no such container\n");
+  assert.equal(manage(f, ["restart"], { FAKE_MAC_EXIT: "1" }).out, "이 Mac의 Office 명령이 답하지 못했습니다. 잠시 뒤 다시 해 달라고 하거나 허브의 /mac 화면에서 보세요.\n");
+  // A Mac command from before mac restart answers with its usage: it is said to be an earlier version.
+  const older = manage(f, ["restart"], { FAKE_MAC_ERR: "사용법: ~/.pazmo/bin/pazmo-office mac disconnect | uninstall\n        ~/.pazmo/bin/pazmo-office mac status", FAKE_MAC_EXIT: "2" });
+  assert.equal(older.code, 1);
+  assert.equal(older.out, `${OLDER}\n`);
+  // No Mac command: nothing runs.
+  rmSync(join(f.home, ".pazmo", "bin"), { recursive: true });
+  const none = manage(f, ["restart"]);
+  assert.equal(none.code, 1);
+  assert.equal(none.out, "이 Mac에는 Office 명령(~/.pazmo/bin/pazmo-office)이 없습니다. 허브의 /mac에 있는 문장으로 Office를 먼저 설치해 달라고 하세요.\n");
+  for (const args of [[], ["help"], ["uninstall"], ["restart", "--now"], ["status", "status"]]) {
+    const u = manage(f, args);
+    assert.equal(u.code, 2, args.join(" "));
+    assert.equal(u.err, "사용법: sh office-manage.sh status | restart | disconnect\n");
+  }
+  assert.equal(f.calls().filter((c) => c.startsWith("pazmo-office ")).length, 5, "the five runs above only: the usage runs nothing");
+  assert.deepEqual(readdirSync(f.tmp), []);
+});
+
+test("claude-plugin-installs-office T7, E9: disconnect says what the Mac command did and, once the hub took it, that this Mac left /mac's 내 Mac table", (t) => {
+  const f = fixture(t);
+  macStandIn(f);
+  const r = manage(f, ["disconnect"], { FAKE_MAC_OUT: `${DISCONNECTED.join("\n")}\n`, FAKE_MAC_ERR: "팀 Office를 멈춥니다\n허브에서 이 Mac 연결을 해제했습니다" });
+  assert.equal(r.code, 0);
+  assert.equal(r.out, `${DISCONNECTED.join("\n")}\n${LEFT_MAC}\n`);
+  assert.deepEqual(f.calls(), ["pazmo-office mac disconnect <char"]);
+  // The hub was not reached: the Office is gone here, but this Mac is still on /mac, so no such line.
+  const away = "Office를 지웠습니다. 허브에서는 이 Mac을 해제하지 못했으니 위의 안내대로 허브의 /mac 화면에서 해제하세요. Office가 받은 repo는 Office 데이터에 남아 있습니다.";
+  const notTaken = manage(f, ["disconnect"], { FAKE_MAC_OUT: `Office를 멈춥니다\n${away}\n` });
+  assert.equal(notTaken.code, 0);
+  assert.equal(notTaken.out, `Office를 멈춥니다\n${away}\n`);
+  // A Task under way: the Mac command's own sentence (on standard error, not JSON), and nothing changed.
+  const busy = manage(f, ["disconnect"], { FAKE_MAC_ERR: "Office가 일하는 중이라 아무것도 바꾸지 않았습니다. 일이 끝난 뒤 다시 실행하세요.", FAKE_MAC_EXIT: "1" });
+  assert.equal(busy.code, 1);
+  assert.equal(busy.out, "Office가 일하는 중이라 아무것도 바꾸지 않았습니다. 일이 끝난 뒤 다시 실행하세요.\n");
+  assert.ok(!busy.out.includes(LEFT_MAC));
+});
+
+test("claude-plugin-installs-office T7, E9: with this hub's own Mac command, status and restart say its refusals; status starts no Office VM, restart does", (t) => {
+  const f = fixture(t);
+  // The Mac command as this hub's install line writes it, with a docker that does not answer and no Office VM.
+  mkdirSync(join(f.home, ".pazmo", "bin"), { recursive: true });
+  const file = join(f.home, ".pazmo", "bin", "pazmo-office");
+  writeFileSync(file, macCommandFile({ name: "pazmo-office", launchctl: "launchctl" }));
+  chmodSync(file, 0o755);
+  const brew = f.env.PAZMO_BREW_PREFIX;
+  for (const name of ["docker", "colima"]) {
+    writeFileSync(join(brew, "bin", name), `#!/bin/sh\necho "${name} $*" >>"$FAKE_LOG"\nexit 1\n`);
+    chmodSync(join(brew, "bin", name), 0o755);
+  }
+  const none = "이 Mac에는 Office가 없습니다. 허브의 /mac 화면에 있는 설치 명령을 Mac 터미널에서 실행하세요.\n";
+  for (const action of ["status", "restart"]) {
+    const r = manage(f, [action]);
+    assert.equal(r.code, 1, action);
+    assert.equal(r.out, none, action);
+  }
+  assert.equal(f.calls().some((c) => c.startsWith("colima ")), false, "no Office VM is made");
+  // The Office VM there but off: status does not start it (D6), restart does (D15) and says so when it cannot.
+  mkdirSync(join(f.home, ".colima", "pazmo-office"), { recursive: true });
+  assert.match(manage(f, ["status"]).out, /^Office가 꺼져 있습니다\(Office VM이 꺼져 있어 허브에 설치 확인을 묻지 못했습니다\)\. /);
+  assert.equal(f.calls().some((c) => c.startsWith("colima ")), false);
+  const vm = manage(f, ["restart"]);
+  assert.equal(vm.code, 1);
+  assert.equal(vm.out, "Office VM을 켭니다\nOffice VM을 켜지 못했습니다. 잠시 뒤 다시 실행하세요. 계속 안 되면 허브의 /mac 화면에 있는 설치 명령을 Mac 터미널에서 다시 실행하세요.\n");
+  assert.ok(f.calls().some((c) => c.startsWith("colima start pazmo-office ")));
 });

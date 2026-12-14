@@ -438,6 +438,9 @@ const MAC_COMMAND = `#!/bin/sh
 #   ~/.pazmo/bin/pazmo-office mac status
 #     The hub's setup check for this Mac's member, as the hub's /mac shows it: its four rows (Mac 연결됨, Office 켜짐,
 #     실행기 준비됨, 담당 레포 연결됨), each 통과 or 아직 with why, and the Office version line. It changes nothing.
+#   ~/.pazmo/bin/pazmo-office mac restart
+#     Turns the Office on again: the Office VM when it is off, then the Office (restarted when it is on; a Task under way
+#     refuses that, and then nothing changes). Once the Office runs, its last line is the hub's Office 켜짐 row.
 #   ~/.pazmo/bin/pazmo-office team upload --story <Story.md> --tasks <tasks.json> [--project <name or id>]
 #   ~/.pazmo/bin/pazmo-office team finish --story <Story number>
 #     The PL's hub upload of a Story in the older story-qa shape, which the PL runs by hand, and the result approval,
@@ -468,7 +471,7 @@ APPROVALS="$HOME/.pazmo/approvals"
 
 usage() {
   echo "사용법: ~/.pazmo/bin/pazmo-office mac disconnect | uninstall" >&2
-  echo "        ~/.pazmo/bin/pazmo-office mac status" >&2
+  echo "        ~/.pazmo/bin/pazmo-office mac status | restart" >&2
   echo "        ~/.pazmo/bin/pazmo-office team upload --story <Story.md> --tasks <tasks.json> [--project <프로젝트 이름 또는 id>]" >&2
   echo "        ~/.pazmo/bin/pazmo-office team finish --story <Story 번호>" >&2
   echo "        ~/.pazmo/bin/pazmo-office team plan start --title <제목> --text <파일 또는 -> [--project <프로젝트 이름 또는 id>] [--direct]" >&2
@@ -689,6 +692,93 @@ mac_status() {
   office_docker run --rm -v "$VOLUME:/home/node" "$IMAGE" pazmo-office container mac-status
 }
 
+# mac restart (claude-plugin-installs-office T7, E9, D15): the Office on again, for a person who asks for it (the
+# plugin's "Office 다시 켜줘"). The Office VM is started when its docker does not answer, as at login. An Office container
+# that is on restarts its team Office itself (its own mac restart: a Task under way refuses it, and then nothing has
+# changed); one that is off is started, and its main process starts the team Office. Nothing new is made, and an Office
+# changing to the hub's version is left to the container doing it. Once the team Office runs, the hub is asked for the
+# setup check as mac status asks it, until its Office 켜짐 row passes (the Office's first heartbeat) or about two minutes
+# have gone: that row is the last line.
+mac_restart() {
+  if ! office_docker version --format '{{.Server.Version}}' >/dev/null 2>&1; then
+    if [ ! -d "$COLIMA_HOME/$PROFILE" ]; then
+      refuse OFFICE_NONE "이 Mac에는 Office가 없습니다. 허브의 /mac 화면에 있는 설치 명령을 Mac 터미널에서 실행하세요."
+    fi
+    echo "Office VM을 켭니다"
+    # What colima says goes to the error stream: the lines on standard output are this command's own.
+    if ! "$BREW/bin/colima" start "$PROFILE" --vm-type vz --cpu 2 --memory 4 --disk 20 --mount none --activate=false \\
+      --ssh-config=false --ssh-agent=false --port-forwarder none </dev/null >&2; then
+      refuse OFFICE_VM_START "Office VM을 켜지 못했습니다. 잠시 뒤 다시 실행하세요. 계속 안 되면 허브의 /mac 화면에 있는 설치 명령을 Mac 터미널에서 다시 실행하세요."
+    fi
+  fi
+  if [ "$(state "$CONTAINER-update")" = true ] || [ "$(state "$CONTAINER-previous")" = true ]; then
+    refuse OFFICE_CHANGING "Office가 새 버전으로 바뀌는 중이라 다시 켜지 않았습니다. 바뀐 Office는 저절로 켜집니다. 몇 분 뒤 Office 상태를 보세요."
+  fi
+  NOW="$(state "$CONTAINER")"
+  # A change of version the Mac's shutdown cut off half way leaves only the earlier container: it is the Office, as at
+  # login.
+  if [ -z "$NOW" ] && [ -n "$(state "$CONTAINER-previous")" ]; then
+    if ! office_docker rename "$CONTAINER-previous" "$CONTAINER" >/dev/null; then
+      refuse OFFICE_START "Office 컨테이너를 켜지 못했습니다. 잠시 뒤 다시 실행하세요. 계속 안 되면 허브의 /mac 화면에 있는 설치 명령을 Mac 터미널에서 다시 실행하세요."
+    fi
+    NOW=false
+  fi
+  case "$NOW" in
+    true)
+      echo "Office를 다시 켭니다"
+      if ! OUT="$(office_docker exec "$CONTAINER" pazmo-office mac restart 2>&1 >/dev/null)"; then
+        case "$OUT" in
+          *'"code":"TASK_ACTIVE"'*) refuse TASK_ACTIVE "Office가 일하는 중이라 다시 켜지 않았습니다. 일이 끝난 뒤 다시 실행하세요." ;;
+        esac
+        refuse OFFICE_RESTART "Office를 다시 켜지 못했습니다. 몇 분 뒤 Office 상태를 보세요. 계속 꺼져 있으면 허브의 /mac 화면에 있는 설치 명령을 Mac 터미널에서 다시 실행하세요."
+      fi ;;
+    false)
+      echo "Office를 켭니다"
+      if ! office_docker start "$CONTAINER" >/dev/null; then
+        refuse OFFICE_START "Office 컨테이너를 켜지 못했습니다. 잠시 뒤 다시 실행하세요. 계속 안 되면 허브의 /mac 화면에 있는 설치 명령을 Mac 터미널에서 다시 실행하세요."
+      fi ;;
+    *)
+      refuse OFFICE_NONE "Office 컨테이너가 없습니다. 허브의 /mac 화면에 있는 설치 명령을 Mac 터미널에서 다시 실행하세요." ;;
+  esac
+  # The team Office running in its container: at once after its own restart, within a minute or two of a start.
+  LOOK=1
+  until office_docker exec "$CONTAINER" pazmo-office status --team 2>/dev/null | grep -q '"status":"running"'; do
+    if [ "$LOOK" -ge 24 ]; then
+      refuse OFFICE_NOT_ON "Office 컨테이너는 켰지만 Office가 아직 켜지지 않았습니다. 몇 분 뒤 Office 상태를 보세요. 계속 꺼져 있으면 허브의 /mac 화면에 있는 설치 명령을 Mac 터미널에서 다시 실행하세요."
+    fi
+    LOOK=$((LOOK + 1))
+    sleep 5
+  done
+  # The hub's Office 켜짐 row, once the Office's heartbeat reached it. A refusal that waiting does not change (this Mac
+  # disconnected on the hub, a hub before the setup check) is said at once.
+  LOOK=1
+  while :; do
+    ROW=""
+    if SAID="$(office_docker exec "$CONTAINER" pazmo-office container mac-status 2>&1)"; then
+      ROW="$(printf '%s\\n' "$SAID" | grep '^Office 켜짐: ' | head -n 1)"
+      if [ "$ROW" = "Office 켜짐: 통과" ]; then
+        echo "$ROW"
+        return 0
+      fi
+    else
+      case "$SAID" in
+        *'"code":"MAC_REVOKED"'* | *'"code":"MAC_NOT_CONNECTED"'* | *'"code":"HUB_TOO_OLD"'*) LOOK=12 ;;
+      esac
+    fi
+    if [ "$LOOK" -ge 12 ]; then break; fi
+    LOOK=$((LOOK + 1))
+    sleep 10
+  done
+  if [ -n "$ROW" ]; then
+    echo "Office는 켜졌지만 허브가 아직 켜진 Office를 보지 못했습니다. 몇 분 뒤 Office 상태를 보세요."
+    echo "$ROW"
+    return 0
+  fi
+  # What the Office could not get from the hub, in its own words.
+  printf '%s\\n' "$SAID" >&2
+  exit 1
+}
+
 case "\${1:-}" in
   team)
     case "\${2:-}" in
@@ -703,6 +793,9 @@ esac
 case "$*" in
   "mac status")
     mac_status
+    exit ;;
+  "mac restart")
+    mac_restart
     exit ;;
   "mac disconnect") WHAT=disconnect ;;
   uninstall) WHAT=uninstall ;;
