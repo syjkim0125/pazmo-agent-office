@@ -5,8 +5,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { KitPlanBoard } from "../src/hub/kit-plan-store.ts";
 import { KIT_PLAN_LIMITS, KIT_REPORT_DOC_PATH } from "../src/hub/kit-plan-protocol.ts";
-import { fetchKitBundle, isAncestor, pushKitBranch } from "../src/team/branch.ts";
-import { createKitLane, createKitPublish, kitBefore, kitBranchName, kitNudge, kitReport, kitRepoUrl } from "../src/team/kit-lane.ts";
+import { bundleKitBase, commitsTouching, fetchKitBaseInto, fetchKitBundle, isAncestor, markedFiles, mergeConflicts, pushKitBranch } from "../src/team/branch.ts";
+import { conflictReport, createKitLane, createKitPublish, kitBefore, kitBranchName, kitConflictRequest, kitNudge, kitReport, kitRepoUrl } from "../src/team/kit-lane.ts";
 import { gitOrigins } from "./git-fixture.mjs";
 import { setup } from "./hub-story-fixture.mjs";
 
@@ -44,7 +44,7 @@ const ended = (stage, message, extra = {}) => ({
 /** The Hub's answer to a link it no longer takes (the member left the repo's owners or the team: S6c). */
 const dead = () => Object.assign(new Error("연결이 해제됐습니다. 허브에서 새 연결 명령을 받아주세요."), { status: 401, code: "UNAUTHORIZED" });
 
-function world({ turns = [], canStart = () => true, mergeFails = null } = {}) {
+function world({ turns = [], canStart = () => true, mergeFails = null, conflicts = null } = {}) {
   const ctx = setup();
   const kitPlans = new KitPlanBoard(ctx.db, ctx.board, { current: () => K1 }, () => ctx.tick(0));
   const plBe = ctx.linkOf(ctx.pl, ctx.be);
@@ -57,14 +57,20 @@ function world({ turns = [], canStart = () => true, mergeFails = null } = {}) {
   const hubCalls = [];
   /** The plan link of B's Office for app-fe, straight onto the board (errors are the Hub's: status, code, state). */
   const link = {
-    async kitShareNext() {
+    async kitShareNext(held) {
       hubCalls.push("next");
-      return kitPlans.shareNext(bFe, H);
+      return kitPlans.shareNext(bFe, H, held);
     },
-    async kitShareHeartbeat(shareId, leaseId) {
+    async kitShareHeartbeat(shareId, leaseId, running) {
       hubCalls.push("heartbeat");
       if (w.linkDead) throw dead();
-      return kitPlans.shareHeartbeat(bFe, H, shareId, leaseId);
+      // A heartbeat held on its way (sent with `running` as it was then), for one call.
+      if (w.holdHeartbeat) {
+        const held = w.holdHeartbeat;
+        w.holdHeartbeat = null;
+        await held;
+      }
+      return kitPlans.shareHeartbeat(bFe, H, shareId, leaseId, running);
     },
     async kitShareReport(shareId, leaseId, turn, r) {
       hubCalls.push(`report:${r.stage}`);
@@ -81,13 +87,26 @@ function world({ turns = [], canStart = () => true, mergeFails = null } = {}) {
     },
     async kitShareMerged(shareId, leaseId, r) {
       hubCalls.push(`merged:${r.kind}`);
-      kitPlans.merged(bFe, H, shareId, leaseId, r);
+      if (w.oldHub && r.kind === "conflict") throw Object.assign(new Error("결과 종류는 merged 또는 failed여야 합니다."), { status: 400, code: "INVALID" });
+      if (w.refuseConflict && r.kind === "conflict") throw w.refuseConflict;
+      return kitPlans.merged(bFe, H, shareId, leaseId, r);
     },
   };
   const w = {
     ...ctx,
     kitPlans,
     planId,
+    /** Another running plan with app-fe alone (B runs it), made `later` ms after the plans before it. */
+    another(title, later = 1000) {
+      ctx.tick(later);
+      const id = kitPlans.createPlan(ctx.pl, { projectId, title, intent: `${title}을 하고 싶어요.`, direct: false }).planId;
+      const lease = kitPlans.splitNext(plBe, H);
+      kitPlans.splitResult(plBe, H, id, lease.leaseId, lease.revision, { kind: "proposal", shares: [{ repoId: ctx.fe, text: title }] });
+      kitPlans.confirmSplit(ctx.pl, id, kitPlans.plan({ member: ctx.pl }, id).revision, [{ repoId: ctx.fe, text: title }]);
+      return id;
+    },
+    shareOf: (id) => kitPlans.plan({ member: ctx.pl }, id).shares[0],
+    runningOf: (shareId) => ctx.db.prepare("SELECT running FROM hub_kit_shares WHERE id=?").get(shareId).running,
     hubCalls,
     refuseReports: 0,
     logs: [],
@@ -96,6 +115,7 @@ function world({ turns = [], canStart = () => true, mergeFails = null } = {}) {
     dropped: [],
     pushes: [],
     merges: [],
+    checks: [],
     turns: [...turns],
     view: () => kitPlans.plan({ member: ctx.pl }, planId),
     fe: () => w.view().shares[0],
@@ -103,7 +123,8 @@ function world({ turns = [], canStart = () => true, mergeFails = null } = {}) {
   const sessions = {
     async prepare(share) {
       w.prepared.push(share.shareId);
-      if (w.prepareError) throw w.prepareError;
+      const error = typeof w.prepareError === "function" ? w.prepareError(share) : w.prepareError;
+      if (error) throw error;
       return {};
     },
     async runTurn(share, message, signal, onProgress) {
@@ -123,9 +144,22 @@ function world({ turns = [], canStart = () => true, mergeFails = null } = {}) {
     },
     async merge(share, lane, pushed) {
       w.merges.push({ base: share.repo.baseBranch, ...pushed });
-      if (mergeFails) throw mergeFails;
+      // One refusal for every merge, or one per merge in order (null: that one merges).
+      const refusal = Array.isArray(mergeFails) ? mergeFails.shift() : mergeFails;
+      if (refusal) throw refusal;
       return { prUrl: "https://github.example.com/team/app-fe/pull/7", mergeCommit: "2".repeat(40) };
     },
+    // share-pool-distribution S3b: what the trial merge says, one answer per check in order (absent: clean).
+    ...(conflicts
+      ? {
+          async conflict(share, lane, pushed) {
+            w.checks.push({ commit: pushed.commit, after: share.conflict?.round ?? 0 });
+            const next = conflicts.shift();
+            if (next instanceof Error) throw next;
+            return next ?? null;
+          },
+        }
+      : {}),
   };
   w.lane = createKitLane({
     lanes: () => [{ project: "/repos/app-fe", repoId: ctx.fe, remote: "github.example.com/team/app-fe", link }],
@@ -164,10 +198,11 @@ test("E3/E4: a tick leases the share and starts its turn in the background; the 
     ["kit", "kit", "크기: 중간. Q1. 쿠폰은 몇 번 쓰나요?"],
   ]);
 
-  // While the PL has the turn, a tick only beats; the PL's answer passes it back and the next tick runs it.
+  // While the PL has the turn, a tick beats it and asks for one more share (share-pool-distribution D10: none here,
+  // and the held one is not fetched again); the PL's answer passes it back and the next tick runs it.
   w.hubCalls.length = 0;
   assert.deepEqual(await w.lane.tick(), { ran: false });
-  assert.deepEqual(w.hubCalls, ["heartbeat"], "no share record fetched while the PL has the turn");
+  assert.deepEqual(w.hubCalls, ["heartbeat", "next"], "no share record fetched while the PL has the turn");
   w.kitPlans.send(w.pl, s.id, 1, "한 번만 씁니다.");
   assert.deepEqual(await w.lane.tick(), { ran: true });
   await until(() => !w.lane.active() && w.fe().stage === "plan", "the plan");
@@ -277,6 +312,120 @@ test("F6: small work's final review is the kit's report; 수락 on it is accepte
   await until(() => w.fe().merge !== null && !w.lane.active(), "the merge");
   assert.equal(w.fe().stage, "accepted");
   assert.equal(w.fe().review.text, report, "the review the PL accepted is kept");
+});
+
+test("share-pool-distribution E5, S1a: the Office holds a second plan's share behind the turn that runs, runs one at a time, the oldest plan first", async () => {
+  const second = deferred();
+  const third = deferred();
+  const order = [];
+  const w = world({
+    turns: [
+      // The first plan's first turn stops: a failed share waits for the PL's 다시 하기 and holds nothing up.
+      (share) => (order.push(share.planId), { ...ended("failed", ""), ended: false, code: "TIMEOUT", reason: "kit가 멈췄습니다." }),
+      (share) => (order.push(share.planId), second.promise),
+      (share) => (order.push(share.planId), third.promise),
+    ],
+  });
+  const p2 = w.another("쿠폰 회수");
+  assert.deepEqual([w.shareOf(w.planId).executor.id, w.shareOf(p2).executor.id], [w.b.id, w.b.id], "B runs app-fe for both plans");
+  assert.deepEqual(await w.lane.tick(), { ran: true });
+  await until(() => !w.lane.active() && w.shareOf(w.planId).stage === "failed", "the first plan's failed turn");
+  // The second plan's share runs next; the first one's failure does not hold it up.
+  assert.deepEqual(await w.lane.tick(), { ran: true });
+  await until(() => order.length === 2, "the second plan's turn");
+  const s2 = w.shareOf(p2).id;
+  assert.equal(w.runningOf(s2), 1, "the Hub hears at once which share runs (D11)");
+  // 다시 하기 on the first plan: the Office takes its share again while the second plan's turn runs, and runs nothing more.
+  w.kitPlans.retryShare(w.pl, w.shareOf(w.planId).id, w.shareOf(w.planId).turn);
+  assert.deepEqual(await w.lane.tick(), { ran: false });
+  const s1 = w.shareOf(w.planId);
+  assert.deepEqual([s1.leased, s1.behind], [true, { planId: p2, title: "쿠폰 회수" }], "E5: taken, behind the other plan's turn");
+  assert.equal(w.shareOf(p2).behind, null);
+  assert.equal(order.length, 2, "one kit turn at a time across the Office");
+  // Every held lease is kept, each saying whether its turn runs.
+  w.hubCalls.length = 0;
+  await w.lane.beat();
+  assert.deepEqual(w.hubCalls, ["heartbeat", "heartbeat"]);
+  assert.deepEqual([w.runningOf(s1.id), w.runningOf(s2)], [0, 1]);
+  // The second plan's turn passes to the PL, who answers at once: both shares have Office work, the older plan's goes first.
+  second.resolve(ended("talking", "Q1?"));
+  await until(() => !w.lane.active() && w.shareOf(p2).stage === "talking", "the second plan's question");
+  w.kitPlans.send(w.pl, s2, w.shareOf(p2).turn, "한 번만 씁니다.");
+  assert.deepEqual(await w.lane.tick(), { ran: true });
+  await until(() => order.length === 3, "the next turn");
+  assert.deepEqual(order, [w.planId, p2, w.planId], "the older plan's share, though the Office took it again last");
+  assert.deepEqual([w.shareOf(p2).leased, w.shareOf(p2).behind], [true, { planId: w.planId, title: "쿠폰 발급" }]);
+  third.resolve(ended("talking", "이어서 합니다."));
+  await until(() => !w.lane.active() && w.shareOf(w.planId).stage === "talking", "the first plan's turn");
+});
+
+test("share-pool-distribution S1a: a share whose job gets nowhere goes after the Office's other shares, so it never holds them up", async () => {
+  const w = world({ turns: [ended("talking", "회수 질문입니다."), ended("talking", "발급 질문입니다.")] });
+  const p2 = w.another("쿠폰 회수");
+  // The older plan's session cannot be made ready yet (the Hub not answering): not a failure, tried again later.
+  w.prepareError = (share) => (share.planId === w.planId ? Object.assign(new Error("HUB_TIMEOUT"), { code: "HUB_TIMEOUT" }) : null);
+  await w.lane.tick();
+  await until(() => !w.lane.active(), "the first attempt");
+  assert.equal(w.ran.length, 0);
+  await w.lane.tick();
+  await until(() => !w.lane.active() && w.ran.length === 1, "the other plan's turn");
+  assert.equal(w.shareOf(p2).stage, "talking", "the newer plan's share ran while the older one could not start");
+  assert.equal(w.shareOf(w.planId).stage, "starting");
+  w.prepareError = null;
+  await w.lane.tick();
+  await until(() => !w.lane.active() && w.shareOf(w.planId).stage === "talking", "the older plan's turn, once it can start");
+});
+
+test("share-pool-distribution E5: a report the Hub did not hear goes again at the next tick, also while another plan's turn runs", async () => {
+  const second = deferred();
+  const w = world({ turns: [ended("talking", "발급 질문입니다."), () => second.promise] });
+  const p2 = w.another("쿠폰 회수");
+  // The older plan's turn ends, but the Hub hears its outcome neither then nor at the next tick.
+  w.refuseReports = 2;
+  await w.lane.tick();
+  await until(() => !w.lane.active(), "the first plan's turn");
+  assert.equal(w.shareOf(w.planId).stage, "starting");
+  // The next tick sends it again first (refused once more), then starts the other plan's turn, not a second turn of it.
+  assert.deepEqual(await w.lane.tick(), { ran: true });
+  await until(() => w.ran.length === 2, "the other plan's turn");
+  assert.equal(w.ran[1].turn, w.shareOf(p2).turn);
+  assert.equal(w.shareOf(w.planId).stage, "starting");
+  // While that turn runs, the next tick sends the report again: the Hub hears it, and the box moves on to the PL.
+  assert.deepEqual(await w.lane.tick(), { ran: false });
+  const s1 = w.shareOf(w.planId);
+  assert.deepEqual([s1.stage, s1.waitingOn], ["talking", "pl"]);
+  assert.equal(w.hubCalls.filter((c) => c === "report:talking").length, 3, "sent at the turn's end and at each tick after it");
+  assert.equal(w.ran.length, 2, "no second kit turn for the share whose report was resent");
+  assert.ok(w.lane.active(), "the other plan's turn still runs");
+  second.resolve(ended("talking", "회수 질문입니다."));
+  await until(() => !w.lane.active() && w.shareOf(p2).stage === "talking", "the other plan's question");
+});
+
+test("share-pool-distribution E5, D11: a heartbeat made before a share's job starts never lands after the job's own and says it does not run", async () => {
+  const turn = deferred();
+  const w = world({ turns: [() => turn.promise] });
+  // The first attempt gets nowhere (the Hub not answering the session's files): the share stays held, not running.
+  w.prepareError = Object.assign(new Error("HUB_TIMEOUT"), { code: "HUB_TIMEOUT" });
+  await w.lane.tick();
+  await until(() => !w.lane.active(), "the first attempt");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const id = w.fe().id;
+  assert.equal(w.runningOf(id), 0);
+  w.prepareError = null;
+  // A beat's heartbeat (running: false) is slow on its way; the job starts meanwhile and says it runs.
+  const slow = deferred();
+  w.holdHeartbeat = slow.promise;
+  const beaten = w.lane.beat();
+  await until(() => w.holdHeartbeat === null, "the beat's heartbeat on its way");
+  assert.deepEqual(await w.lane.tick(), { ran: true });
+  await until(() => w.ran.length === 1, "the turn");
+  slow.resolve();
+  await beaten;
+  await until(() => w.hubCalls.filter((c) => c === "heartbeat").length >= 3, "the job's heartbeat after the beat's");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(w.runningOf(id), 1, "the latest word is that its turn runs");
+  turn.resolve(ended("talking", "질문입니다."));
+  await until(() => !w.lane.active() && w.fe().stage === "talking", "the turn's end");
 });
 
 test("kitReport: the kit's own Accepted outside the PL's 수락 is a review; a silent or cut turn is a failure the PL can read", () => {
@@ -544,4 +693,204 @@ test("D7 on real git: the accepted commit goes from the exported bundle to the s
   assert.match(p.title, /^쿠폰 발급 · app-fe$/);
   assert.match(p.body, /PL이 허브에서 수락한 kit 레포 몫을 main에 머지합니다/);
   assert.deepEqual(m, { number: 7, headSha: head, base: "main", head: "story/coupon-0f1e2d3c" });
+});
+
+// ---------- share-pool-distribution S3b: a merge that conflicts with a Story merged first
+
+const SHA2 = "2".repeat(40);
+const ACCEPTED_DOC = { ...REVIEW_DOC, text: REVIEW_DOC.text.replace("Draft", "Accepted") };
+/** The share through its final review and the PL's 수락 to its merge (turns 1 and 2). */
+async function acceptAndMerge(w) {
+  await w.lane.tick();
+  await until(() => w.fe().stage === "review" && !w.lane.active(), "the review");
+  w.kitPlans.review(w.pl, w.fe().id, 1, "accept", null);
+  await w.lane.tick();
+  await until(() => w.ran.length === 2 && !w.lane.active(), "the accepting turn and its merge");
+}
+
+test("share-pool-distribution E7, S3b: a merge GitHub refuses for a conflict goes back to the same kit session; after the PL's 수락 the new commit merges", async () => {
+  const { OfficeError } = await import("../src/cli/project.ts");
+  const refusal = new OfficeError("GH_FAILED", "PR https://github.example.com/team/app-fe/pull/7을 머지하지 못했습니다: Pull request is not mergeable");
+  const w = world({
+    turns: [
+      ended("review", "최종 리뷰입니다.", { review: REVIEW_DOC }),
+      ended("accepted", "수락을 기록했습니다.", { review: ACCEPTED_DOC, commit: SHA1, branch: "story/coupon" }),
+      // The fix: the kit's review file still says Accepted from the 수락 before; the PL's call decides (D16).
+      ended("accepted", "develop을 합치고 다시 확인했습니다.", { review: ACCEPTED_DOC, commit: SHA2, branch: "story/coupon" }),
+      ended("accepted", "수락을 기록했습니다.", { review: ACCEPTED_DOC, commit: SHA2, branch: "story/coupon" }),
+    ],
+    mergeFails: [refusal, null],
+    conflicts: [{ files: ["web/button.tsx"], commits: [] }],
+  });
+  await acceptAndMerge(w);
+  let s = w.fe();
+  assert.deepEqual([s.stage, s.waitingOn, s.merge, s.conflict.fixing, s.conflict.files], ["building", "office", null, true, ["web/button.tsx"]]);
+  assert.deepEqual(w.checks, [{ commit: SHA1, after: 0 }], "the trial merge only after GitHub refused");
+  assert.ok(w.hubCalls.includes("merged:conflict") && !w.hubCalls.includes("merged:failed"));
+  assert.deepEqual(w.dropped, [], "the work copy stays: the kit goes on in it");
+
+  // The next tick runs the fix as a turn of the same session, with the conflict in the kit's words.
+  await w.lane.tick();
+  await until(() => w.fe().stage === "review" && !w.lane.active(), "the fixed review");
+  const fixTurn = w.ran[2];
+  assert.equal(fixTurn.turn, 3);
+  assert.equal(fixTurn.message, kitConflictRequest({ ...w.view().shares[0], repo: { baseBranch: "develop" }, conflict: { round: 1, open: true, with: null, files: ["web/button.tsx"] } }));
+  assert.match(fixTurn.message, /^Office: PL이 수락한 이 레포 몫을 develop에 머지하려 했는데 먼저 develop에 머지된 변경과 충돌했습니다\(1번째 맞추기\)\. 충돌한 파일: web\/button\.tsx$/m);
+  assert.match(fixTurn.message, /origin\/develop을 합치세요\(git merge origin\/develop\)/);
+  s = w.fe();
+  assert.deepEqual([s.waitingOn, s.conflict.fixing, s.actions.review], ["pl", false, true]);
+  assert.equal(s.messages.filter((m) => m.kind === "request").at(-1).text, fixTurn.message, "what the Office asked is in the conversation");
+
+  // 수락 again: the new commit is pushed, checked before GitHub (a fix may leave markers), and merged.
+  w.kitPlans.review(w.pl, s.id, 3, "accept", null);
+  await w.lane.tick();
+  await until(() => w.fe().merge !== null && !w.lane.active(), "the merge of the fix");
+  s = w.fe();
+  assert.deepEqual([s.stage, s.commit, s.merge.state], ["accepted", SHA2, "merged"]);
+  assert.deepEqual(w.pushes.map((p) => p.commit), [SHA1, SHA2]);
+  assert.deepEqual(w.merges.map((m) => m.commit), [SHA1, SHA2]);
+  assert.deepEqual(w.checks, [{ commit: SHA1, after: 0 }, { commit: SHA2, after: 1 }]);
+  assert.deepEqual(w.dropped, [s.id]);
+});
+
+test("share-pool-distribution E8, E9, Unchanged: a refusal that is no conflict fails as before; after two fixes a conflict fails with nothing sent to GitHub; an older Hub hears a failed merge", async () => {
+  const { OfficeError } = await import("../src/cli/project.ts");
+  const refusal = new OfficeError("GH_FAILED", "PR https://github.example.com/team/app-fe/pull/7을 머지하지 못했습니다: Required status check is expected.");
+  const review = [ended("review", "리뷰", { review: REVIEW_DOC }), ended("accepted", "수락", { review: ACCEPTED_DOC, commit: SHA1 })];
+  // A protection rule, a check that could not be made: the merge fails with GitHub's reason, as today.
+  for (const answer of [null, new Error("git fetch failed")]) {
+    const w = world({ turns: [...review], mergeFails: refusal, conflicts: [answer] });
+    await acceptAndMerge(w);
+    assert.match(w.fe().merge.reason, /^이 레포 몫을 머지하지 못했습니다\. 이유를 확인한 뒤 다시 하기를 누르세요\.\nGH_FAILED: .*Required status check/);
+    assert.equal(w.fe().conflict, null);
+  }
+  // Two fixes already: the check before GitHub finds the conflict, and the Hub fails the merge (E8).
+  const w = world({ turns: [...review], mergeFails: refusal, conflicts: [{ files: ["web/button.tsx"], commits: [] }] });
+  await w.lane.tick();
+  await until(() => w.fe().stage === "review" && !w.lane.active(), "the review");
+  w.db.prepare("UPDATE hub_kit_shares SET conflict=? WHERE id=?").run(JSON.stringify({ round: 2, open: false, with: null, files: ["web/button.tsx"], at: 0 }), w.fe().id);
+  w.kitPlans.review(w.pl, w.fe().id, 1, "accept", null);
+  await w.lane.tick();
+  await until(() => w.fe().merge !== null && !w.lane.active(), "the merge");
+  assert.equal(w.fe().merge.reason, "두 번 맞춰도 먼저 머지된 Story와 충돌이 남았습니다(web/button.tsx). 손으로 풀고 다시 하기를 누르세요.");
+  assert.deepEqual(w.merges, [], "E9: nothing that conflicts goes to GitHub");
+  assert.ok(w.logs.some((l) => /still conflicts after the kit's fixes; it waits for the PL's retry/.test(l)));
+  assert.equal(await w.lane.tick().then(() => w.ran.length), 2, "and the Office no longer runs it");
+
+  // A Hub of the previous version refuses the conflict: it hears the failed merge, with GitHub's reason.
+  const old = world({ turns: [...review], mergeFails: refusal, conflicts: [{ files: ["web/button.tsx"], commits: [] }] });
+  old.oldHub = true;
+  await acceptAndMerge(old);
+  assert.deepEqual(old.hubCalls.filter((c) => c.startsWith("merged")), ["merged:conflict", "merged:failed"]);
+  assert.match(old.fe().merge.reason, /Required status check/);
+});
+
+test("share-pool-distribution E7: a conflict of many files, odd paths and many commits still goes back to the kit, within what the Hub takes; an older Hub alone fails it", async () => {
+  const { OfficeError } = await import("../src/cli/project.ts");
+  const refusal = new OfficeError("GH_FAILED", "PR https://github.example.com/team/app-fe/pull/7을 머지하지 못했습니다: Pull request is not mergeable");
+  const review = [ended("review", "리뷰", { review: REVIEW_DOC }), ended("accepted", "수락", { review: ACCEPTED_DOC, commit: SHA1 })];
+  const many = Array.from({ length: 250 }, (_, i) => `web/page-${i}.tsx`);
+  const found = () => ({
+    files: ["web/new\nline.tsx", "x/".repeat(300) + "long.tsx", ...many],
+    commits: ["not-a-commit", ...Array.from({ length: 300 }, (_, i) => i.toString(16).padStart(40, "a"))],
+  });
+  const w = world({ turns: [...review], mergeFails: [refusal], conflicts: [found()] });
+  await acceptAndMerge(w);
+  const s = w.fe();
+  assert.deepEqual([s.stage, s.merge, s.conflict.fixing], ["building", null, true], "the kit fixes it (the Hub answered fixing)");
+  assert.equal(s.conflict.files.length, KIT_PLAN_LIMITS.conflictFilesMax);
+  assert.deepEqual(s.conflict.files.slice(0, 2), many.slice(0, 2), "paths the Hub cannot store are left out");
+  assert.ok(!w.hubCalls.includes("merged:failed"));
+
+  // Only an older Hub's answer to the kind fails the merge as before; any other refusal of the report says so.
+  const other = world({ turns: [...review], mergeFails: [refusal], conflicts: [found()] });
+  other.refuseConflict = Object.assign(new Error("files는 충돌한 파일 경로 1~200개의 배열이어야 합니다."), { status: 400, code: "INVALID" });
+  await acceptAndMerge(other);
+  assert.match(other.fe().merge.reason, /^이 레포 몫을 머지하지 못했습니다\. 이유를 확인한 뒤 다시 하기를 누르세요\.\n충돌\(web\/page-0\.tsx, .* 외 190개\) 보고를 Hub가 받지 않았습니다/);
+  assert.doesNotMatch(other.fe().merge.reason, /not mergeable/);
+});
+
+test("conflictReport: deduplicated, within the Hub's limits, and never empty when git named a file", () => {
+  assert.equal(conflictReport({ files: [], commits: [] }), null);
+  assert.deepEqual(conflictReport({ files: ["a.ts", "a.ts", "b.ts"], commits: [SHA1, SHA1.slice(1)] }), { files: ["a.ts", "b.ts"], commits: [SHA1] });
+  // No path the Hub takes: the first, made readable, so the conflict still goes to the kit.
+  assert.deepEqual(conflictReport({ files: ["new\nline.ts"], commits: [] }).files, ["new?line.ts"]);
+  const long = conflictReport({ files: ["d/".repeat(400)], commits: [] }).files[0];
+  assert.equal(long.length, KIT_PLAN_LIMITS.conflictPathMax);
+  assert.ok(long.endsWith("…"));
+  assert.equal(conflictReport({ files: Array.from({ length: 999 }, (_, i) => `f${i}`), commits: Array(999).fill(SHA1) }).commits.length, KIT_PLAN_LIMITS.conflictCommitsMax);
+});
+
+test("share-pool-distribution S3b on real git: the trial merge names the conflicting files and the merge commit that changed them, puts the base branch in, and after the fix finds markers left", async (t) => {
+  const o = gitOrigins(t, ["app-fe"]);
+  const env = { home: o.home, pathEnv: process.env.PATH };
+  const sessionDir = join(o.root, "share");
+  const work = join(sessionDir, "work");
+  mkdirSync(sessionDir, { recursive: true });
+  o.git(o.root, "clone", "-q", o.bare("app-fe"), work);
+  o.git(work, "checkout", "-q", "-b", "story/coupon");
+  writeFileSync(join(work, "README.md"), "# app-fe\n쿠폰 발급\n");
+  o.git(work, "commit", "-q", "-am", "coupon");
+  const accepted = o.git(work, "rev-parse", "HEAD").trim();
+  // Another plan's share merged first into main, with a merge commit, changing the same line.
+  const other = join(o.root, "other");
+  o.git(o.root, "clone", "-q", o.bare("app-fe"), other);
+  o.git(other, "checkout", "-q", "-b", "story/block");
+  writeFileSync(join(other, "README.md"), "# app-fe\n차단\n");
+  o.git(other, "commit", "-q", "-am", "block");
+  o.git(other, "checkout", "-q", "main");
+  writeFileSync(join(other, "x.txt"), "x\n");
+  o.git(other, "add", "x.txt");
+  o.git(other, "commit", "-q", "-m", "x");
+  o.git(other, "merge", "-q", "--no-ff", "-m", "Merge story/block", "story/block");
+  const mergeCommit = o.git(other, "rev-parse", "HEAD").trim();
+  o.git(other, "push", "-q", "origin", "main");
+
+  const imported = [];
+  const publish = createKitPublish({
+    sessions: {
+      async exportHead() {
+        mkdirSync(join(sessionDir, "out"), { recursive: true });
+        execFileSync("git", ["-C", work, "bundle", "create", "--quiet", join(sessionDir, "out", "kit.bundle"), "HEAD"]);
+        return { bundle: join(sessionDir, "out", "kit.bundle"), branch: "story/coupon", commit: o.git(work, "rev-parse", "HEAD").trim(), dir: sessionDir };
+      },
+      // What importBase does in its own container in the Office; plain git here.
+      async importBase(shareId, base) {
+        imported.push(base);
+        o.git(work, "fetch", "-q", "--no-tags", join(sessionDir, "in", "base.bundle"), `+refs/pazmo/base:refs/remotes/origin/${base}`);
+      },
+    },
+    git: {
+      fetchKitBundle: (target, bundle) => fetchKitBundle(target, bundle, env),
+      isAncestor: (dir, a, b) => isAncestor(dir, a, b, env),
+      pushKitBranch: (dir, url, sha, branch) => pushKitBranch(dir, url, sha, branch, env),
+      fetchKitBaseInto: (dir, url, branch) => fetchKitBaseInto(dir, url, branch, env),
+      mergeConflicts: (dir, ours, theirs) => mergeConflicts(dir, ours, theirs, env),
+      markedFiles: (dir, sha, files) => markedFiles(dir, sha, files, env),
+      commitsTouching: (dir, ours, base, files) => commitsTouching(dir, ours, base, files, env),
+      bundleKitBase: (dir, ours, file) => bundleKitBase(dir, ours, file, env),
+    },
+    pr: { ensure: async () => assert.fail("no PR here"), merge: async () => assert.fail("no merge here") },
+  });
+  const share = { shareId: "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0", repo: { id: "r-fe", name: "app-fe", baseBranch: "main" }, conflict: null };
+  const lane = { remote: o.remote("app-fe") };
+  const signal = new AbortController().signal;
+  const found = await publish.conflict(share, lane, { branch: "story/coupon-0f1e2d3c", commit: accepted }, signal);
+  assert.deepEqual(found, { files: ["README.md"], commits: [mergeCommit] }, "x.txt's commit did not touch the file");
+  assert.deepEqual(imported, ["main"]);
+  assert.equal(o.git(work, "rev-parse", "refs/remotes/origin/main").trim(), mergeCommit, "the base branch is in the work copy for the kit");
+  for (const left of ["check", "in", "out"]) assert.equal(existsSync(join(sessionDir, left)), false, `${left}/ is removed`);
+
+  // The kit merges it and commits the conflict as it was left: still a conflict, though git merges it clean.
+  assert.throws(() => o.git(work, "merge", "-q", "origin/main"));
+  o.git(work, "commit", "-q", "-am", "merge main");
+  const marked = o.git(work, "rev-parse", "HEAD").trim();
+  const fixed = { ...share, conflict: { round: 1, open: false, with: null, files: ["README.md"] } };
+  assert.deepEqual(await publish.conflict(fixed, lane, { branch: "story/coupon-0f1e2d3c", commit: marked }, signal), { files: ["README.md"], commits: [] });
+  assert.deepEqual(imported, ["main"], "the base branch is already in: nothing to bring");
+  // Resolved: it merges clean.
+  writeFileSync(join(work, "README.md"), "# app-fe\n차단\n쿠폰 발급\n");
+  o.git(work, "commit", "-q", "-am", "resolve");
+  const resolved = o.git(work, "rev-parse", "HEAD").trim();
+  assert.equal(await publish.conflict(fixed, lane, { branch: "story/coupon-0f1e2d3c", commit: resolved }, signal), null);
 });

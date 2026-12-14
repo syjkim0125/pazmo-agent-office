@@ -7,8 +7,8 @@
  * an older tab changes nothing.
  */
 import { ago, csrfField, esc, info, layout, lns, say, teamShortDay, teamTime, tonePill, type Chrome, type Tone } from "./pages.ts";
-import { KIT_NO_OWNER, KIT_PLAN_LIMITS as L, kitHandoverText, type KitMessageKind, type KitPlanState, type KitShareStage } from "./kit-plan-protocol.ts";
-import type { KitExecutor, KitPlanCard, KitPlanView, KitShareView, KitShownMessage } from "./kit-plan-store.ts";
+import { KIT_NO_OWNER, KIT_PLAN_LIMITS as L, kitHandoverText, kitWa, type KitMessageKind, type KitPlanState, type KitShareStage } from "./kit-plan-protocol.ts";
+import type { KitChoice, KitExecutor, KitPlanCard, KitPlanView, KitPool, KitPoolWait, KitShareView, KitShownMessage } from "./kit-plan-store.ts";
 import type { MacBadge, Member } from "./store.ts";
 import type { ProjectView } from "./story-store.ts";
 import { PLAN_LIMITS } from "./plan-protocol.ts";
@@ -132,6 +132,28 @@ export function kitCardTone(me: Member, c: KitPlanCard): Tone {
 }
 /** E2, E6: who runs a share's kit session, as the split and the repo boxes say it. */
 export const executorLabel = (e: KitExecutor) => (e.pl ? "PL Office" : `담당 ${e.name}`);
+/**
+ * share-pool-distribution E1: who runs a share not given to anyone yet (`pool`), before 이대로 시작 and in a box whose share
+ * has not started: the repo's first owner free, and who that is now; with no one free now, only the first part (D15).
+ * 직접 수행 stays PL Office (Unchanged); a share given out names its executor.
+ */
+const executorText = (e: KitExecutor, pool: KitPool | null, direct: boolean) =>
+  pool && !direct ? (pool.next ? `담당자 중 먼저 비는 사람(지금이면 ${executorLabel(pool.next)})` : "담당자 중 먼저 비는 사람") : executorLabel(e);
+/** share-pool-distribution D9, D15: a 직접 수행 share of a repo the PL no longer owns: only the PL may run it. */
+const DIRECT_NO_OWNER = "직접 수행 기획은 PL Office만 실행하는데 PL이 이 레포 담당이 아닙니다. 관리자가 PL을 이 레포 담당으로 정하면 이어집니다.";
+/**
+ * share-pool-distribution E4, E6, Unchanged, D9: why no one can take a share now, on its box and before 이대로 시작. A
+ * 직접 수행 share waits for the PL alone (D15): with the PL's Mac off its Mac lines say so as before, so `off` says nothing.
+ */
+const poolWaitLine = (wait: KitPoolWait, direct: boolean): string => {
+  if (wait === "full")
+    return direct
+      ? `PL이 이 레포 몫을 ${L.ownerSharesMax}개 맡고 있습니다. 하나가 끝나면 시작합니다.`
+      : `담당자 모두 이 레포 몫을 ${L.ownerSharesMax}개씩 맡고 있습니다. 하나가 끝나면 시작합니다.`;
+  if (wait === "no_owner")
+    return direct ? DIRECT_NO_OWNER : KIT_NO_OWNER;
+  return direct ? "" : "담당자 Mac이 모두 꺼져 있습니다. 먼저 켜지는 담당자가 맡습니다.";
+};
 /** E9: the executor's Mac when it is off, on its repo box. */
 export const executorMacOff = (e: { name: string }, mac: MacBadge) =>
   `담당 ${e.name}의 Mac이 꺼져 있습니다(마지막 확인 ${ago(mac.lastSeen)}). 켜지면 이어서 합니다.`;
@@ -141,10 +163,28 @@ export const executorMacOff = (e: { name: string }, mac: MacBadge) =>
  */
 const behindLine = (b: NonNullable<KitShareView["behind"]>, starting: boolean) =>
   `<p class="wrap">${lns(`같은 담당자의 다른 기획 「<a href="/plans/${esc(b.planId)}">${esc(b.title)}</a>」 레포 몫이 끝나면 ${starting ? "시작합니다" : "이어서 합니다"}.`)}</p>`;
+/**
+ * share-pool-distribution E5 (D12): the share is taken by its executor's Office, which runs another plan's turn or merge
+ * now (one at a time, S1a). The title is that plan's as its PL typed it, escaped, and links to its page.
+ */
+const turnLine = (e: KitExecutor, b: NonNullable<KitShareView["behind"]>) =>
+  `<p class="wrap">${lns(`${e.pl ? "PL의" : `담당 ${esc(e.name)}의`} Office가 다른 기획 「<a href="/plans/${esc(b.planId)}">${esc(b.title)}</a>」의 차례를 마치면 이어서 합니다.`)}</p>`;
+/**
+ * share-pool-distribution E7 (S3b): the accepted share's merge conflicted and the kit is merging its base branch in to
+ * fix it. The other plan's title is as its PL typed it, escaped, and links to its page; a conflict with no kit plan's
+ * merge says 변경. The base branch reads with 을 or 를 as it is said (main을, master를).
+ */
+const conflictLine = (s: KitShareView) => {
+  const c = s.conflict!;
+  const base = s.repo.baseBranch;
+  const other = c.with ? `「<a href="/plans/${esc(c.with.planId)}">${esc(c.with.title)}</a>」${kitWa(c.with.title)}` : "변경과";
+  return `<p class="wrap">${lns(`먼저 머지된 ${other} 충돌해 kit가 ${esc(base)}${/[aeiouwyr]$/i.test(base) ? "를" : "을"} 합치고 다시 확인하고 있습니다.`)}</p>`;
+};
 const executorMacNone = (e: { name: string }) => `담당 ${e.name}의 Mac이 허브에 연결돼 있지 않습니다. 연결되면 이어서 합니다.`;
 /**
  * executor-mac-state E1: before 이대로 시작, a repo's executor whose Mac is off or never reached the Hub, so the PL sees
- * it before the share waits on it. A Mac that is on says nothing (E2).
+ * it before the share waits on it. A Mac that is on says nothing (E2). Since share-pool-distribution only for 직접 수행
+ * (the PL's Mac): another repo shows who would take it, or why no one can (D16).
  */
 const splitMacLine = (e: KitExecutor, mac: MacBadge): string => {
   const who = e.pl ? "PL의" : `담당 ${e.name}의`;
@@ -197,8 +237,9 @@ export function kitPlanPage(
 ): string {
   const base = `/plans/${v.id}`;
   const macOf = (id: string): MacBadge => o.macs.get(id) ?? { state: "none", lastSeen: null };
-  const splitMac = (e: KitExecutor): string => {
-    const line = splitMacLine(e, macOf(e.id));
+  /** Before 이대로 시작: why no one can take the repo's share now, else the PL's Mac for 직접 수행 (share-pool-distribution E4, E6). */
+  const splitMac = (c: KitChoice): string => {
+    const line = (c.pool.wait && poolWaitLine(c.pool.wait, v.direct)) || (v.direct ? splitMacLine(c.executor, macOf(c.executor.id)) : "");
     return line ? `<p>${say(line)}</p>` : "";
   };
   const planForm = (action: string, inner: string) =>
@@ -270,13 +311,13 @@ export function kitPlanPage(
         const c = choiceOf.get(r.repoId);
         if (!c) return "";
         const options = Array.from({ length: n }, (_, i) => `<option value="${i + 1}"${r.order === i + 1 ? " selected" : ""}>${i + 1}</option>`).join("");
-        return `<fieldset class="splitrow"><legend>${esc(c.repo.name)}</legend><input type="hidden" name="row" value="${esc(c.repo.id)}"><div class="row"><label><input type="checkbox" name="repo" value="${esc(c.repo.id)}"${r.on ? " checked" : ""}> 이 레포 넣기</label><label class="order">순서 <select name="order-${esc(c.repo.id)}">${options}</select></label></div><label>이 레포에서 할 몫 <span class="muted">(${L.shareTextMax}자까지 한 줄)</span><input name="text-${esc(c.repo.id)}" maxlength="${L.shareTextMax}" value="${esc(r.text)}"></label><p class="muted wrap">실행 Office: ${esc(executorLabel(c.executor))}${inProposal.has(c.repo.id) ? "" : " · AI 제안에 없던 레포"}</p>${splitMac(c.executor)}</fieldset>`;
+        return `<fieldset class="splitrow"><legend>${esc(c.repo.name)}</legend><input type="hidden" name="row" value="${esc(c.repo.id)}"><div class="row"><label><input type="checkbox" name="repo" value="${esc(c.repo.id)}"${r.on ? " checked" : ""}> 이 레포 넣기</label><label class="order">순서 <select name="order-${esc(c.repo.id)}">${options}</select></label></div><label>이 레포에서 할 몫 <span class="muted">(${L.shareTextMax}자까지 한 줄)</span><input name="text-${esc(c.repo.id)}" maxlength="${L.shareTextMax}" value="${esc(r.text)}"></label><p class="muted wrap">실행 Office: ${esc(executorText(c.executor, c.pool, v.direct))}${inProposal.has(c.repo.id) ? "" : " · AI 제안에 없던 레포"}</p>${splitMac(c)}</fieldset>`;
       };
       split = `<section class="decide" aria-labelledby="split"><h2 id="split">레포 나누기</h2><p class="do">레포 나누기 확인</p><p>${say("AI가 제안한 레포와 순서입니다. 넣을 레포를 고르고, 레포마다 할 몫을 한 줄로 적고, 순서를 정하세요. 순서대로 한 레포씩 kit 세션이 돌고, 다음 레포는 앞 레포의 수락된 결과를 봅니다.")}</p>${planForm("confirm", `${rows.map(row).join("")}<div class="row"><button>이대로 시작</button></div>`)}</section>`;
     } else {
       const items = proposal.map((p) => {
         const c = choiceOf.get(p.repoId)!;
-        return `<li><p><b>${esc(c.repo.name)}</b> · 실행 Office: ${esc(executorLabel(c.executor))}</p>${verbatim(p.text)}${splitMac(c.executor)}</li>`;
+        return `<li><p><b>${esc(c.repo.name)}</b> · 실행 Office: ${esc(executorText(c.executor, c.pool, v.direct))}</p>${verbatim(p.text)}${splitMac(c)}</li>`;
       });
       split = `<section aria-labelledby="split"><h2 id="split">레포 나누기</h2><p>${say("AI가 제안한 레포와 순서입니다. PL이 확인하고 시작합니다.")}</p><ol class="kitsplit">${items.join("")}</ol></section>`;
     }
@@ -304,15 +345,21 @@ export function kitPlanPage(
   const shareNow = (s: KitShareView): string => {
     const mac = macOf(s.executor.id);
     const officeWork = ACTIVE.includes(s.stage) || (s.stage === "accepted" && s.merge === null && v.state !== "cancelled");
-    // With no one owning the repo (E7), the Mac of the member who left is not why it waits.
-    const off = officeWork && !(s.handover && !s.handover.to) && mac.state === "off" ? `<p>${say(executorMacOff(s.executor, mac))}</p>` : "";
+    // share-pool-distribution E4, E6: a share that has come to start and that no one can take yet says why.
+    const pooled = s.stage === "starting" && s.pool?.wait ? poolWaitLine(s.pool.wait, v.direct) : "";
+    // With no one owning the repo (E7), the Mac of the member who left is not why it waits; nor, while no one can take the
+    // share, the Mac of the member the page names for it.
+    const off = officeWork && !(s.handover && !s.handover.to) && !pooled && mac.state === "off" ? `<p>${say(executorMacOff(s.executor, mac))}</p>` : "";
     const lines: string[] = [];
     let behind = "";
+    // E7: the kit is fixing the share's merge conflict; said first, whatever else holds the turn.
+    const fixing = ACTIVE.includes(s.stage) && s.waitingOn === "office" && s.conflict?.fixing && !s.handover ? conflictLine(s) : "";
     if (s.stage === "waiting") lines.push("앞 레포 몫이 수락되면 시작합니다.");
     else if (s.stage === "cancelled") lines.push("기획을 취소해 멈췄습니다.");
     else if (s.handover) {
       // S6c, E6, E7: the executor left the repo; the repo's owner now takes the share at its next lease.
-      if (!s.handover.to) lines.push(KIT_NO_OWNER);
+      // 직접 수행: the PL left the repo, and no one else may take it (share-pool-distribution D9).
+      if (!s.handover.to) lines.push(v.direct ? DIRECT_NO_OWNER : KIT_NO_OWNER);
       else {
         lines.push(kitHandoverText(s.handover.to.name));
         if (mac.state === "none") lines.push(executorMacNone(s.executor));
@@ -320,7 +367,12 @@ export function kitPlanPage(
           lines.push(`담당 ${s.executor.name}의 Office에 ${s.repo.name}가 연결되지 않았습니다. 그 Mac의 Office에 이 레포를 연결해야 이어집니다.`);
       }
     } else if (ACTIVE.includes(s.stage) && s.waitingOn === "office") {
-      if (s.leased) lines.push(s.stage === "starting" ? "kit 세션을 시작하고 있습니다." : "kit가 쓰고 있습니다.");
+      if (pooled) lines.push(pooled);
+      else if (s.leased && s.behind) behind = turnLine(s.executor, s.behind);
+      else if (s.leased) {
+        if (!fixing) lines.push(s.stage === "starting" ? "kit 세션을 시작하고 있습니다." : "kit가 쓰고 있습니다.");
+      }
+      // An Office of the previous version holds one share of the repo at a time (share-pool-distribution D10, D12).
       else if (s.behind) behind = behindLine(s.behind, s.stage === "starting");
       else if (mac.state === "none") lines.push(executorMacNone(s.executor));
       else if (mac.state !== "off")
@@ -335,10 +387,10 @@ export function kitPlanPage(
       else if (s.stage === "review") lines.push("kit의 최종 리뷰입니다. 읽고 수락, 고쳐서 수락, 방향이 다름 중에서 답하세요.");
       else lines.push("kit가 답을 기다립니다. 답을 적어 보내세요.");
     }
-    return `${lines.map((l) => `<p>${say(l)}</p>`).join("")}${behind}${off}`;
+    return `${fixing}${lines.map((l) => `<p>${say(l)}</p>`).join("")}${behind}${off}`;
   };
   const shareBox = (s: KitShareView): string => {
-    const head = `<div class="kithead"><h3 id="share-${esc(s.id)}">${s.position}. ${esc(s.repo.name)}</h3><p>${stagePill(s, v.isPl)}</p><p class="muted wrap">실행 Office: ${esc(executorLabel(s.executor))}</p></div>${verbatim(s.text)}`;
+    const head = `<div class="kithead"><h3 id="share-${esc(s.id)}">${s.position}. ${esc(s.repo.name)}</h3><p>${stagePill(s, v.isPl)}</p><p class="muted wrap">실행 Office: ${esc(executorText(s.executor, s.pool, v.direct))}</p></div>${verbatim(s.text)}`;
     const asks = s.actions.send || s.actions.approve || s.actions.review;
     const msgs = s.messages.length
       ? `<ol class="kitmsgs" aria-label="${esc(`${s.repo.name} kit 대화`)}">${s.messages.map(message).join("")}</ol>`
@@ -385,7 +437,9 @@ export function kitPlanPage(
       const commit = s.commit ? ` · 커밋 <code>${esc(s.commit.slice(0, 12))}</code>` : "";
       const merge =
         s.merge === null
-          ? `<p>${say(v.state === "cancelled" ? "기획을 취소해 머지하지 않습니다." : "실행 Office가 머지하고 있습니다.")}</p>`
+          ? v.state !== "cancelled" && s.leased && s.behind
+            ? turnLine(s.executor, s.behind)
+            : `<p>${say(v.state === "cancelled" ? "기획을 취소해 머지하지 않습니다." : "실행 Office가 머지하고 있습니다.")}</p>`
           : s.merge.state === "merged"
             ? `<p class="wrap">머지됨: ${s.merge.prUrl.startsWith("https://") ? `<a href="${esc(s.merge.prUrl)}" rel="noreferrer">${esc(s.merge.prUrl)}</a>` : esc(s.merge.prUrl)} · 머지 커밋 <code>${esc(s.merge.mergeCommit.slice(0, 12))}</code></p>`
             : `${failureBox(`머지하지 못했습니다: ${s.merge.reason}`)}${s.actions.retry ? shareForm(s, "retry", `<div class="row"><button>다시 하기</button></div>`) : `<p class="muted">${say("PL이 다시 하면 이어집니다.")}</p>`}`;

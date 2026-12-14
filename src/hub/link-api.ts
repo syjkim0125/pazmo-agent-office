@@ -261,9 +261,11 @@ async function storyRoute(store: HubStore, board: StoryBoard, plans: PlanBoard |
       return (kitPlans ?? noRoute()).splitHeartbeat(link, str(body, "holder"), str(body, "planId"), str(body, "leaseId"));
     case "POST /api/link/story/kit-split-result":
       return (kitPlans ?? noRoute()).splitResult(link, str(body, "holder"), str(body, "planId"), str(body, "leaseId"), num(body, "revision"), body.result as KitSplitResult);
-    case "POST /api/link/story/kit-share-next": return { lease: (kitPlans ?? noRoute()).shareNext(link, str(body, "holder")) };
+    // share-pool-distribution D10, D11: `held` and `running` come from an Office that holds several shares of a repo;
+    // an Office of the previous version sends neither. The kit plan board checks their form.
+    case "POST /api/link/story/kit-share-next": return { lease: (kitPlans ?? noRoute()).shareNext(link, str(body, "holder"), body.held) };
     case "POST /api/link/story/kit-share-heartbeat":
-      return (kitPlans ?? noRoute()).shareHeartbeat(link, str(body, "holder"), str(body, "shareId"), str(body, "leaseId"));
+      return (kitPlans ?? noRoute()).shareHeartbeat(link, str(body, "holder"), str(body, "shareId"), str(body, "leaseId"), body.running);
     case "POST /api/link/story/kit-share-report":
       return (kitPlans ?? noRoute()).report(link, str(body, "holder"), str(body, "shareId"), str(body, "leaseId"), num(body, "turn"), body.report as KitShareReport);
     case "POST /api/link/story/kit-share-progress":

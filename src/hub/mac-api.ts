@@ -49,6 +49,8 @@ export function macApi(
     /** The Office commit the Macs follow (office-in-container E3): in every heartbeat answer as `office`, so a Mac's
      * Office needs no other call to know it. Null or absent: the answer names none. */
     officeCommit?: string | null;
+    /** share-pool-distribution E6: after each heartbeat, a share waiting for an owner whose Mac is on may go to one. */
+    beat?: () => void;
   },
 ): LinkHandler {
   return async (req, res, url) => {
@@ -100,6 +102,11 @@ export function macApi(
     const detail = body.detail === undefined || body.detail === null ? null : str(body, "detail");
     const report = body.office === undefined && body.update === undefined ? null : { office: body.office, update: body.update };
     const beat = store.macHeartbeat(mac, str(body, "state"), detail, num(body, "until"), report);
+    try {
+      o.beat?.();
+    } catch {
+      // The beat is recorded; the next beat or Office call gives the waiting shares out.
+    }
     return json(res, 200, o.officeCommit ? { ...beat, office: o.officeCommit } : beat);
   };
 }

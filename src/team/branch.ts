@@ -311,6 +311,60 @@ export async function pushKitBranch(dir: string, url: string, sha: string, branc
   await git(dir, ["push", "--no-verify", "--", url, `${sha}:refs/heads/${branch}`], env, { remote: true, timeoutMs: CLONE_TIMEOUT_MS });
 }
 
+// ---------- share-pool-distribution S3b: an accepted kit share's merge conflict, in a repo `fetchKitBundle` made
+// (outside every kit folder: D25).
+
+/** Where `fetchKitBaseInto` keeps the base branch's tip in that repo, and the ref a base bundle carries. */
+export const KIT_BASE_REF = "refs/pazmo/base";
+
+/** Fetches `refs/heads/<branch>` of `url` into the repo at `dir` as KIT_BASE_REF, with the person's credentials; its commit. */
+export async function fetchKitBaseInto(dir: string, url: string, branch: string, env: GitEnv): Promise<string> {
+  checkBase(branch, "The base branch");
+  if (!/^(?:https:\/\/|file:\/\/\/)[^\s]+$/.test(url)) fail("GIT_FAILED", "A repo is fetched only from an https or file URL.");
+  await git(dir, ["fetch", "--no-tags", "--no-recurse-submodules", "--refmap=", "--", url, `+refs/heads/${branch}:${KIT_BASE_REF}`], env, {
+    remote: true,
+    timeoutMs: CLONE_TIMEOUT_MS,
+  });
+  return (await git(dir, ["rev-parse", "--verify", `${KIT_BASE_REF}^{commit}`], env)).stdout.trim();
+}
+
+/** The files a merge of `theirs` into `ours` leaves in conflict (`git merge-tree`, no work tree touched); empty when clean. */
+export async function mergeConflicts(dir: string, ours: string, theirs: string, env: GitEnv): Promise<string[]> {
+  checkObject(ours);
+  checkObject(theirs);
+  const r = await git(dir, ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ours, theirs], env, { ok: [0, 1] });
+  if (r.exitCode === 0) return [];
+  // The merged tree's id, then each conflicting path once, each ended by NUL.
+  return [...new Set(r.stdout.split("\0").slice(1).filter(Boolean))];
+}
+
+/** Of `files`, those that hold a conflict marker line at commit `sha` (a conflict committed as it was left). */
+export async function markedFiles(dir: string, sha: string, files: readonly string[], env: GitEnv): Promise<string[]> {
+  checkObject(sha);
+  if (!files.length) return [];
+  const r = await git(dir, ["--literal-pathspecs", "grep", "-l", "-z", "-I", "-E", "^(<{7}|>{7})( |$)", sha, "--", ...files], env, { ok: [0, 1] });
+  return r.stdout.split("\0").filter(Boolean).map((line) => line.slice(sha.length + 1));
+}
+
+/**
+ * The commits of `base`'s first-parent line not in `ours` that changed any of `files`, newest first, at most 200: a
+ * PR merged into the base branch is one of them, its merge commit.
+ */
+export async function commitsTouching(dir: string, ours: string, base: string, files: readonly string[], env: GitEnv): Promise<string[]> {
+  checkObject(ours);
+  checkObject(base);
+  if (!files.length) return [];
+  const r = await git(dir, ["--literal-pathspecs", "log", "--first-parent", "-n", "200", "--format=%H", `${ours}..${base}`, "--", ...files], env);
+  return r.stdout.split("\n").map((l) => l.trim()).filter((l) => OBJECT_ID.test(l));
+}
+
+/** A bundle at `file` of KIT_BASE_REF for a repo that has `ours` (its prerequisite): what the work copy lacks of the base. */
+export async function bundleKitBase(dir: string, ours: string, file: string, env: GitEnv): Promise<void> {
+  checkObject(ours);
+  mkdirSync(dirname(resolve(file)), { recursive: true, mode: 0o700 });
+  await git(dir, ["bundle", "create", "--quiet", resolve(file), KIT_BASE_REF, `^${ours}`], env, { timeoutMs: CLONE_TIMEOUT_MS });
+}
+
 /** The commit author of the person's git (`user.name`, `user.email` of the global settings), or null without one. */
 export async function readGitAuthor(env: GitEnv): Promise<{ name: string; email: string } | null> {
   const get = async (key: string) => {
