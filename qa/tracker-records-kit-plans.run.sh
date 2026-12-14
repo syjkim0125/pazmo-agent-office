@@ -18,7 +18,7 @@ set -u
 #   ~/.pazmo-probe/claude-token; never printed) and the QA VM's docker; it also sends each Mac's heartbeat. The kit
 #   turns and merges are played through the link API (no kit session, no GitHub).
 #   --serve: the Hub with the test data and the record lanes, behind a sign-in proxy as the admin, until stopped.
-# Needs an agent: none (E1, E4, E7, E8); the recording claude runs on the claude test token (real model calls).
+# Needs an agent: none (E1, E3, E4, E7, E8); the recording claude runs on the claude test token (real model calls).
 # Test passwords are random, kept in the temp folder and never printed; Mac and link tokens stay in a mode 600 file.
 cd "$(git rev-parse --show-toplevel)" || exit 1
 ROOT=$(pwd)

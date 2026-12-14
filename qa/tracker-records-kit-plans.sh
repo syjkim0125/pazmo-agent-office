@@ -4,7 +4,7 @@
 #   bash qa/tracker-records-kit-plans.sh
 # QA_STATE/state.json holds the members' sessions, Mac and link tokens, the repos and the project (the run script writes it,
 # mode 600); QA_STATE/tracker.json names the fake tracker's image, its store container and the QA VM's docker.
-# QA_EXAMPLES (default "E1 E4 E7 E8"): the examples to check.
+# QA_EXAMPLES (default "E1 E3 E4 E7 E8"): the examples to check.
 set -u
 BASE_URL="${BASE_URL:?set BASE_URL}"
 QA_STATE="${QA_STATE:?set QA_STATE}"
@@ -255,21 +255,25 @@ await c.runFixture(async () => {
   for (const w of ["a", "a2", "b"]) await setRecords(w, true);
   await setRecords("c", false);
 
-  // E7's last line: a plan its PL started with 작업 기록 off (QA 팀원 runs it).
-  await setRecords("pl", false);
-  const pOff = await newPlan("QA 기록을 끈 PL의 기획", ["app-be"]);
-  await setRecords("pl", true);
-  const pE4 = await newPlan("QA 맡음을 기록하는 기획", ["rec-a"]);
-  const pE7 = await newPlan("QA 담당이 기록하지 않는 기획", ["rec-b", "rec-c"]);
-  const pE8 = await newPlan("QA 트래커가 끊기는 기획", ["rec-e"]);
-  note(`plans: off ${pOff}, E4 ${pE4}, E7 ${pE7}, E8 ${pE8}`);
-  const offShare = await take("mem", "app-be", pOff);
+  // E4, E7 and E8's plans, made only when one of them is checked.
+  let pOff = "", pE4 = "", pE7 = "", pE8 = "", offShare = "";
+  if (["E4", "E7", "E8"].some((e) => want.has(e))) {
+    // E7's last line: a plan its PL started with 작업 기록 off (QA 팀원 runs it).
+    await setRecords("pl", false);
+    pOff = await newPlan("QA 기록을 끈 PL의 기획", ["app-be"]);
+    await setRecords("pl", true);
+    pE4 = await newPlan("QA 맡음을 기록하는 기획", ["rec-a"]);
+    pE7 = await newPlan("QA 담당이 기록하지 않는 기획", ["rec-b", "rec-c"]);
+    pE8 = await newPlan("QA 트래커가 끊기는 기획", ["rec-e"]);
+    note(`plans: off ${pOff}, E4 ${pE4}, E7 ${pE7}, E8 ${pE8}`);
+    offShare = await take("mem", "app-be", pOff);
 
-  // The PL's Office records each plan's start (E3): the Story and one Task per share. Their keys are what E4–E8 read.
-  for (const p of [pE4, pE7, pE8]) {
-    const k = await waitFor(`the start record of ${p}`, async () => keyIn(headOf(await planHtml(p))), 10 * 60_000);
-    if (!k) c.refuse(`the PL's Office did not record the start of plan ${p}: ${plain(headOf(await planHtml(p))).slice(0, 300)}`);
-    note(`plan ${p}: Story ${k}`);
+    // The PL's Office records each plan's start (E3): the Story and one Task per share. Their keys are what E4–E8 read.
+    for (const p of [pE4, pE7, pE8]) {
+      const k = await waitFor(`the start record of ${p}`, async () => keyIn(headOf(await planHtml(p))), 10 * 60_000);
+      if (!k) c.refuse(`the PL's Office did not record the start of plan ${p}: ${plain(headOf(await planHtml(p))).slice(0, 300)}`);
+      note(`plan ${p}: Story ${k}`);
+    }
   }
 
   if (want.has("E7")) {
@@ -381,10 +385,120 @@ await c.runFixture(async () => {
     const i = tracker().issues[key];
     check("E8", i?.assignee === "qa-a" && i?.startDate === today && i?.endDate === today && i?.status === "완료", "the Task got the missing values: assignee A, start and end date, 완료", fields(i));
   }
+
+  // ---- E3: the PL (작업 기록 on) starts a plan on the web's 새 Story, and through `team plan start` (this branch's
+  // Mac command code, what the Mac claude runs for "허브에 올려줘"); the PL's Office proposes the split with the AI's
+  // estimate per share (played through the link API as the Office posts it); the PL's record lane makes the Story and
+  // the Tasks with the recording claude.
+  if (want.has("E3")) {
+    await setRecords("pl", true);
+    // The AI's proposal: repo, estimate in minutes, the text the split form shows for it.
+    const AI = [["rec-c", 240, "4시간"], ["app-be", 90, "1시간 30분"]];
+    const EDIT = { repo: "app-be", typed: "2시간 15분", minutes: 135 };
+    const shareText = (n) => `${n}: README 첫 줄 끝에 마침표를 붙인다`;
+    const propose = async (plan) => {
+      const sl = (await c.storyCall(t, PL.links["app-be"], "POST", "/api/link/story/kit-split-next", { holder: PL.holder })).lease ?? c.refuse("kit-split-next gave no lease");
+      if (sl.plan.id !== plan) c.refuse("kit-split-next leased another plan");
+      await c.storyCall(t, PL.links["app-be"], "POST", "/api/link/story/kit-split-result", { holder: PL.holder, planId: plan, leaseId: sl.leaseId, revision: sl.revision,
+        result: { kind: "proposal", shares: AI.map(([n, minutes]) => ({ repoId: S.repos[n], text: shareText(n), estimateMinutes: minutes })) } });
+    };
+    // A form's fields as a browser sends them (document order; a checkbox only when checked, a select's chosen option).
+    const formFields = (fh) => {
+      const out = [];
+      for (const m of fh.matchAll(/<input\b([^>]*)>|<select\b[^>]*\bname="([^"]+)"[^>]*>([\s\S]*?)<\/select>/g)) {
+        if (m[1] !== undefined) {
+          const a = m[1];
+          const name = /\bname="([^"]*)"/.exec(a)?.[1];
+          if (!name) continue;
+          const type = /\btype="([^"]*)"/.exec(a)?.[1] ?? "text";
+          if ((type === "checkbox" || type === "radio") && !/\bchecked\b/.test(a)) continue;
+          out.push([decode(name), decode(/\bvalue="([^"]*)"/.exec(a)?.[1] ?? (type === "checkbox" ? "on" : ""))]);
+        } else {
+          const opt = /<option value="([^"]*)" selected>/.exec(m[3]) ?? /<option value="([^"]*)"/.exec(m[3]);
+          out.push([decode(m[2]), decode(opt?.[1] ?? "")]);
+        }
+      }
+      return out;
+    };
+    const linked = (html, key) => new RegExp(`트래커: <a\\b[^>]*href="[^"]+"[^>]*>(?:<b>)?${key}(?:</b>)?</a>`).test(html);
+    /** After the start: the head's Story and each share's Task on the page and in the tracker. */
+    async function afterStart(id, plan, title, intent, started, expected) {
+      const head = await waitFor(`${id} start record of ${plan}`, async () => keyIn(headOf(await planHtml(plan))), 10 * 60_000);
+      const took = Math.round((Date.now() - started) / 1000);
+      let html = await planHtml(plan);
+      check("E3", !!head, `${id}: within minutes the plan head shows 트래커: <Story key> (${head}, ${Math.floor(took / 60)}분 ${took % 60}초 after the start)`, plain(headOf(html)).slice(0, 300));
+      if (!head) return;
+      const story = tracker().issues[head];
+      check("E3", story?.type === "Story", `${id}: ${head} is a Story in the tracker`, story ? `type ${story.type}` : "not in the tracker");
+      check("E3", story?.summary === title, `${id}: the Story's title is the plan's title "${title}"`, `summary ${JSON.stringify(story?.summary)}`);
+      check("E3", !!story && story.description.includes(intent), `${id}: the Story's content is the plan's 하고 싶은 일`, `description ${JSON.stringify(story?.description.slice(0, 300))}`);
+      const stories = Object.values(tracker().issues).filter((x) => x.type === "Story" && (x.summary === title || x.description.includes(`pazmo:${plan}`)));
+      check("E3", stories.length === 1, `${id}: one Story for the plan in the tracker`, stories.map((x) => x.key).join(", "));
+      // Each share's Task: its key on the page once its box shows one (the start record writes them all at once).
+      await waitFor(`${id} task keys`, async () => { const h = await planHtml(plan); return shareIds(h).every((s) => keyIn(boxOf(h, s.id))); }, 2 * 60_000);
+      html = await planHtml(plan);
+      const shares = shareIds(html);
+      check("E3", shares.length === expected.length, `${id}: the plan has ${expected.length} repo shares`, shares.map((s) => s.repo).join(", "));
+      const children = Object.values(tracker().issues).filter((x) => x.parent === head);
+      check("E3", children.length === shares.length && children.every((x) => x.type === "Task"), `${id}: one Task per repo share under ${head} (${children.map((x) => x.key).join(", ")})`, children.map((x) => `${x.key} ${x.type}`).join(", "));
+      for (const s of shares) {
+        const key = keyIn(boxOf(html, s.id));
+        const i = key ? tracker().issues[key] : undefined;
+        const minutes = expected.find(([n]) => n === s.repo)?.[1];
+        check("E3", !!i && i.type === "Task" && i.parent === head && i.description.includes(`pazmo:${plan}/${s.id}`), `${id}: ${s.repo}'s box shows 트래커: ${key}, a Task under ${head} for this share`, i ? `type ${i.type}, parent ${i.parent}` : `key ${key} not in the tracker`);
+        check("E3", i?.estimate?.seconds === minutes * 60, `${id}: ${s.repo}'s Task has the estimate ${minutes}분`, `estimate ${JSON.stringify(i?.estimate ?? null)}`);
+        check("E3", !!key && linked(boxOf(html, s.id), key), `${id}: ${s.repo}'s 트래커: ${key} is a link`, `the box has ${JSON.stringify(/트래커: [^\n]{0,60}/.exec(boxOf(html, s.id))?.[0] ?? "")}`);
+      }
+      check("E3", linked(headOf(html), head), `${id}: the head's 트래커: ${head} is a link`, `the head has ${JSON.stringify(/트래커: [^\n]{0,60}/.exec(headOf(html))?.[0] ?? "")}`);
+    }
+
+    // ---- The web's 새 Story, the split form's 예상 시간 and 이대로 시작.
+    const webTitle = "QA 기획 시작을 기록하는 기획 (웹)";
+    const webIntent = "README 첫 줄 끝에 마침표를 붙이고 싶어요.\n레포마다 한 줄씩 고칩니다. (QA E3 웹)";
+    const made = await form(PL.session, `/projects/${S.project}/plans`, { csrf: csrfOf(await page(PL.session, `/projects/${S.project}/new-story`)), title: webTitle, intent: webIntent });
+    const pWeb = /^\/plans\/([^/?#]+)$/.exec(made.headers.location ?? "")?.[1] ?? c.refuse(`POST /projects/<id>/plans answered ${made.status}`);
+    await propose(pWeb);
+    const html = await planHtml(pWeb);
+    const fh = /<form method="post" action="\/plans\/[^"]+\/confirm">[\s\S]*?<\/form>/.exec(html)?.[0] ?? c.refuse("no split form on the plan page");
+    for (const [n, , text] of AI) {
+      const id = S.repos[n];
+      const value = new RegExp(`<input[^>]*\\bname="estimate-${id}"[^>]*\\bvalue="([^"]*)"`).exec(fh)?.[1];
+      const label = new RegExp(`<label>((?:(?!</label>)[\\s\\S])*?)<input[^>]*\\bname="estimate-${id}"`).exec(fh)?.[1];
+      check("E3", value !== undefined && decode(value) === text && plain(label ?? "").trim().startsWith("예상 시간"), `web: ${n}'s line has the field 예상 시간 filled with the AI's value "${text}"`, `label ${JSON.stringify(plain(label ?? ""))}, value ${JSON.stringify(value)}`);
+    }
+    const f = formFields(fh).map(([k, v]) => (k === `estimate-${S.repos[EDIT.repo]}` ? [k, EDIT.typed] : [k, v]));
+    note(`web plan ${pWeb}: 이대로 시작 with ${EDIT.repo}'s 예상 시간 changed to ${EDIT.typed}`);
+    const startedWeb = Date.now();
+    const conf = await form(PL.session, `/plans/${pWeb}/confirm`, new URLSearchParams(f));
+    check("E3", conf.status === 303 || conf.status === 302, `web: 이대로 시작 with ${EDIT.repo}'s 예상 시간 changed by the PL to "${EDIT.typed}" is taken`, `status ${conf.status}: ${plain(conf.text).match(/[^|]*예상 시간[^|]*/)?.[0] ?? plain(conf.text).slice(0, 200)}`);
+    if (conf.status === 303 || conf.status === 302)
+      await afterStart("web", pWeb, webTitle, webIntent, startedWeb, AI.map(([n, m]) => [n, n === EDIT.repo ? EDIT.minutes : m]));
+
+    // ---- The Mac: `team plan start` (src/team/kit-plan.ts runPlan, as the Mac claude runs it) on the PL's current Mac's
+    // link, over the router-mode Hub's plain HTTP instead of the Mac command's TLS (the only part not this branch's code).
+    const { runPlan, planRequest, planLink: macPlanLink } = await import(join(root, "src/team/kit-plan.ts"));
+    const call = async (cfg, method, path, body, protocol) => {
+      const a = await c.hubRequest(t, method, path, { token: cfg.token, protocol, body });
+      if (a.status >= 400) throw Object.assign(new Error(a.json?.message ?? `HUB_${a.status}`), { code: a.json?.error ?? `HUB_${a.status}`, status: a.status });
+      if (a.json === null && a.text) throw new Error(`HUB_BAD_RESPONSE_${a.status}`);
+      return a.json;
+    };
+    const cfg = { hub: "https://hub.example.test", caPem: null, fingerprint: null, token: PL.links["app-be"], memberId: PL.id, memberName: PL.name, repoId: S.repos["app-be"] };
+    const macTitle = "QA 기획 시작을 기록하는 기획 (Mac)";
+    const macIntent = "README 첫 줄 끝에 마침표를 붙이고 싶어요.\n레포마다 한 줄씩 고칩니다. (QA E3 Mac)";
+    const out = await runPlan({ root: "/nonexistent", request: planRequest("start", { title: macTitle, project: S.projectName }, Buffer.from(macIntent)), link: macPlanLink(cfg, call) });
+    const pMac = out?.planId ?? c.refuse(`team plan start answered ${JSON.stringify(out)}`);
+    note(`Mac plan ${pMac}: team plan start answered ${out.url}`);
+    const startedMac = Date.now();
+    await propose(pMac);
+    const macHtml = await planHtml(pMac);
+    note(`Mac plan after the split: ${/action="\/plans\/[^"]+\/confirm"/.test(macHtml) ? "the split form (이대로 시작) is shown" : "no split form: the Hub started the proposal as it came (mac-upload-starts-kit-plan S1)"}`);
+    await afterStart("mac", pMac, macTitle, macIntent, startedMac, AI.map(([n, m]) => [n, m]));
+  }
   if (failed) process.exitCode = 1;
 });
 JS
 status=0
-case " ${QA_EXAMPLES:-E1 E4 E7 E8} " in *" E1 "*) node "$W/checks.mjs" "$(pwd)" "$BASE_URL" "$QA_STATE" || status=1 ;; esac
-node "$W/records.mjs" "$(pwd)" "$BASE_URL" "$QA_STATE" "${QA_EXAMPLES:-E1 E4 E7 E8}" || status=1
+case " ${QA_EXAMPLES:-E1 E3 E4 E7 E8} " in *" E1 "*) node "$W/checks.mjs" "$(pwd)" "$BASE_URL" "$QA_STATE" || status=1 ;; esac
+node "$W/records.mjs" "$(pwd)" "$BASE_URL" "$QA_STATE" "${QA_EXAMPLES:-E1 E3 E4 E7 E8}" || status=1
 exit $status
