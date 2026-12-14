@@ -158,6 +158,10 @@ test("claude-plugin-installs-office T3, E1: the marketplace pazmo-agent-office i
   for (const [, path] of runs) assert.equal(join(PLUGIN, path), LAUNCHER);
   // E6: no restart, no Office change without the person's yes; no kit; no code in the conversation.
   assert.match(skill, /Only when the person says yes, go to step 2/);
+  // E2, E3: the launcher's lines are said one by one, word for word, with nothing of Claude's own around them.
+  const flat = skill.replace(/\n\s*/g, " ");
+  assert.ok(flat.includes("Give its lines one by one, each word for word, in its order"));
+  assert.ok(flat.includes("add no sentence of your own before or after them"));
   assert.match(skill, /Never install a plugin \(the kit pazmo-story-to-dev included\)/);
   assert.match(skill, /Never ask for, accept, repeat or write down a Claude login code/);
   assert.equal(spawnSync("/bin/sh", ["-n", LAUNCHER]).status, 0);

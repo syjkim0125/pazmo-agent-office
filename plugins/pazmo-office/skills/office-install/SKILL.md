@@ -30,6 +30,12 @@ conversation runs in does not matter.
 
 ## Steps
 
+Say what the launcher printed, as it is. Give its lines one by one, each word for word, in its order: never join them
+into sentences of your own or change a word, an ending, a tense or a particle ("설치합니다" stays "설치합니다"), and add
+no sentence of your own before or after them, not even a reminder about the codes (the window says where they go). The
+only words of your own are what a step below gives you to ask. The person compares them with the Terminal window and
+the hub's /mac.
+
 1. **The address.** Take the hub address the person gave (the /mac sentence is `https://<허브> 허브에 Office
    설치해줘`). Without one, ask: "허브의 /mac 화면에 있는 문장을 그대로 붙여 넣어 주세요." Never guess an address.
 2. **Start.** Run `sh "${CLAUDE_PLUGIN_ROOT}/scripts/office-install.sh" launch '<address>'`, the address in single
