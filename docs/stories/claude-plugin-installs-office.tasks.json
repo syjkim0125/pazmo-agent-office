@@ -118,8 +118,10 @@
         "E6",
         "Unchanged"
       ],
-      "status": "todo",
-      "commits": [],
+      "status": "built",
+      "commits": [
+        "e612153"
+      ],
       "note": null
     },
     {
