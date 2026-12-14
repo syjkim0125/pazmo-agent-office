@@ -7,19 +7,19 @@
       "rounds": 0
     },
     "E2": {
-      "status": "not run",
+      "status": "passed",
       "rounds": 0
     },
     "E3": {
       "status": "passed",
-      "rounds": 0
+      "rounds": 1
     },
     "E4": {
       "status": "passed",
       "rounds": 0
     },
     "E5": {
-      "status": "not run",
+      "status": "passed",
       "rounds": 0
     },
     "E6": {
@@ -36,7 +36,7 @@
     },
     "E9": {
       "status": "passed",
-      "rounds": 0
+      "rounds": 1
     }
   },
   "tasks": [
@@ -48,11 +48,11 @@
         "E5",
         "E9"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
         "818b9cd"
       ],
-      "note": null
+      "note": "Final QA: E2, E5, E9 passed on the QA Hub (8dd8f3d)."
     },
     {
       "id": "T2",
@@ -78,11 +78,13 @@
         "E5",
         "E6"
       ],
-      "status": "built",
+      "status": "passed",
       "commits": [
-        "b44213e"
+        "b44213e",
+        "6771c7d",
+        "8dd8f3d"
       ],
-      "note": "QA 1 (E2-E5): E3, E4 passed; E2, E5 not run (QA Hub needs the person's oc login --web to deploy this branch). Seen: Claude adds a sentence of its own after the launcher's fixed words (skill says to say them as they are and stop)."
+      "note": "QA 1 (E2-E5): E3, E4 passed; E2, E5 not run (QA Hub needs the person's oc login --web to deploy this branch). Seen: Claude adds a sentence of its own after the launcher's fixed words (skill says to say them as they are and stop). Final QA: E2, E5 passed on the QA Hub (8dd8f3d); E3 failed once (Claude reworded the launch line), fixed in 8dd8f3d, then passed."
     },
     {
       "id": "T4",
@@ -120,7 +122,8 @@
       ],
       "status": "passed",
       "commits": [
-        "e612153"
+        "e612153",
+        "d625899"
       ],
       "note": "QA (E8): passed on the QA Hub deployed from b2815c8, 34 PASS. Stand-ins: plugin from this checkout as the marketplace, qa-fake-terminal, scripted 이 Mac 허용. The same run showed the four rows 통과 and the /mac sentence after a full install (E2 evidence, not its formal run)."
     },
@@ -133,9 +136,11 @@
       ],
       "status": "passed",
       "commits": [
-        "90d0894"
+        "90d0894",
+        "062658f",
+        "6771c7d"
       ],
-      "note": "QA (E6, E9): passed on the QA Hub running 367a227, 69 PASS. Not run: the Claude login code and GitHub one-time code part of E6 (QA uses token files, so no code is made). Seen: Claude rewords the launcher's first line (켭니다 → 켰습니다)."
+      "note": "QA (E6, E9): passed on the QA Hub running 367a227, 69 PASS. Not run: the Claude login code and GitHub one-time code part of E6 (QA uses token files, so no code is made). Seen: Claude rewords the launcher's first line (켭니다 → 켰습니다). Final QA: the runner fixed E9's disconnect wording (062658f); E9 passed again on the QA Hub (8dd8f3d)."
     }
   ]
 }
