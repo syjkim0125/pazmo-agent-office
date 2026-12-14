@@ -6,6 +6,8 @@
 //   ok | lie (a key the tracker never gave) | prose (no JSON) | leak (a failure reason holding the token)
 //   hook (a hook event before init) | extra-server (init lists another server) | hang (never answers)
 //   refused (the API refuses the turn) | no-call (answers ok without calling the tracker)
+//   cut-story | cut-task (stops without an answer right after making the Story, or the first Task: an Office that
+//   stopped mid-record) | false-reuse (says it reused the seeded EEVEE-77, which carries no marker, as the Story)
 import { spawn } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -124,8 +126,31 @@ try {
   }
   if (event.kind === "plan_started") {
     const issues = [];
-    const story = event.existingIssue ?? event.known?.story ?? (await call("create_issue", { type: "Story", summary: event.title, description: `${event.intent}\n${marker()}` })).key;
-    if (!event.existingIssue && !event.known?.story) issues.push(story);
+    const reused = [];
+    // A cut-off: the Office stopped here, before claude answered (and so before the Hub kept any key).
+    const cut = () => {
+      for (const s of servers) s.close?.();
+      process.exit(1);
+    };
+    let story = event.existingIssue ?? event.known?.story;
+    if (!story && mode === "false-reuse") {
+      story = (await call("get_issue", { key: "EEVEE-77" })).key;
+      reused.push(story);
+    }
+    // As a model following the prompt: the Story is looked for by its marker first only when the prompt says so, and none
+    // is made when the tracker cannot search.
+    if (!story && prompt.includes(`search the tracker's issues for the text "${marker()}"`)) {
+      if (!tracker.tools.some((t) => t.name === "search_issues"))
+        finish({ ok: false, reason: /reason "([^"]+)"/.exec(prompt.slice(prompt.indexOf("If the tracker has no tool that searches")))[1] });
+      const found = await call("search_issues", { text: marker() });
+      story = found.issues.find((i) => i.description.trim().split("\n").at(-1) === marker())?.key;
+      if (story) reused.push(story);
+    }
+    if (!story) {
+      story = (await call("create_issue", { type: "Story", summary: event.title, description: `${event.intent}\n${marker()}` })).key;
+      issues.push(story);
+      if (mode === "cut-story") cut();
+    }
     const parent = await call("get_issue", { key: story });
     const tasks = [];
     for (const s of event.shares) {
@@ -133,7 +158,10 @@ try {
       if (!key)
         for (const child of parent.children) {
           const c = await call("get_issue", { key: child });
-          if (c.description.trim().endsWith(marker(s.shareId))) key = c.key;
+          if (c.description.trim().endsWith(marker(s.shareId))) {
+            key = c.key;
+            reused.push(key);
+          }
         }
       if (!key) {
         const made = await call("create_issue", {
@@ -145,11 +173,12 @@ try {
         });
         key = made.key;
         issues.push(key);
+        if (mode === "cut-task") cut();
       }
       tasks.push({ shareId: s.shareId, key: mode === "lie" ? "EEVEE-999" : key });
     }
     if (mode === "prose") finish(`Done: made ${story} and ${tasks.length} tasks.`);
-    finish({ ok: true, story, tasks, issues, skipped: [] });
+    finish({ ok: true, story, tasks, ...(reused.length ? { reused } : {}), issues, skipped: [] });
   }
   if (event.kind === "share_taken") {
     const assignee = event.assignee ?? (await call("whoami", {})).accountId;

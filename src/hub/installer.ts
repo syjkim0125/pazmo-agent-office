@@ -679,19 +679,24 @@ team_plan() {
 # input, read here with the terminal's echo off (or from a pipe, for a script; a file or nothing is refused), never from an
 # argument. printf is the shell's own, so the token is in no process's arguments. The Office writes it into its data
 # (mode 600), checks it through its recording run, tells the hub and prints the result without the token.
+# The echo goes off before the Office is asked and before the prompt shows, so a token pasted the moment the prompt
+# appears (or before it) is never shown (E9); every way out (the token read, a refusal, Ctrl-C) puts the terminal back.
 tracker_login() {
   TOKEN=""
   if [ -t 0 ]; then
-    office_on
-    printf '%s' "트래커 토큰을 붙여 넣고 Enter를 누르세요(화면에 보이지 않습니다): " >&2
     if ! SAVED="$(stty -g 2>/dev/null)"; then
       refuse TRACKER_TTY "터미널 설정을 읽지 못해 토큰을 받지 않았습니다. Mac 터미널에서 다시 실행하세요."
     fi
+    trap 'stty "$SAVED" 2>/dev/null' EXIT
     trap 'stty "$SAVED" 2>/dev/null; echo >&2; exit 130' INT TERM HUP
-    stty -echo
+    if ! stty -echo 2>/dev/null; then
+      refuse TRACKER_TTY "터미널이 입력을 숨기지 못해 토큰을 받지 않았습니다. Mac 터미널에서 다시 실행하세요."
+    fi
+    office_on
+    printf '%s' "트래커 토큰을 붙여 넣고 Enter를 누르세요(화면에 보이지 않습니다): " >&2
     IFS= read -r TOKEN || :
     stty "$SAVED"
-    trap - INT TERM HUP
+    trap - INT TERM HUP EXIT
     echo >&2
   elif [ -p /dev/stdin ] || [ -S /dev/stdin ]; then
     # A pipe from another program (a shell's pipe, or a socket pair as node gives its children).

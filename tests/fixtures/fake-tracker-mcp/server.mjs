@@ -19,6 +19,7 @@
 //   FAKE_TRACKER_STATE            JSON file the issues live in, shared by every run (default: memory, this run only)
 //   FAKE_TRACKER_CALLS            file every tools/call is appended to as one JSON line (tool, arguments, user, result).
 //                                 The token is never written.
+//   FAKE_TRACKER_NO_SEARCH=1      no search_issues tool, as a tracker MCP server that cannot search
 //   FAKE_TRACKER_UNREACHABLE=1    every tools/call fails as if the tracker did not answer (E8)
 //   FAKE_TRACKER_UNREACHABLE_FILE while this file exists, the same
 //
@@ -192,6 +193,11 @@ const TOOLS = [
     inputSchema: { type: "object", properties: { key: { type: "string" } }, required: ["key"], additionalProperties: false },
   },
   {
+    name: "search_issues",
+    description: "Find issues whose summary or description contains the text (case-insensitive). Returns each with its fields and children.",
+    inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"], additionalProperties: false },
+  },
+  {
     name: "add_worklog",
     description: "Log work on an issue as the token's user.",
     inputSchema: {
@@ -206,7 +212,7 @@ const TOOLS = [
       additionalProperties: false,
     },
   },
-];
+].filter((t) => !(t.name === "search_issues" && env.FAKE_TRACKER_NO_SEARCH === "1"));
 
 /** One tools/call against the tracker as the presented token: the result object, or a ToolError. */
 function run(tool, args, user) {
@@ -222,6 +228,12 @@ function run(tool, args, user) {
     case "get_issue":
       only(args, ["key"]);
       return view(state, find(state, args.key));
+    case "search_issues": {
+      only(args, ["text"]);
+      const needle = text("text", args.text).toLowerCase();
+      const issues = Object.values(state.issues).filter((i) => `${i.summary}\n${i.description}`.toLowerCase().includes(needle));
+      return { total: issues.length, issues: issues.map((i) => view(state, i)) };
+    }
     case "create_issue": {
       only(args, ["project", "type", "summary", "description", "parent", ...Object.keys(FIELDS)]);
       const project = args.project === undefined ? PREFIX : args.project;

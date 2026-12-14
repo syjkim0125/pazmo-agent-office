@@ -2926,6 +2926,85 @@ test("tracker-records-kit-plans T5, E9: tracker login refuses before sending any
   }
 });
 
+// A terminal for tracker login: the command runs on a pseudo-terminal (python's pty; Node has none), and what it shows
+// there comes back. `answer` is typed once the prompt shows: the token and Enter, or Ctrl-C.
+const PTY = `import os, pty, sys
+answer = sys.argv[1].encode()
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[2], sys.argv[2:])
+seen, sent = b"", False
+while True:
+    try:
+        d = os.read(fd, 4096)
+    except OSError:
+        break
+    if not d:
+        break
+    seen += d
+    if not sent and b"Enter" in seen:
+        sent = True
+        os.write(fd, answer)
+sys.stdout.buffer.write(seen)
+sys.stdout.flush()
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+`;
+const HAS_PTY = spawnSync("python3", ["-c", "import os, pty; os.waitstatus_to_exitcode"]).status === 0;
+function terminal(w, args, env, answer) {
+  writeFileSync(w.log, "");
+  return new Promise((resolve, reject) => {
+    const child = spawn("python3", ["-c", PTY, answer, commandPath(w), ...args], {
+      cwd: "/",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 30_000,
+      env: { PATH: `${join(w.root, "fakebin")}:/usr/bin:/bin`, HOME: w.home, PAZMO_BREW_PREFIX: w.prefix, FAKE_LOG: w.log, LANG: "en_US.UTF-8", ...env },
+    });
+    let shown = "";
+    child.stdout.setEncoding("utf8").on("data", (c) => (shown += c));
+    child.stderr.resume();
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code, shown }));
+  });
+}
+
+test("tracker-records-kit-plans T3, E9: at the terminal, tracker login turns the echo off before it asks the Office or shows its prompt, so a token pasted the moment the prompt shows is not shown; every way out puts the terminal back", { skip: !HAS_PTY && "no python3 pty" }, async (t) => {
+  const w = await installed(t);
+  // stty as the terminal's own, which also shows on the terminal where in the run it was called.
+  const stty = join(w.root, "fakebin", "stty");
+  writeFileSync(stty, `#!/bin/sh\nprintf '[stty %s]' "$*" >/dev/tty\necho "stty $*" >>"$FAKE_LOG"\nexec /bin/stty "$@"\n`, { mode: 0o755 });
+  const PROMPT = "트래커 토큰을 붙여 넣고 Enter를 누르세요(화면에 보이지 않습니다): ";
+  const TOKEN_LINE = "test-tracker-token-0123456789";
+  const said = "작업 기록 연결됨: alice";
+  const sttys = () => w.calls().filter((c) => c.startsWith("stty "));
+
+  const ok = await terminal(w, ["tracker", "login"], { ...ON, FAKE_EXEC_OUT: said }, `${TOKEN_LINE}\n`);
+  assert.equal(ok.code, 0, ok.shown);
+  const off = ok.shown.indexOf("[stty -echo]");
+  assert.ok(off >= 0 && off < ok.shown.indexOf(PROMPT), `echo off before the prompt: ${ok.shown}`);
+  assert.equal(ok.shown.includes(TOKEN_LINE), false, "the token is not shown");
+  assert.equal(w.input("docker"), `${TOKEN_LINE}\n`, "the Office got the token");
+  assert.ok(ok.shown.includes(said));
+  const [saved, echoOff, restored] = sttys();
+  assert.deepEqual([saved, echoOff, restored], ["stty -g", "stty -echo", `stty ${restored.slice(5)}`]);
+  assert.notEqual(restored, "stty -echo");
+  assert.ok(ok.shown.indexOf(PROMPT) < ok.shown.indexOf(`[${restored}]`), "put back after the token was read");
+  const asked = w.calls().findIndex((c) => c.includes(" container inspect "));
+  assert.ok(asked > w.calls().indexOf("stty -echo"), `echo off before the Office is asked: ${w.calls().join(" | ")}`);
+
+  // Ctrl-C at the prompt: nothing sent, the terminal put back, 130.
+  const cancelled = await terminal(w, ["tracker", "login"], ON, "\x03");
+  assert.equal(cancelled.code, 130, cancelled.shown);
+  assert.equal(sttys().at(-1), restored, cancelled.shown);
+  assert.equal(w.docker().some((c) => c.startsWith("docker exec")), false);
+
+  // An Office that is off is refused with the echo already off: the refusal puts it back too.
+  const down = await terminal(w, ["tracker", "login"], { FAKE_STATES: "pazmo-office=false" }, `${TOKEN_LINE}\n`);
+  assert.equal(down.code, 1, down.shown);
+  assert.match(down.shown, /OFFICE_OFF/);
+  assert.equal(down.shown.includes(PROMPT), false);
+  assert.deepEqual(sttys().slice(1), ["stty -echo", restored]);
+});
+
 test("tracker-records-kit-plans T9, S7, E2: tracker on, off, status and guide hand the action to the Office container and print what the Office printed; only guide takes --project, and an Office that is off is refused", async (t) => {
   const w = await installed(t);
   const INSPECT = "docker container inspect --format {{.State.Running}} pazmo-office";

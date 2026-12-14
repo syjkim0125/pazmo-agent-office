@@ -17,6 +17,10 @@
  *   it unchecked: an image's 서버 설정 go to docker as an `--env-file`, and an address or setting holding `${` is refused.
  * - claude's answer is one JSON object that is checked, never free text: each key it reports must be in a tracker tool
  *   result of this run (or be one the caller gave), and every share of a started plan must have its Task.
+ * - Nothing is created twice (E9, D6): every issue and work log a record makes carries a marker line, and the run looks
+ *   for it in the tracker before it creates anything (the Story by a search, a Task among its parent's children, a work
+ *   log on its Task), so a rerun after a cut-off at any point reuses what the earlier run made. An issue claude says it
+ *   reused must show with its marker in a tracker result of this run; a tracker that cannot search makes no Story.
  * - The result is `done` with the keys touched (and for whoami the tracker user), or `failed` with a code and a short
  *   Korean reason a person reads on the plan screen (`기록하지 못했습니다: <reason>`).
  */
@@ -193,11 +197,13 @@ export function duration(totalMinutes: number): string {
 /** The marker a record leaves as the last line of each description it writes, so a later run finds it (E9). */
 export const planMarker = (planId: string) => `pazmo:${planId}`;
 export const shareMarker = (planId: string, shareId: string) => `pazmo:${planId}/${shareId}`;
+/** The reason a plan's start record fails with when the tracker MCP server cannot search: no Story is made blind (E9). */
+export const NO_SEARCH_REASON = "트래커 MCP 서버에 이슈를 찾는 도구가 없어 Story를 만들지 않았습니다(같은 Story가 두 번 생기지 않게).";
 
 // ---- the prompt ----
 
 const ANSWER = `When you are done, answer with only one JSON object and nothing else:
-{"ok": true, "story": "<plan_started: the Story's key, or the existing issue's>", "tasks": [{"shareId": "<shareId>", "key": "<its Task's key>"}], "issues": ["<every key you created or changed>"], "user": "<whoami: the tracker's id of the token's user>", "skipped": ["<a value the guide or the tracker had no place for>"]}
+{"ok": true, "story": "<plan_started: the Story's key, or the existing issue's>", "tasks": [{"shareId": "<shareId>", "key": "<its Task's key>"}], "reused": ["<plan_started: every key you found carrying its marker line and reused instead of creating>"], "issues": ["<every key you created or changed>"], "user": "<whoami: the tracker's id of the token's user>", "skipped": ["<a value the guide or the tracker had no place for>"]}
 (leave out the fields that do not apply to this event), or, when the record could not be made:
 {"ok": false, "reason": "<one short sentence in Korean: what failed and why, as the tracker said it (for example 트래커가 응답하지 않습니다, 트래커가 이 토큰을 받지 않습니다, 프로젝트 ABC에 만들 권한이 없습니다)>"}`;
 
@@ -205,11 +211,13 @@ function task(e: Exclude<TrackerEvent, { kind: "whoami" }>): string {
   switch (e.kind) {
     case "plan_started": {
       const known = e.known ?? {};
+      // E9: an earlier run of this record may have made the Story and stopped before it was reported (the Office
+      // restarted); nothing but the marker in the tracker tells, so the Story is looked for before it is made.
       const story = e.existingIssue
         ? `Do not create a Story: the plan goes under the existing issue ${e.existingIssue}; it is the "story" of your answer.`
         : known.story
           ? `The Story already exists: ${known.story}. Do not create it again.`
-          : `Create one Story: its summary is the plan's title, its description is the plan's intent followed by a last line "${planMarker(e.planId)}".`;
+          : `An earlier run of this record may already have created the Story and stopped before reporting it. Before creating the Story, look for it: search the tracker's issues for the text "${planMarker(e.planId)}" (and, if the search finds nothing, for the plan's title), and read each issue found. When an issue's description ends with exactly the line "${planMarker(e.planId)}" (not followed by "/"), it is this plan's Story: reuse it, do not create another, and list its key in "reused". Only when no issue carries that line, create one Story: its summary is the plan's title, its description is the plan's intent followed by a last line "${planMarker(e.planId)}". If the tracker has no tool that searches issues, do not create the Story: answer ok false with the reason "${NO_SEARCH_REASON}".`;
       const tasks = e.shares
         .map((s) => {
           const made = known.tasks?.[s.shareId];
@@ -221,7 +229,7 @@ function task(e: Exclude<TrackerEvent, { kind: "whoami" }>): string {
         .join("\n");
       return `A plan started. ${story}
 Then one Task per share under that Story (or under the existing issue). Leave its assignee, dates, work log and status as they are: others record them later.
-Before creating a Task, read the parent issue and its children; when a child's description already ends with that share's marker line, it is that share's Task: reuse it instead of creating another.
+Before creating a Task, read the parent issue and each of its children; when a child's description already ends with that share's marker line, it is that share's Task: reuse it instead of creating another, and list its key in "reused".
 ${tasks}`;
     }
     case "share_taken": {
@@ -523,6 +531,13 @@ export function checkAnswer(event: TrackerEvent, t: Transcript, token: string | 
     const word = new RegExp(`(?<![A-Za-z0-9_-])${k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9_])`);
     return t.results.some((r) => word.test(r));
   };
+  // A key and a marker line in the same result: `pazmo:<plan>` is not `pazmo:<plan>/<share>`.
+  const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const carries = (k: string, marker: string) => {
+    const word = new RegExp(`(?<![A-Za-z0-9_-])${escape(k)}(?![A-Za-z0-9_])`);
+    const line = new RegExp(`${escape(marker)}(?![A-Za-z0-9_/-])`);
+    return t.results.some((r) => word.test(r) && line.test(r));
+  };
   const given = new Set<string>();
   const list = (v: unknown, what: string): string[] => {
     if (v === undefined || v === null) return [];
@@ -558,6 +573,14 @@ export function checkAnswer(event: TrackerEvent, t: Transcript, token: string | 
       }
       if (new Set(byShare.values()).size !== byShare.size || byShare.size !== event.shares.length) return unchecked("tasks: 몫마다 하나");
       const tasks = event.shares.map((s) => ({ shareId: s.shareId, key: byShare.get(s.shareId)! }));
+      // E9: an issue claude says it found and reused (an earlier run's, cut off before it reported) is this plan's only
+      // when a tracker result of this run shows it with its own marker line; a key the caller gave needs none.
+      for (const k of list(a.reused, "reused")) {
+        if (given.has(k)) continue;
+        const share = tasks.find((x) => x.key === k)?.shareId;
+        const marker = k === story ? planMarker(event.planId) : share ? shareMarker(event.planId, share) : null;
+        if (!marker || !carries(k, marker)) return unchecked("reused");
+      }
       const touched = new Set([...issues.filter((k) => seen(k) || given.has(k)), ...tasks.map((x) => x.key), story as string]);
       return { ...out, issues: [...touched], story: story as string, tasks };
     }

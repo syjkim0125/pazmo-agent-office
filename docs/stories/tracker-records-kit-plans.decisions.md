@@ -245,6 +245,22 @@ D29. `~/.pazmo/bin/pazmo-office tracker on|off|status|guide [--project <name or 
 - To reverse: cheap
 - Kept true by: tests/hub-mac-api.test.mjs "tracker-records-kit-plans T9, S7, E2, E9…", tests/tracker-switch.test.mjs "T9, E2: tracker on…", "T9, E2: tracker off and status…", "T9, E2: tracker guide…", tests/hub-installer.test.mjs "tracker-records-kit-plans T9, S7, E2…"
 
+D30. A plan's start record looks for its Story in the tracker by the marker (`pazmo:<plan id>`, D6) before it makes one, and reuses an issue whose description ends with that line; a tracker MCP server with no tool that searches issues makes no Story: the record fails with `트래커 MCP 서버에 이슈를 찾는 도구가 없어 Story를 만들지 않았습니다(같은 Story가 두 번 생기지 않게).` and is retried (D13); an issue claude says it reused (its answer's `reused`) counts only when a tracker result of the same run shows that key with its own marker line     Status: proposed
+- Chosen: the recording claude searches the tracker's issues for the marker text (then the plan's title), reads what it finds and reuses the one whose last line is the marker; Tasks are still found among the parent's children and work logs by their comment (D6). The answer check takes a reused key the caller did not give only with its marker beside it in one result, and `pazmo:<plan>/<share>` never passes for `pazmo:<plan>`. The fake tracker (T2) gained `search_issues`, and `FAKE_TRACKER_NO_SEARCH=1` leaves it out.
+- Instead of: making the Story unless the Hub already holds its key (what made EEVEE-82 and EEVEE-83 in E9's QA: the Office stopped after the Story was made and before the record was reported); the Office keeping the keys it saw in a local file (a rerun by another lease holder or after the data is gone still makes it again); making the Story without looking on a tracker that cannot search (E9 again after any restart).
+- Because: E9 (no Story twice, even when the Office restarts mid-record) and the plan's Roll back (a second issue is what makes the admin empty the server).
+- You would notice it is wrong if: a team's tracker MCP server has a search tool but the start record still fails with the no-search sentence, or the search returns another plan's issue and the plan's Tasks go under it.
+- To reverse: cheap
+- Kept true by: tests/tracker-record.test.mjs "E9: a rerun after the Office stopped between making the Story (or a Task) and reporting it…", "E9: a Story claude says it reused counts only when…", "the prompt carries the guide…"; tests/fake-tracker-mcp.test.mjs "T2 E9: search_issues…"
+
+D31. `tracker login` at the terminal turns the echo off before it asks whether the Office is on and before it shows its prompt (the prompt's words unchanged), and puts the terminal back on every way out (the token read, a refusal, Ctrl-C with exit 130); a terminal that cannot turn its echo off is refused with `TRACKER_TTY` `터미널이 입력을 숨기지 못해 토큰을 받지 않았습니다. Mac 터미널에서 다시 실행하세요.`     Status: proposed
+- Chosen: `stty -g`, the EXIT and INT/TERM/HUP traps, `stty -echo`, then the Office check and the prompt.
+- Instead of: the prompt first and the echo off after it (a token pasted the moment the prompt shows was shown, E9's QA); reading the token with the echo still on when `stty -echo` fails.
+- Because: E9 (no token on the terminal) and E2 (the token taken without showing it).
+- You would notice it is wrong if: after `tracker login` stops (Ctrl-C, Office off) the terminal no longer shows what is typed.
+- To reverse: cheap
+- Kept true by: tests/hub-installer.test.mjs "tracker-records-kit-plans T3, E9: at the terminal, tracker login turns the echo off before…"
+
 ## Flags
 
 F1. Company certificate for the tracker MCP container (from T3)

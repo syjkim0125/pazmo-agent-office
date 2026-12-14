@@ -73,7 +73,7 @@ test("T2: it speaks MCP over stdio: initialize, tools/list, unknown methods and 
   assert.equal(c.init.result.protocolVersion, "2025-06-18");
   assert.deepEqual(c.init.result.capabilities, { tools: {} });
   const { result } = await c.request("tools/list", {});
-  assert.deepEqual(result.tools.map((x) => x.name), ["whoami", "create_issue", "update_issue", "get_issue", "add_worklog"]);
+  assert.deepEqual(result.tools.map((x) => x.name), ["whoami", "create_issue", "update_issue", "get_issue", "search_issues", "add_worklog"]);
   assert.deepEqual((await c.request("ping", {})).result, {});
   assert.equal((await c.request("resources/list", {})).error.code, -32601);
   assert.equal((await c.call("delete_issue", { key: "ABC-1" })).error.code, -32602);
@@ -128,6 +128,22 @@ test("T2 E3-E5: a Story, Tasks under it, assign/dates/estimate/status, and work 
   assert.equal(log[3].result.status, "진행 중");
   const raw = readFileSync(s.calls, "utf8") + readFileSync(s.state, "utf8");
   assert.ok(!raw.includes(TOKEN_A) && !raw.includes(TOKEN_B), "E9: no token in the calls or state file");
+});
+
+test("T2 E9: search_issues finds issues by text in the summary or description, as a rerun looks for its marker; it can be left out", async (t) => {
+  const s = scratch(t);
+  const a = await client(t, base(s, { JIRA_PERSONAL_TOKEN: TOKEN_A }));
+  await a.call("create_issue", { type: "Story", summary: "쿠폰 개편", description: "하고 싶은 일\npazmo:p1" });
+  await a.call("create_issue", { type: "Task", summary: "be", parent: "ABC-1", description: "pazmo:p1/s1" });
+  await a.call("create_issue", { type: "Story", summary: "다른 기획", description: "pazmo:p2" });
+  const found = await a.call("search_issues", { text: "PAZMO:P1" });
+  assert.deepEqual(found.issues.map((i) => [i.key, i.description]), [["ABC-1", "하고 싶은 일\npazmo:p1"], ["ABC-2", "pazmo:p1/s1"]]);
+  assert.deepEqual(found.issues[0].children, ["ABC-2"]);
+  assert.equal(found.total, 2);
+  assert.deepEqual((await a.call("search_issues", { text: "없는 글" })).issues, []);
+  const blind = await client(t, base(s, { JIRA_PERSONAL_TOKEN: TOKEN_A, FAKE_TRACKER_NO_SEARCH: "1" }));
+  assert.deepEqual((await blind.request("tools/list", {})).result.tools.map((x) => x.name), ["whoami", "create_issue", "update_issue", "get_issue", "add_worklog"]);
+  assert.equal((await blind.call("search_issues", { text: "pazmo:p1" })).error.code, -32602);
 });
 
 test("T2 E8: field errors come back as tool errors and change nothing", async (t) => {

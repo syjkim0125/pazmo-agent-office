@@ -14,6 +14,8 @@ import {
   trackerInitProblem,
   trackerMcpServer,
   trackerPrompt,
+  NO_SEARCH_REASON,
+  checkAnswer,
 } from "../src/team/tracker-record.ts";
 import { tempRoot } from "./runner-fixture.mjs";
 
@@ -36,8 +38,13 @@ function setup({ mode = "ok", image = true, users, settings = [], tokenMode = 0o
   const tokenFile = join(root, "tracker-token");
   writeFileSync(tokenFile, token + "\n", { mode: tokenMode });
   chmodSync(tokenFile, tokenMode);
-  const binary = join(root, "claude");
-  writeFileSync(binary, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeClaude)} ${mode} "$@"\n`, { mode: 0o755 });
+  // The fake claude of a mode; a record may run another mode than the fixture's (a cut-off, then a rerun).
+  const claudeOf = (m) => {
+    const binary = join(root, m === mode ? "claude" : `claude-${m}`);
+    writeFileSync(binary, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeClaude)} ${m} "$@"\n`, { mode: 0o755 });
+    return { binary, sha256: sha(readFileSync(binary)) };
+  };
+  const { binary } = claudeOf(mode);
   const env = { FAKE_DOCKER_DIR: dir };
   const run = (args) =>
     new Promise((resolve) => {
@@ -61,13 +68,13 @@ function setup({ mode = "ok", image = true, users, settings = [], tokenMode = 0o
     ],
   };
   const docker = { run, client: { command: process.execPath, args: [fakeDocker] }, daemon: "colima-pazmo-office" };
-  const record = (event, o = {}) =>
+  const record = (event, { mode: m = mode, ...o } = {}) =>
     recordTrackerEvent({
       server,
       guide: GUIDE,
       tokenFile,
       event,
-      claude: { binary, sha256: sha(readFileSync(binary)), model: "sonnet", mode: "fixture", env },
+      claude: { ...claudeOf(m), model: "sonnet", mode: "fixture", env },
       docker,
       timeoutMs: 20000,
       ...o,
@@ -137,6 +144,69 @@ test("a started plan makes one Story and one Task per share with its estimate, a
   assert.deepEqual(again.tasks, first.tasks);
   assert.equal(Object.keys(fx.state()).length, 3);
   assert.equal(fx.everywhere().includes(fx.token), false);
+});
+
+test("E9: a rerun after the Office stopped between making the Story (or a Task) and reporting it finds them by their marker and makes nothing new", async () => {
+  for (const cutAt of ["cut-story", "cut-task"]) {
+    const fx = setup();
+    const cut = await fx.record(started(), { mode: cutAt });
+    assert.equal(cut.kind, "failed", cutAt);
+    const before = fx.state();
+    assert.equal(Object.keys(before).length, cutAt === "cut-story" ? 1 : 2, cutAt);
+    // The Hub kept no key (the start record was never reported): the rerun is given none.
+    const again = await fx.record(started());
+    assert.equal(again.kind, "done", `${cutAt}: ${JSON.stringify(again)}`);
+    assert.equal(again.story, "EEVEE-1", cutAt);
+    assert.deepEqual(again.tasks, [
+      { shareId: "s1", key: "EEVEE-2" },
+      { shareId: "s2", key: "EEVEE-3" },
+    ], cutAt);
+    const issues = fx.state();
+    assert.equal(Object.keys(issues).length, 3, `${cutAt}: one Story and one Task per share, none twice`);
+    assert.deepEqual(Object.values(issues).filter((i) => i.type === "Story").map((i) => i.key), ["EEVEE-1"], cutAt);
+    // A third run, after a cut-off past the last create, still makes nothing.
+    assert.equal((await fx.record(started())).kind, "done", cutAt);
+    assert.equal(Object.keys(fx.state()).length, 3, cutAt);
+    const calls = fx.everywhere();
+    assert.match(calls, /"tool":"search_issues"/, `${cutAt}: the Story was looked for`);
+  }
+});
+
+test("E9: a Story claude says it reused counts only when a tracker result shows it with the plan's marker; a tracker that cannot search makes no Story", async () => {
+  const fx = setup({ mode: "false-reuse", settings: [{ name: "FAKE_TRACKER_SEED", value: "EEVEE-77" }] });
+  const lie = await fx.record(started());
+  assert.equal(lie.kind, "failed");
+  assert.equal(lie.code, "ANSWER_INVALID");
+  assert.match(lie.reason, /reused/);
+  // The marker goes with the key in one result, and a Task's marker is not the Story's.
+  const answer = (results) => {
+    const t = {
+      results,
+      calls: results.length,
+      completed: true,
+      refusal: null,
+      answer: JSON.stringify({ ok: true, story: "EEVEE-9", reused: ["EEVEE-9", "EEVEE-10"], tasks: [{ shareId: "s1", key: "EEVEE-10" }, { shareId: "s2", key: "EEVEE-11" }] }),
+    };
+    try {
+      return checkAnswer(started(), t, null).kind;
+    } catch (e) {
+      return e.code;
+    }
+  };
+  const task = (k, share) => JSON.stringify({ key: k, description: `pazmo:${PLAN}/${share}` });
+  const story = (marker) => JSON.stringify({ key: "EEVEE-9", description: `로그인 실패 이유\n${marker}` });
+  assert.equal(answer([story(`pazmo:${PLAN}`), task("EEVEE-10", "s1"), task("EEVEE-11", "s2")]), "done");
+  assert.equal(answer([story(`pazmo:${PLAN}/s1`), task("EEVEE-10", "s1"), task("EEVEE-11", "s2")]), "ANSWER_INVALID");
+  assert.equal(answer([story("pazmo:other-plan"), task("EEVEE-10", "s1"), task("EEVEE-11", "s2")]), "ANSWER_INVALID");
+  assert.equal(answer([story(`pazmo:${PLAN}`), task("EEVEE-10", "s2"), task("EEVEE-11", "s1")]), "ANSWER_INVALID");
+  assert.equal(answer([JSON.stringify({ key: "EEVEE-9" }), `pazmo:${PLAN}`, task("EEVEE-10", "s1"), task("EEVEE-11", "s2")]), "ANSWER_INVALID");
+  const blind = setup({ settings: [{ name: "FAKE_TRACKER_NO_SEARCH", value: "1" }] });
+  const result = await blind.record(started());
+  assert.deepEqual(result, { kind: "failed", code: "TRACKER", reason: NO_SEARCH_REASON });
+  assert.deepEqual(blind.state(), {}, "nothing made blind");
+  // An existing issue (E6) needs no search: the plan makes no Story.
+  const attached = setup({ settings: [{ name: "FAKE_TRACKER_NO_SEARCH", value: "1" }, { name: "FAKE_TRACKER_SEED", value: "EEVEE-77" }] });
+  assert.equal((await attached.record(started({ existingIssue: "EEVEE-77" }))).kind, "done");
 });
 
 test("a started plan with an existing issue puts the Tasks under it and makes no Story (E6)", async () => {
@@ -302,6 +372,11 @@ test("the prompt carries the guide, the event as data and the markers; durations
   assert.ok(prompt.includes(GUIDE));
   assert.ok(prompt.includes(`pazmo:${PLAN}/s2`));
   assert.ok(prompt.includes("original estimate 1h 30m"));
+  // E9: the Story is looked for by its marker before it is made; a Task among its parent's children.
+  assert.ok(prompt.includes(`search the tracker's issues for the text "pazmo:${PLAN}"`));
+  assert.ok(prompt.indexOf("look for it") < prompt.indexOf("create one Story"));
+  assert.match(prompt, /read the parent issue and each of its children/);
+  assert.doesNotMatch(trackerPrompt(started({ existingIssue: "EEVEE-77" }), GUIDE), /search the tracker/);
   assert.match(trackerPrompt({ kind: "whoami" }, null), /token check/);
   assert.deepEqual([0, 45, 60, 90, 240, 84].map(duration), ["0m", "45m", "1h", "1h 30m", "4h", "1h 24m"]);
   assert.equal(eventProblem({ kind: "share_taken", planId: PLAN, shareId: "s1", repo: "web", taskKey: "A-1", startDate: "14/12/2026" }), "startDate");
