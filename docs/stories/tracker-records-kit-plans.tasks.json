@@ -97,8 +97,10 @@
         "E8",
         "E9"
       ],
-      "status": "todo",
-      "commits": [],
+      "status": "built",
+      "commits": [
+        "32c129c"
+      ],
       "note": null
     },
     {
