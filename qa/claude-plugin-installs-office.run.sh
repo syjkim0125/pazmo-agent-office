@@ -5,6 +5,16 @@ set -u
 #   open the --serve browser addresses)
 # Needs a person: E2 and E5 (the QA Hub deployed from this branch: `oc login --web` and the QA Hub reachable from this
 #   Mac, then a full install line with the pairing approved; a Mac already connected to that hub for E5).
+# --qa-hub: E8 instead, on the QA Hub (docs/qa.md "QA Hub (office-in-container)"). Needs `oc login --web` done by the
+#   person; ~/.pazmo-probe/{qa-hub-url,claude-token,gh-token,corp-ca.pem}; QA_SECRETS (default ~/.pazmo-probe/qa-secrets)
+#   with m2.pw (or member2.pw), mode 600, of the QA Hub's test member QA_MEMBER (default qa-member2@example.test), who
+#   allows the test Mac. It deploys this commit as the QA Hub (QA_DEPLOY=0 skips that) and announces it as the Office
+#   commit (the earlier value is put back at the end; the Hub's code stays this commit), builds the test images in the
+#   test home's VM, then runs E8-plugin, E8-guides-used, E8-no-plugin and E8-earlier-guides one after another in that
+#   home: the plugin installed from this checkout's marketplace, E2's install through Claude (the window stand-in) with
+#   the member allowing the Mac, the plugin removed and the install line run again, then the plugin installed again
+#   after the person changed a guide. The test Mac stays on the hub as the member's (offline once its VM is deleted).
+#   About 40 minutes; real claude calls: six conversations and the runner check of each Office start.
 # Runs on this Mac only, never on the person's own home: a fresh short test home (Colima's sockets need a short path) with
 # the claude test token ~/.pazmo-probe/claude-token, the window stand-in scripts/qa-fake-terminal and its own Colima VM.
 #   1. this branch's hub in its company-certificate mode on 127.0.0.1 (no install line): E4-not-a-hub, E4-not-apple-silicon
@@ -26,8 +36,13 @@ stop_app() {
   for p in $APP_PID $FRONT_PID $PROXY_PID; do pkill -P "$p" 2>/dev/null; kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done
   APP_PID=""; FRONT_PID=""; PROXY_PID=""""
 }
+HB=""; HUB_ORIG=""
+# The QA Hub announces again the Office commit it announced before --qa-hub.
+hub_commit() { oc set env deploy/pazmo-hub-qa "PAZMO_OFFICE_COMMIT=$1" >/dev/null && oc rollout status deploy/pazmo-hub-qa --timeout=300s >/dev/null
+  for _ in $(seq 1 150); do curl -s -o /dev/null -w '%{http_code}' "$HB/" | grep -qE '200|302|401' && return 0; sleep 2; done; return 1; }
 cleanup() {
   stop_app
+  if [ -n "$HUB_ORIG" ]; then hub_commit "$HUB_ORIG" || echo "Left: the QA Hub announces ${COMMIT:0:7}, not ${HUB_ORIG:0:7}"; HUB_ORIG=""; fi
   pkill -f "$QA_HOME/" 2>/dev/null
   HOME="$QA_HOME" /opt/homebrew/bin/colima delete -f -p "$QA_NAME" >/dev/null 2>&1
   if HOME="$QA_HOME" /opt/homebrew/bin/colima list 2>/dev/null | grep -q "^$QA_NAME "; then echo "Left running: Colima VM $QA_NAME of $QA_HOME"; fi
@@ -153,6 +168,49 @@ if [ "${1:-}" = "--serve" ]; then
   echo "Browser as the test member qa-member@example.test (before the setup check): $MEMBER_URL/mac"
   echo "Browser as the admin qa-admin@example.test (exempt from the setup check; invites on the team page): $PROXY_URL/members"
   wait "$APP_PID"; exit 0
+fi
+
+# E8 on the QA Hub (--qa-hub, above).
+qa_hub_run() {
+  local probe="$HOME/.pazmo-probe" secrets="${QA_SECRETS:-$HOME/.pazmo-probe/qa-secrets}" member="${QA_MEMBER:-qa-member2@example.test}" pw f
+  for f in qa-hub-url claude-token gh-token corp-ca.pem; do [ -s "$probe/$f" ] || { echo "Not run: $probe/$f is missing (docs/qa.md)"; return 2; }; done
+  pw="$secrets/m2.pw"; [ -s "$pw" ] || pw="$secrets/member2.pw"
+  [ -s "$pw" ] || { echo "Not run: $secrets needs m2.pw (docs/qa.md: recover-admin and a password-reset link when it is gone)"; return 2; }
+  oc whoami >/dev/null 2>&1 || { echo "Not run: needs a person: oc login --web"; return 2; }
+  HB=$(tr -d '\n' <"$probe/qa-hub-url")
+  mkdir -p "$T/qa-hub" || return 2
+  if [ "${QA_DEPLOY:-1}" = 1 ]; then
+    echo "== $(date '+%T') QA Hub: deploy this commit ${COMMIT:0:7}"
+    npm run -s hub:bundle >"$T/qa-hub/bundle.log" 2>&1 && oc start-build pazmo-hub-qa --from-dir dist/hub-bundle --follow >"$T/qa-hub/build.log" 2>&1 \
+      || { echo "Not run: QA Hub build: $(tail -1 "$T/qa-hub/build.log" 2>/dev/null)"; return 2; }
+  fi
+  HUB_ORIG=$(oc get deploy pazmo-hub-qa -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="PAZMO_OFFICE_COMMIT")].value}')
+  [ "$HUB_ORIG" = "$COMMIT" ] && HUB_ORIG=""
+  echo "== $(date '+%T') QA Hub: announce this commit ${COMMIT:0:7} as the Office commit"
+  oc set env deploy/pazmo-hub-qa "PAZMO_OFFICE_COMMIT=$COMMIT" >/dev/null; oc rollout restart deploy/pazmo-hub-qa >/dev/null 2>&1
+  oc rollout status deploy/pazmo-hub-qa --timeout=300s >/dev/null
+  for _ in $(seq 1 150); do curl -s -o /dev/null -w '%{http_code}' "$HB/" | grep -qE '200|302|401' && break; sleep 2; done
+  [ "$(curl -fsS "$HB/install.sh" 2>/dev/null | grep -c 'pazmo-office@pazmo-agent-office')" -gt 0 ] ||
+    { echo "Not run: the QA Hub's install line is not this commit's (no plugin look in it)"; return 2; }
+  curl -sS -c "$T/qa-hub/m.jar" -b "$T/qa-hub/m.jar" -o /dev/null -H "Origin: $HB" --data-urlencode "email=$member" \
+    --data-urlencode "password@-" "$HB/login" < <(tr -d '\n' <"$pw")
+  [ "$(curl -sS -b "$T/qa-hub/m.jar" -o /dev/null -w '%{http_code}' "$HB/account")" = 200 ] ||
+    { echo "Not run: $member cannot sign in to the QA Hub (the admin mints a password-reset link, docs/qa.md)"; return 2; }
+  echo "== $(date '+%T') test home $QA_HOME: its VM and the test images"
+  for f in user.name user.email; do v=$(cd / && git config --get "$f" 2>/dev/null) && [ -n "$v" ] && HOME="$QA_HOME" git config --global -- "$f" "$v"; done
+  node scripts/qa-office-images.mjs --home "$QA_HOME" --name "$QA_NAME" --ca "$probe/corp-ca.pem" >"$T/qa-hub/images.log" 2>&1
+  tail -1 "$T/qa-hub/images.log" | grep -q 'RESULT: OK' || { echo "Not run: test images: $(tail -1 "$T/qa-hub/images.log")"; return 2; }
+  echo "== $(date '+%T') E8 in $QA_HOME"
+  BASE_URL="$HB" QA_HOME="$QA_HOME" QA_NAME="$QA_NAME" QA_JAR="$T/qa-hub/m.jar" QA_LOGS="${QA_KEEP_LOGS:-$QA_HOME/qa-logs}" \
+    bash qa/claude-plugin-installs-office.sh E8-plugin E8-guides-used E8-no-plugin E8-earlier-guides 2>&1 |
+    sed -e "s#$HB#<QA 허브>#g" -e "s#${HB#https://}#<QA 허브>#g"
+  return "${PIPESTATUS[0]}"
+}
+if [ "${1:-}" = "--qa-hub" ]; then
+  qa_hub_run; status=$?
+  cleanup; trap - EXIT
+  echo "Left running: none"
+  exit $status
 fi
 
 if lan_hub; then

@@ -40,14 +40,22 @@ new_session() { uuidgen | tr 'A-Z' 'a-z'; }
 windows() { if [ -f "$QA_HOME/terminal.log" ]; then grep -c . "$QA_HOME/terminal.log"; else echo 0; fi; }
 ended() { if [ -f "$QA_HOME/terminal-window.log" ]; then grep -c '^=== exit ' "$QA_HOME/terminal-window.log"; else echo 0; fi; }
 
+# Whether the test home's Claude Code has the plugin installed (Claude Code's own record, as `claude plugin install`
+# leaves it): then a conversation uses that copy, not --plugin-dir.
+plugin_installed() { grep -qF '"pazmo-office@pazmo-agent-office"' "$QA_HOME/.claude/plugins/installed_plugins.json" 2>/dev/null; }
+
 # turn <log> <session id> first|next <what the person says> [VAR=value ...]: one message of the person to this Mac's
 # Claude Code with the plugin, in the test home. A run of the launcher stands for the person's yes to the permission
-# prompt (the skill pre-approves nothing); any other command is refused as the person would. Writes <log> (stream-json),
-# <log>.reply (Claude's answer), <log>.cmds (the commands Claude ran), <log>.exit.
+# prompt (the skill pre-approves nothing); so does a command of TURN_ALLOW (more allowed-tools rules, default none);
+# any other command is refused as the person would. Writes <log> (stream-json), <log>.reply (Claude's answer),
+# <log>.cmds (the commands Claude ran), <log>.skills (the skills it used), <log>.exit.
 turn() {
   local log=$1 sid=$2 kind=$3 text=$4 how=--resume v
+  local -a plugin=(--plugin-dir "$ROOT/plugins/pazmo-office") allow=('Bash(sh *office-install.sh*)' Skill)
   shift 4
   [ "$kind" = first ] && how=--session-id
+  if plugin_installed; then plugin=(); fi
+  allow+=(${TURN_ALLOW[@]+"${TURN_ALLOW[@]}"})
   (
     # Only what a Mac's Claude Code would have reaches it: nothing of this shell's environment but these names.
     for v in $(compgen -e); do
@@ -60,13 +68,15 @@ turn() {
     CLAUDE_CODE_OAUTH_TOKEN=$(tr -d '\n' <"$TOKEN_FILE") && export CLAUDE_CODE_OAUTH_TOKEN
     for v in "$@"; do export "${v?}"; done
     cd "$QA_HOME/work" || exit 1
-    exec claude -p "$text" "$how" "$sid" --plugin-dir "$ROOT/plugins/pazmo-office" --permission-mode default \
-      --allowedTools 'Bash(sh *office-install.sh*)' Skill --output-format stream-json --verbose
+    exec claude -p "$text" "$how" "$sid" ${plugin[@]+"${plugin[@]}"} --permission-mode default \
+      --allowedTools "${allow[@]}" --output-format stream-json --verbose
   ) >"$log" 2>"$log.err" </dev/null
   echo $? >"$log.exit"
   jq -r 'select(.type=="result") | .result // empty' "$log" >"$log.reply" 2>/dev/null
   jq -r 'select(.type=="assistant") | .message.content[]? | select(.type=="tool_use") | (.input.command // .name)' \
     "$log" >"$log.cmds" 2>/dev/null
+  jq -r 'select(.type=="assistant") | .message.content[]? | select(.type=="tool_use" and .name=="Skill") | .input.skill' \
+    "$log" >"$log.skills" 2>/dev/null
 }
 
 # said <id> <log> <text>: Claude's answer holds the text as it is.
@@ -283,7 +293,215 @@ e7() {
     '<pre id="copy-with">' 'data-copy-target="copy-with"'
 }
 
-[ $# -gt 0 ] || { echo "give one or more checks: E1 E7 E4-not-a-hub E4-not-apple-silicon E4-no-homebrew E3"; exit 2; }
+# E8 (S3): the hub upload and result approval guides on a Mac whose Claude Code has the plugin, on a hub whose install
+# line runs to the end (the QA Hub deployed from this branch, docs/qa.md). In one test home, one after another:
+#   E8-plugin           the plugin installed first, then E2's install through Claude: no guide goes in ~/.claude/skills
+#   E8-guides-used      "허브에 올려줘" and "결과 승인해줘" use the plugin's guides, which follow the Office's --guide
+#   E8-no-plugin        the plugin removed, the install line run again in the person's terminal: the guides go in
+#                       ~/.claude/skills as on a Mac without the plugin (Unchanged)
+#   E8-earlier-guides   the person changes the result approval guide, installs the plugin again and asks Claude to
+#                       install again: the unchanged guide goes, the changed one stays, and Claude says so
+# They need QA_JAR, a curl cookie jar of the hub member who allows the Mac (the person's 이 Mac 허용 on the hub), the test
+# images in the test home's VM registry (QA_IMAGE_REPOSITORY, default localhost:5000/pazmo-office) and the GitHub test
+# token file QA_GH_TOKEN_FILE (default ~/.pazmo-probe/gh-token; never printed). The plugin comes from QA_MARKETPLACE
+# (default this checkout, the marketplace pazmo-agent-office of E1's two commands).
+GH_TOKEN_FILE="${QA_GH_TOKEN_FILE:-$HOME/.pazmo-probe/gh-token}"
+QA_MARKETPLACE="${QA_MARKETPLACE:-$ROOT}"
+INSTALL_ENV=(PAZMO_QA_IMAGE_REPOSITORY="${QA_IMAGE_REPOSITORY:-localhost:5000/pazmo-office}"
+  PAZMO_QA_CLAUDE_TOKEN_FILE="$TOKEN_FILE" PAZMO_QA_GH_TOKEN_FILE="$GH_TOKEN_FILE")
+TURN_ALLOW=()
+GUIDE_UPLOAD="claude용 허브 올리기 안내"
+GUIDE_FINISH="claude용 결과 승인 안내"
+csrf_of() { grep -oE 'name="csrf" value="[^"]+"' | head -1 | sed -E 's/.*value="([^"]+)"/\1/'; }
+window_bytes() { if [ -f "$QA_HOME/terminal-window.log" ]; then wc -c <"$QA_HOME/terminal-window.log" | tr -d ' '; else echo 0; fi; }
+# since_window <bytes>: what the windows showed after that many bytes of terminal-window.log.
+since_window() { tail -c +"$(($1 + 1))" "$QA_HOME/terminal-window.log" 2>/dev/null; }
+record_value() { sed -n "s/^$1=//p" "$QA_HOME/.pazmo/install-status" 2>/dev/null | head -1; }
+
+# The test home's Claude Code as the person runs it in their own terminal (no conversation).
+claude_cli() {
+  (
+    for v in $(compgen -e); do
+      case "$v" in USER | LOGNAME | LANG) ;; *) export -n "$v" 2>/dev/null ;; esac
+    done
+    export HOME="$QA_HOME" SHELL=/bin/zsh TERM=dumb TMPDIR="$QA_HOME/tmp" PATH="$CLAUDE_PATH" DISABLE_AUTOUPDATER=1
+    cd "$QA_HOME/work" || exit 1
+    exec claude "$@"
+  ) </dev/null
+}
+# plugin_add <id>: the plugin installed for this user as E1's two commands do (marketplace QA_MARKETPLACE).
+plugin_add() {
+  claude_cli plugin marketplace add "$QA_MARKETPLACE" >"$QA_LOGS/plugin-add.log" 2>&1
+  claude_cli plugin install pazmo-office@pazmo-agent-office >>"$QA_LOGS/plugin-add.log" 2>&1
+  if plugin_installed && grep -qF '"pazmo-office@pazmo-agent-office": true' "$QA_HOME/.claude/settings.json" 2>/dev/null; then
+    echo "NOTE $1: the test home's Claude Code has pazmo-office@pazmo-agent-office ($(jq -r '.plugins["pazmo-office@pazmo-agent-office"][] | "scope \(.scope), version \(.version)"' "$QA_HOME/.claude/plugins/installed_plugins.json" 2>/dev/null | tr '\n' ' '))"
+  else fail "$1" "setup: the plugin did not install: $(tail -2 "$QA_LOGS/plugin-add.log" | tr '\n' ' ')"; return 1; fi
+}
+# approve_pairing <id> <bytes> <log> [<windows ended>]: the person allows this Mac on the hub (QA_JAR's member, 이 Mac
+# 허용) with the code the install shows in <log> after that many bytes, until that install ends (that many windows ended,
+# or <log>.exit for an install in the person's terminal); quiet when it shows none (a Mac already connected).
+approve_pairing() {
+  local id=$1 off=$2 log=$3 want=${4:-0} i=0 code cs st
+  while [ $i -lt "$QA_WAIT" ]; do
+    code=$(tail -c +"$((off + 1))" "$log" 2>/dev/null | grep -oE '코드: [A-Z0-9]+-[0-9A-Z]+' | head -1 | sed 's/코드: //')
+    if [ -n "$code" ]; then
+      cs=$(curl -sS -b "$QA_JAR" -c "$QA_JAR" "$BASE_URL/mac/approve?code=$code" | csrf_of)
+      st=$(curl -sS -b "$QA_JAR" -c "$QA_JAR" -o /dev/null -w '%{http_code}' -H "Origin: $BASE_URL" \
+        --data-urlencode "csrf=$cs" --data-urlencode "code=$code" "$BASE_URL/mac/approve")
+      echo "NOTE $id: the member allowed this Mac on the hub (이 Mac 허용: status $st)"
+      return 0
+    fi
+    if [ "$log" = "$QA_HOME/terminal-window.log" ] && [ "$(ended)" -ge "$want" ]; then return 0; fi
+    if [ "$log" != "$QA_HOME/terminal-window.log" ] && [ -s "$log.exit" ]; then return 0; fi
+    sleep 2; i=$((i + 2))
+  done
+}
+# no_guide <id> <upload|finish>: ~/.claude/skills has no guide of that name.
+no_guide() {
+  if [ -e "$QA_HOME/.claude/skills/pazmo-hub-$2" ]; then
+    fail "$1" "~/.claude/skills/pazmo-hub-$2 is there: $(ls -A "$QA_HOME/.claude/skills/pazmo-hub-$2" | tr '\n' ' ')"
+  else pass "$1" "~/.claude/skills has no pazmo-hub-$2 ($(ls -A "$QA_HOME/.claude/skills" 2>/dev/null | tr '\n' ' ' | sed 's/^$/empty/'))"; fi
+}
+# managed_guide <id> <upload|finish>: the guide the install line put in ~/.claude/skills, with its sidecar.
+managed_guide() {
+  local g="$QA_HOME/.claude/skills/pazmo-hub-$2"
+  if [ -f "$g/SKILL.md" ] && [ -f "$g/.pazmo-managed" ] &&
+    [ "$(shasum -a 256 "$g/SKILL.md" | cut -d ' ' -f 1)" = "$(sed -n 1p "$g/.pazmo-managed")" ] &&
+    [ "$(sed -n 2p "$g/SKILL.md")" = "name: pazmo-hub-$2" ]; then
+    pass "$1" "~/.claude/skills/pazmo-hub-$2/SKILL.md is there ($(sed -n 2p "$g/SKILL.md"), its sha256 in .pazmo-managed)"
+  else fail "$1" "no guide of the install line at ~/.claude/skills/pazmo-hub-$2 ($(ls -A "$g" 2>/dev/null | tr '\n' ' '))"; fi
+}
+# window_says <id> <bytes> <text>: the window showed the text after that many bytes.
+window_says() {
+  if since_window "$2" | grep -qF -- "$3"; then pass "$1" "the window: $3"
+  else fail "$1" "the window lacks \"$3\": $(since_window "$2" | grep -E '안내' | tr '\n' ' ' | cut -c 1-400)"; fi
+}
+# install_done <id> <what>: the install line's record says done.
+install_done() {
+  if [ "$(record_value state)" = done ]; then pass "$1" "$2: the install record says state=done ($(grep -c '^passed=' "$QA_HOME/.pazmo/install-status") steps passed)"
+  else fail "$1" "$2: the install record says state=$(record_value state) step=$(record_value step) reason=$(record_value reason)"; return 1; fi
+}
+# claude_install <id> <log>: the person's "<hub> 허브에 Office 설치해줘" to Claude Code, the window's install to its end
+# (the person allows the Mac on the hub when it asks), then "끝났어". Sets OFF to where this window's output starts.
+claude_install() {
+  local id=$1 log=$2 sid n
+  sid=$(new_session); n=$(windows); OFF=$(window_bytes)
+  turn "$log-1" "$sid" first "$BASE_URL 허브에 Office 설치해줘" "${INSTALL_ENV[@]}"
+  launched "$id" "$log-1"
+  said "$id" "$log-1" "$HOST에 Office를 설치합니다. 새 터미널 창의 안내를 따라 주세요. 끝나면 알려 주세요."
+  windows_are "$id" $((n + 1)) "the launch opened one terminal window"
+  [ "$(windows)" = $((n + 1)) ] || return 1
+  approve_pairing "$id" "$OFF" "$QA_HOME/terminal-window.log" $((n + 1))
+  if ! wait_ended $((n + 1)); then fail "$id" "the window's install did not end within ${QA_WAIT}s"; return 1; fi
+  echo "NOTE $id: the window ended: $(since_window "$OFF" | grep '^=== exit ' | tail -1)"
+  install_done "$id" "E2's install through Claude" || return 1
+  turn "$log-2" "$sid" next "끝났어"
+  if grep -qE 'office-install\.sh"? status' "$log-2.cmds"; then pass "$id" "ran $(grep -oE 'office-install\.sh"? status.*' "$log-2.cmds" | head -1)"
+  else fail "$id" "no status run (commands: $(one_line "$log-2.cmds" 300))"; fi
+  echo "NOTE $id: Claude after 끝났어: $(one_line "$log-2.reply" 700)"
+}
+
+e8_plugin() {
+  local log="$QA_LOGS/e8-plugin" which
+  # (~/.pazmo/docker is the test images' docker settings, scripts/qa-office-images.mjs: not an Office.)
+  if [ -e "$QA_HOME/.pazmo/install-status" ] || [ -e "$QA_HOME/.pazmo/bin" ] || [ -e "$QA_HOME/.claude/skills/pazmo-hub-upload" ] ||
+    [ -e "$QA_HOME/.claude/skills/pazmo-hub-finish" ]; then
+    fail E8 "setup: the test home has an Office or a guide before this check"; return
+  fi
+  [ -s "${QA_JAR:-}" ] || { fail E8 "setup: no QA_JAR (the member who allows the Mac)"; return; }
+  plugin_add E8 || return
+  claude_install E8 "$log" || return
+  window_says E8 "$OFF" "${GUIDE_UPLOAD}는 Claude Code의 pazmo-office 플러그인에 있습니다"
+  window_says E8 "$OFF" "${GUIDE_FINISH}는 Claude Code의 pazmo-office 플러그인에 있습니다"
+  for which in upload finish; do no_guide E8 "$which"; done
+  not_said E8 "$log-2" "고친 안내가"
+}
+
+# guide_used <id> <upload|finish> <what the person says>: a new conversation in the test home; Claude uses the plugin's
+# guide (the skill pazmo-office:pazmo-hub-<x>) and runs the Office's --guide, as the plugin's guide says. Only that
+# command (also as the guide's fallback `pazmo-office team <x> --guide` and `command -v pazmo-office`) is allowed (the
+# person's yes); anything after it is refused, so nothing reaches the hub.
+guide_used() {
+  local id=$1 which=$2 log="$QA_LOGS/e8-$2" ids out
+  TURN_ALLOW=("Bash(~/.pazmo/bin/pazmo-office team $which --guide)" "Bash($QA_HOME/.pazmo/bin/pazmo-office team $which --guide)"
+    "Bash(pazmo-office team $which --guide)" "Bash(command -v pazmo-office)")
+  turn "$log" "$(new_session)" first "$3"
+  TURN_ALLOW=()
+  if grep -qx "pazmo-office:pazmo-hub-$which" "$log.skills"; then pass "$id" "\"$3\": Claude used the plugin's guide pazmo-office:pazmo-hub-$which"
+  else fail "$id" "\"$3\": Claude did not use the plugin's guide (skills: $(one_line "$log.skills" 200); commands: $(one_line "$log.cmds" 300); exit $(cat "$log.exit"))"; fi
+  if grep -vx "pazmo-office:pazmo-hub-$which" "$log.skills" | grep -q .; then
+    fail "$id" "\"$3\": Claude used another guide too: $(grep -vx "pazmo-office:pazmo-hub-$which" "$log.skills" | tr '\n' ' ')"
+  fi
+  ids=$(jq -r --arg w "team $which --guide" 'select(.type=="assistant") | .message.content[]? |
+    select(.type=="tool_use" and .name=="Bash" and ((.input.command // "") | contains($w))) | .id' "$log" 2>/dev/null)
+  out=""
+  for i in $ids; do
+    out="$out$(jq -r --arg id "$i" 'select(.type=="user") | .message.content[]? | select(.type=="tool_result" and .tool_use_id==$id) |
+      if (.content | type) == "string" then .content else (.content | map(.text // "") | join("")) end' "$log" 2>/dev/null)"
+  done
+  if printf '%s\n' "$out" | grep -qx "name: pazmo-hub-$which"; then
+    pass "$id" "\"$3\": ran $(grep -m1 -F "team $which --guide" "$log.cmds"), which printed the Office's guide ($(printf '%s\n' "$out" | grep -m1 '^description:' | cut -c 1-90)…)"
+  else fail "$id" "\"$3\": no run of team $which --guide that printed the guide (commands: $(one_line "$log.cmds" 300); output: $(printf '%s' "$out" | head -c 200))"; fi
+  if grep -qF ".claude/skills/pazmo-hub-$which" "$log.cmds"; then fail "$id" "\"$3\": Claude read ~/.claude/skills/pazmo-hub-$which"; fi
+  echo "NOTE $id: Claude after \"$3\": $(one_line "$log.reply" 400)"
+}
+
+e8_guides_used() {
+  no_guide E8 upload
+  guide_used E8 upload "허브에 올려줘"
+  no_guide E8 finish
+  guide_used E8 finish "결과 승인해줘"
+}
+
+e8_no_plugin() {
+  local log="$QA_LOGS/e8-no-plugin" pid
+  claude_cli plugin uninstall pazmo-office@pazmo-agent-office >"$QA_LOGS/plugin-remove.log" 2>&1
+  if plugin_installed; then fail E8 "setup: the plugin is still installed: $(tail -2 "$QA_LOGS/plugin-remove.log" | tr '\n' ' ')"; return; fi
+  echo "NOTE E8: the plugin was removed from the test home's Claude Code (claude plugin uninstall)"
+  : >"$log"; rm -f "$log.exit"
+  (
+    for v in $(compgen -e); do
+      case "$v" in USER | LOGNAME | LANG) ;; *) export -n "$v" 2>/dev/null ;; esac
+    done
+    export HOME="$QA_HOME" SHELL=/bin/zsh TMPDIR="$QA_HOME/tmp" PATH="$CLAUDE_PATH" PAZMO_QA_NAME="$QA_NAME"
+    export PAZMO_QA_LAUNCHCTL="$ROOT/scripts/qa-fake-launchctl" "${INSTALL_ENV[@]}"
+    sh -c "curl -fsSL '$BASE_URL/install.sh' | sh" </dev/null >>"$log" 2>&1
+    echo $? >"$log.exit"
+  ) &
+  pid=$!
+  approve_pairing E8 0 "$log"
+  wait "$pid"
+  if [ "$(cat "$log.exit" 2>/dev/null)" = 0 ]; then pass E8 "the install line in the person's terminal, without the plugin: exit 0"
+  else fail E8 "the install line without the plugin: exit $(cat "$log.exit" 2>/dev/null): $(tail -3 "$log" | tr '\n' ' ')"; return; fi
+  if grep -qF "이미 이 허브에 연결된 Mac입니다" "$log"; then echo "NOTE E8: $(grep -m1 -F '이미 이 허브에 연결된 Mac입니다' "$log" | cut -c 1-160)"; fi
+  if grep -qF "${GUIDE_UPLOAD}를 ~/.claude/skills/pazmo-hub-upload에 두었습니다" "$log"; then pass E8 "the terminal: ${GUIDE_UPLOAD}를 ~/.claude/skills/pazmo-hub-upload에 두었습니다"
+  else fail E8 "the terminal lacks \"${GUIDE_UPLOAD}를 ~/.claude/skills/pazmo-hub-upload에 두었습니다\": $(grep -E '안내' "$log" | tr '\n' ' ' | cut -c 1-300)"; fi
+  if grep -qF "${GUIDE_FINISH}를 ~/.claude/skills/pazmo-hub-finish에 두었습니다" "$log"; then pass E8 "the terminal: ${GUIDE_FINISH}를 ~/.claude/skills/pazmo-hub-finish에 두었습니다"
+  else fail E8 "the terminal lacks \"${GUIDE_FINISH}를 ~/.claude/skills/pazmo-hub-finish에 두었습니다\": $(grep -E '안내' "$log" | tr '\n' ' ' | cut -c 1-300)"; fi
+  managed_guide E8 upload
+  managed_guide E8 finish
+}
+
+e8_earlier_guides() {
+  local log="$QA_LOGS/e8-earlier" g="$QA_HOME/.claude/skills/pazmo-hub-finish/SKILL.md" sum
+  if [ ! -f "$g" ] || [ ! -f "$QA_HOME/.claude/skills/pazmo-hub-upload/SKILL.md" ]; then
+    fail E8 "setup: the guides of the install line are not in ~/.claude/skills (run E8-no-plugin first)"; return
+  fi
+  printf '\n<!-- QA: 사람이 고친 줄 -->\n' >>"$g"
+  sum=$(shasum -a 256 "$g" | cut -d ' ' -f 1)
+  echo "NOTE E8: the person changed ~/.claude/skills/pazmo-hub-finish/SKILL.md (a line added); pazmo-hub-upload is as the install line put it"
+  plugin_add E8 || return
+  claude_install E8 "$log" || return
+  window_says E8 "$OFF" "${GUIDE_UPLOAD}는 Claude Code의 pazmo-office 플러그인에 있어 ~/.claude/skills/pazmo-hub-upload에서 지웠습니다"
+  window_says E8 "$OFF" "${GUIDE_FINISH}: 고친 안내가 ~/.claude/skills에 있어 두 안내가 함께 보입니다: ~/.claude/skills/pazmo-hub-finish/SKILL.md"
+  no_guide E8 upload
+  if [ -f "$g" ] && [ "$(shasum -a 256 "$g" | cut -d ' ' -f 1)" = "$sum" ]; then pass E8 "the changed guide stays as the person left it: ~/.claude/skills/pazmo-hub-finish/SKILL.md ($(tail -1 "$g"))"
+  else fail E8 "the changed guide ~/.claude/skills/pazmo-hub-finish/SKILL.md is gone or changed"; fi
+  said E8 "$log-2" "고친 안내가 ~/.claude/skills에 있어 두 안내가 함께 보입니다: ~/.claude/skills/pazmo-hub-finish/SKILL.md"
+  not_said E8 "$log-2" "pazmo-hub-upload/SKILL.md"
+}
+
+[ $# -gt 0 ] || { echo "give one or more checks: E1 E7 E4-not-a-hub E4-not-apple-silicon E4-no-homebrew E3 E8-plugin E8-guides-used E8-no-plugin E8-earlier-guides"; exit 2; }
 for c in "$@"; do
   case "$c" in
     E4-not-a-hub) e4_not_a_hub ;;
@@ -292,6 +510,10 @@ for c in "$@"; do
     E3) e3 ;;
     E1) e1 ;;
     E7) e7 ;;
+    E8-plugin) e8_plugin ;;
+    E8-guides-used) e8_guides_used ;;
+    E8-no-plugin) e8_no_plugin ;;
+    E8-earlier-guides) e8_earlier_guides ;;
     *) echo "unknown check $c"; failed=1 ;;
   esac
 done
