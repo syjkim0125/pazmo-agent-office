@@ -1254,13 +1254,14 @@ export class HubStore {
     );
     return { ok: true };
   }
-  revokeMac(by: Member, macId: string): { memberId: string } {
+  /** `ended`: the Mac was still connected until now (not one retired or ended before). */
+  revokeMac(by: Member, macId: string): { memberId: string; ended: boolean } {
     const k =
-      this.#get<{ member_id: string }>("SELECT member_id FROM hub_macs WHERE id=?", macId) ??
+      this.#get<{ member_id: string; revoked_at: number | null }>("SELECT member_id,revoked_at FROM hub_macs WHERE id=?", macId) ??
       fail("NOT_FOUND", 404, "Mac을 찾을 수 없습니다.");
     if (!by.admin && k.member_id !== by.id) fail("FORBIDDEN", 403, "자기 Mac만 해제할 수 있습니다.");
     this.#revokeMac(macId);
-    return { memberId: k.member_id };
+    return { memberId: k.member_id, ended: k.revoked_at === null };
   }
   revokeOwnMac(m: MacAuth): { ok: true } {
     this.#revokeMac(m.id);

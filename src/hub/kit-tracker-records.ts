@@ -255,7 +255,10 @@ export class KitTrackerRecords {
         }
         if (r.kind !== "plan_started") {
           const start = this.#record(r.plan_id, "", "plan_started");
-          if (!start || start.state === "skipped") {
+          // A start record the Office stopped trying (D13) makes no Story any more: what waits on it is skipped (D14),
+          // not left 기록 전 for good.
+          const gaveUp = start?.state === "failed" && start.first_failed_at !== null && now - start.first_failed_at >= L.retryForMs;
+          if (!start || start.state === "skipped" || gaveUp) {
             this.#skip(r, "no_story");
             continue;
           }

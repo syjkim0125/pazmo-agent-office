@@ -207,6 +207,15 @@ const ANSWER = `When you are done, answer with only one JSON object and nothing 
 (leave out the fields that do not apply to this event), or, when the record could not be made:
 {"ok": false, "reason": "<one short sentence in Korean: what failed and why, as the tracker said it (for example 트래커가 응답하지 않습니다, 트래커가 이 토큰을 받지 않습니다, 프로젝트 ABC에 만들 권한이 없습니다)>"}`;
 
+/**
+ * A share's record changes only that share's own Task: the key comes from the Hub, and the Task is read first and must
+ * end with the share's marker line (D6), so a key the Hub was told wrongly changes no issue in this member's name.
+ */
+const ownTask = (e: { planId: string; shareId: string; taskKey: string }) =>
+  `First read the Task ${e.taskKey}. When its description does not end with exactly the line "${shareMarker(e.planId, e.shareId)}", change nothing and answer ok false with the reason "${notThisShare(e.taskKey)}".`;
+/** The reason a share's record fails with when the Task it was given is not that share's (no marker line). */
+export const notThisShare = (taskKey: string) => `트래커의 ${taskKey}가 이 레포 몫의 Task가 아니어서(설명 끝에 몫 표식이 없음) 바꾸지 않았습니다.`;
+
 function task(e: Exclude<TrackerEvent, { kind: "whoami" }>): string {
   switch (e.kind) {
     case "plan_started": {
@@ -235,13 +244,13 @@ ${tasks}`;
     case "share_taken": {
       const who = e.assignee ? `the tracker user ${e.assignee}` : `the token's own user (call whoami to get its id)`;
       const estimate = e.estimateMinutes ? ` Set its original estimate to ${duration(e.estimateMinutes)}.` : "";
-      return `A share was taken: the Task ${e.taskKey} (repo ${e.repo}). Assign it to ${who}, set its start date to ${e.startDate} and move its status to the guide's in-progress status (진행 중).${estimate}`;
+      return `A share was taken: the Task ${e.taskKey} (repo ${e.repo}). ${ownTask(e)} Then assign it to ${who}, set its start date to ${e.startDate} and move its status to the guide's in-progress status (진행 중).${estimate}`;
     }
     case "share_merged": {
       if (e.workSeconds === null)
-        return `A share was merged: the Task ${e.taskKey} (repo ${e.repo}). Set its end date to ${e.endDate} and move its status to the guide's done status (완료). Do not log work: its work time is not known.`;
+        return `A share was merged: the Task ${e.taskKey} (repo ${e.repo}). ${ownTask(e)} Then set its end date to ${e.endDate} and move its status to the guide's done status (완료). Do not log work: its work time is not known.`;
       const work = duration(Math.max(1, Math.ceil(e.workSeconds / 60)));
-      return `A share was merged: the Task ${e.taskKey} (repo ${e.repo}). Set its end date to ${e.endDate}, log work of ${work} on it started on ${e.endDate} as the token's user, and move its status to the guide's done status (완료). Before logging work, read the Task: when a work log with the comment "${shareMarker(e.planId, e.shareId)}" is already there, do not log it again; give the work log that comment.`;
+      return `A share was merged: the Task ${e.taskKey} (repo ${e.repo}). ${ownTask(e)} Then set its end date to ${e.endDate}, log work of ${work} on it started on ${e.endDate} as the token's user, and move its status to the guide's done status (완료). Before logging work, read the Task: when a work log with the comment "${shareMarker(e.planId, e.shareId)}" is already there, do not log it again; give the work log that comment.`;
     }
     case "plan_done":
       return `Every share of the plan was merged: move the Story ${e.storyKey} to the guide's done status (완료). Change nothing else.`;
@@ -586,7 +595,8 @@ export function checkAnswer(event: TrackerEvent, t: Transcript, token: string | 
     }
     case "share_taken":
     case "share_merged":
-      if (!seen(event.taskKey)) return unchecked("taskKey");
+      // The Task was read in this run and carries this share's marker: the Hub's key is this share's Task.
+      if (!carries(event.taskKey, shareMarker(event.planId, event.shareId))) return unchecked("taskKey");
       return { ...out, issues: [event.taskKey] };
     case "plan_done":
       if (!seen(event.storyKey)) return unchecked("storyKey");

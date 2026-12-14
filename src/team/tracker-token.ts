@@ -69,11 +69,14 @@ export function writeTrackerToken(token: string, path: string = CONTAINER_TRACKE
   }
 }
 
-/** The check's key: the server as the Hub gives it and the token file's identity (never its content). */
-export function trackerCheckKey(server: KitRecordServer, tokenFile: string): string {
+/**
+ * The check's key: the server as the Hub gives it, the token file's identity (never its content) and the Mac's
+ * connection, so a Mac connected again (`mac disconnect` makes the Hub forget the token state) is checked again.
+ */
+export function trackerCheckKey(server: KitRecordServer, tokenFile: string, macId: string): string {
   const s = lstatSync(tokenFile, { throwIfNoEntry: false });
   const file = s ? `${s.ino}:${s.size}:${s.mtimeMs}:${s.mode}` : "none";
-  return createHash("sha256").update(JSON.stringify({ server, file })).digest("hex");
+  return createHash("sha256").update(JSON.stringify({ server, file, macId })).digest("hex");
 }
 export const trackerCheckPath = (root: string): string => join(teamDir(root), CHECK_FILE);
 type LastCheck = { key: string; at: number; state: CheckState };
@@ -218,7 +221,7 @@ export function createTrackerTokenWatch(c: TrackerTokenWatchConfig): TrackerToke
         said = null;
         // A Hub with no tracker server shows no 작업 기록 연결됨 row and records nothing: nothing to check.
         if (!server) return { ran: false };
-        const key = trackerCheckKey(server, tokenFile);
+        const key = trackerCheckKey(server, tokenFile, file.macId);
         if (fresh(readTrackerCheck(c.root), key, now())) return { ran: false };
         let result: TokenCheck;
         if (!readTrackerToken(tokenFile)) result = { state: "missing" };
@@ -313,7 +316,7 @@ export async function trackerLogin(input: Buffer, d: TrackerLoginDeps): Promise<
     lines.push(`이 Office의 claude가 준비되지 않아 토큰을 확인하지 못했습니다. ${later}`);
     return { ok: false, lines };
   }
-  const key = trackerCheckKey(server, tokenFile);
+  const key = trackerCheckKey(server, tokenFile, file.macId);
   say("트래커에 이 토큰이 통하는지 확인합니다(1~2분 걸릴 수 있습니다)");
   const result = await checkTrackerToken({
     server,

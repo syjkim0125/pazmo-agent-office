@@ -504,4 +504,19 @@ test("tracker-records-kit-plans S6, E2: /mac shows 작업 기록 연결됨 after
   const held = (await h.get("/mac", c)).text;
   assert.match(held, /아래 처음 네 칸이 모두 통과하면 허브로 들어갑니다/);
   assert.equal(row(held, "작업 기록 연결됨").text, "아직: Mac을 연결하면 확인합니다.");
+
+  // D21: a Mac ended on the web takes the token state along, as `mac disconnect` does; ending an already ended Mac
+  // forgets nothing of the member's next one.
+  const ended = await h.post(`/macs/${mac.macId}/revoke`, b);
+  assert.equal(ended.status, 303);
+  assert.equal(t1.token(b.member.id).state, "unknown");
+  const next = h.pair(b.member, "새 Mac");
+  h.store.macHeartbeat(next.auth, "idle", null);
+  t1.setTokenState(b.member.id, "ok", "b.kim");
+  await h.post(`/macs/${mac.macId}/revoke`, b);
+  assert.equal(t1.token(b.member.id).state, "ok");
+  await h.post("/mac/exempt", h.admin);
+  const gone = await h.post(`/members/${b.member.id}/revoke`, h.admin);
+  assert.deepEqual([gone.status, gone.headers.location], [303, "/members"]);
+  assert.equal(t1.token(b.member.id).state, "unknown");
 });

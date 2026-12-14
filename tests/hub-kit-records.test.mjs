@@ -267,8 +267,13 @@ test("H5, E8: a failed record is retried later, the work going on, and no longer
   started = w.view(id).tracker.started;
   assert.deepEqual([started.state, started.retrying], ["failed", false]);
   assert.equal(kitRecordFailedText(started.reason, false), "기록하지 못했습니다: 트래커가 응답하지 않습니다. 더 시도하지 않습니다.");
-  // The plan's start never made: the share's records have no Task to change.
-  assert.equal(w.view(id).tracker.shares[w.view(id).shares[0].id].taken.state, "pending");
+  // The plan's start never made: the share's records have no Task to change. Once its start record is given up, the
+  // executor's Office skips them as having no Story (D14), instead of leaving them 기록 전 for good.
+  const fe = w.view(id).shares[0].id;
+  assert.equal(w.view(id).tracker.shares[fe].taken.state, "pending");
+  assert.equal(w.kitPlans.recordNext(w.links.bFe, H), null);
+  const taken = w.view(id).tracker.shares[fe].taken;
+  assert.deepEqual([taken.state, taken.code], ["skipped", "no_story"]);
 });
 
 test("the roll back: with the server emptied no record is handed out; a PL who turned it off skips the plan and its shares", () => {

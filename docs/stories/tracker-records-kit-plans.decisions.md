@@ -261,6 +261,30 @@ D31. `tracker login` at the terminal turns the echo off before it asks whether t
 - To reverse: cheap
 - Kept true by: tests/hub-installer.test.mjs "tracker-records-kit-plans T3, E9: at the terminal, tracker login turns the echo off before…"
 
+D32. A share's record whose plan start record was given up (D13, 3 days of failures) is skipped as having no Story, with `트래커에 이 기획의 Story를 만들지 않아 기록하지 않았습니다.` (D14), when the executor's Office next asks     Status: proposed
+- Chosen: the Hub's `next()` skips it with `no_story`, as it already does for a start record that was skipped.
+- Instead of: leaving it `기록 전` for good (what the review found: nothing would ever make it); a manual retry (none exists in the plan).
+- Because: E8 and D13 (a record stops being tried after 3 days) and D14's no-Story sentence.
+- You would notice it is wrong if: a share's line says the Story was not made while the plan head shows `트래커: <key>`.
+- To reverse: cheap
+- Kept true by: tests/hub-kit-records.test.mjs "H5, E8: a failed record is retried later…"
+
+D33. A share's record (맡음, 머지) first reads the Task the Hub names and changes it only when its description ends with that share's marker line (D6); otherwise it fails with `트래커의 <key>가 이 레포 몫의 Task가 아니어서(설명 끝에 몫 표식이 없음) 바꾸지 않았습니다.`, and the answer check takes a done answer only when a tracker result of the run shows the Task with that marker     Status: proposed
+- Chosen: the prompt's first step and `checkAnswer`'s `carries(taskKey, shareMarker)` (the security review's finding: a PL's Office could report any key as a share's Task, and the executor's token would then change that issue in the executor's name).
+- Instead of: trusting the key the PL's Office reported (the existing way: `seen(taskKey)` only); checking only on the Hub (it cannot read the tracker).
+- Because: E9 (nothing in the name of someone who did not ask for it) and D6 (every Task ends with its marker).
+- You would notice it is wrong if: a share's line says this sentence for a Task that does end with `pazmo:<plan>/<share>` (a tracker MCP whose issue read leaves out the description).
+- To reverse: cheap
+- Kept true by: tests/tracker-record.test.mjs "E9: a share's record given an issue that is not that share's Task…"
+
+D34. A Mac ended on the web (`/macs/<id>/revoke` while it was connected, or `/members/<id>/revoke`) makes the Hub forget the member's token state, as `mac disconnect` does (D21); the Office's last token check is keyed by the Mac's connection too, so a Mac connected again checks at once     Status: proposed
+- Chosen: `forgetToken` on both web routes; `trackerCheckKey(server, tokenFile, macId)`.
+- Instead of: only `/api/mac/revoke` forgetting (the /mac row then said 작업 기록 연결됨 for a member whose Mac was ended); deleting the check file at disconnect (the disconnect does not know the Office data folder).
+- Because: E2 (the row says what is true now) and H4 (a member with no working token is skipped).
+- You would notice it is wrong if: after a Mac is ended on the web, /mac still says `작업 기록 연결됨: <id>`, or after connecting again it says `Office가 트래커 토큰을 확인하는 중입니다` for hours.
+- To reverse: cheap
+- Kept true by: tests/hub-setup.test.mjs "tracker-records-kit-plans S6, E2: /mac shows 작업 기록 연결됨…"
+
 ## Flags
 
 F1. Company certificate for the tracker MCP container (from T3)

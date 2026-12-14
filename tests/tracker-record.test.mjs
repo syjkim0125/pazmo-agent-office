@@ -16,6 +16,7 @@ import {
   trackerPrompt,
   NO_SEARCH_REASON,
   checkAnswer,
+  notThisShare,
 } from "../src/team/tracker-record.ts";
 import { tempRoot } from "./runner-fixture.mjs";
 
@@ -237,6 +238,23 @@ test("taking, merging and finishing record the assignee, the real dates, the wor
   const done = await fx.record({ kind: "plan_done", planId: PLAN, storyKey: plan.story });
   assert.deepEqual(done, { kind: "done", issues: [plan.story], skipped: [] });
   assert.equal(fx.state()[plan.story].status, "완료");
+});
+
+test("E9: a share's record given an issue that is not that share's Task changes nothing in the member's name", async () => {
+  const fx = setup({ settings: [{ name: "FAKE_TRACKER_SEED", value: "EEVEE-77" }] });
+  const plan = await fx.record(started());
+  const other = plan.tasks[1].key;
+  for (const taskKey of ["EEVEE-77", other]) {
+    const before = JSON.stringify(fx.state()[taskKey]);
+    const taken = await fx.record({ kind: "share_taken", planId: PLAN, shareId: "s1", repo: "web", taskKey, startDate: "2026-12-14" });
+    assert.deepEqual(taken, { kind: "failed", code: "TRACKER", reason: notThisShare(taskKey) });
+    const merged = await fx.record({ kind: "share_merged", planId: PLAN, shareId: "s1", repo: "web", taskKey, endDate: "2026-12-15", workSeconds: 600 });
+    assert.deepEqual(merged, { kind: "failed", code: "TRACKER", reason: notThisShare(taskKey) });
+    assert.equal(JSON.stringify(fx.state()[taskKey]), before);
+  }
+  // The check itself: a "done" answer for a Task no result of the run shows with the share's marker is not taken.
+  const t = { answer: JSON.stringify({ ok: true, issues: [other] }), calls: 1, completed: true, refusal: null, results: [JSON.stringify({ key: other, description: `x\npazmo:${PLAN}/s2` })] };
+  assert.throws(() => checkAnswer({ kind: "share_taken", planId: PLAN, shareId: "s1", repo: "web", taskKey: other, startDate: "2026-12-14" }, t, null), { code: "ANSWER_INVALID" });
 });
 
 test("a tracker that does not answer or refuses the token is a failure with a reason, never the token (E2, E8, E9)", async () => {

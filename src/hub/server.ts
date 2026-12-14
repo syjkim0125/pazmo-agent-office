@@ -615,6 +615,8 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
     }
     if ((m = new RegExp(`^/members/${ID}/revoke$`).exec(path))) {
       c.store.revokeMember(me, m[1]);
+      // tracker-records-kit-plans D21: the member's Office leaves with their Mac, so the Hub forgets their token state.
+      c.board?.tracker.forgetToken(m[1]);
       return redirect(res, "/members");
     }
     if ((m = new RegExp(`^/devices/${ID}/revoke$`).exec(path))) {
@@ -629,7 +631,9 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
       return redirect(res, path === "/mac/approve" ? "/mac?approved=1" : "/mac");
     }
     if ((m = new RegExp(`^/macs/${ID}/revoke$`).exec(path))) {
-      const { memberId } = c.store.revokeMac(me, m[1]);
+      const { memberId, ended } = c.store.revokeMac(me, m[1]);
+      // tracker-records-kit-plans D21: as `mac disconnect` (/api/mac/revoke), a Mac ended here takes its token state along.
+      if (ended) c.board?.tracker.forgetToken(memberId);
       // An admin who ended someone else's Mac came from the member list.
       return redirect(res, me.admin && memberId !== me.id ? "/members" : "/mac");
     }

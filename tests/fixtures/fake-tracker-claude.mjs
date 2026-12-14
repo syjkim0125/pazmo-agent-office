@@ -180,7 +180,10 @@ try {
     if (mode === "prose") finish(`Done: made ${story} and ${tasks.length} tasks.`);
     finish({ ok: true, story, tasks, ...(reused.length ? { reused } : {}), issues, skipped: [] });
   }
+  // As the prompt asks: a share's record reads its Task first and changes nothing when it is not that share's.
+  const notOwn = (task) => !task.description.trim().endsWith(marker(event.shareId)) && finish({ ok: false, reason: /reason "([^"]+)"/.exec(prompt.slice(prompt.indexOf("First read the Task")))[1] });
   if (event.kind === "share_taken") {
+    notOwn(await call("get_issue", { key: event.taskKey }));
     const assignee = event.assignee ?? (await call("whoami", {})).accountId;
     await call("update_issue", {
       key: event.taskKey,
@@ -193,6 +196,7 @@ try {
   }
   if (event.kind === "share_merged") {
     const task = await call("get_issue", { key: event.taskKey });
+    notOwn(task);
     await call("update_issue", { key: event.taskKey, endDate: event.endDate, status: "완료" });
     // A work time not known yet (null) is not logged, as the prompt says.
     if (event.workSeconds !== null && !task.worklogs.some((w) => w.comment === marker(event.shareId)))
