@@ -50,6 +50,7 @@ const P = {
   server: "예: ghcr.io/어느-팀/tracker-mcp@sha256:… 또는 https://mcp.도구.com/…",
   settings: "예: JIRA_URL=https://jira.example.com",
   tokenName: "예: JIRA_PERSONAL_TOKEN (주소로 붙는 서버는 비워 두면 Authorization 헤더로 넘깁니다)",
+  issueUrl: "예: https://jira.example.com/browse/{key}",
   guide: "예) 기획은 프로젝트 ABC의 Story, 레포 몫은 그 Story의 Task로 만들어 주세요. 시작일은 Target start, 끝난 날은 Target end 칸에 적고, 작업 시간은 log work로 남겨 주세요. 상태 이름: 할 일 → 진행 중 → 완료",
 };
 const guideName = `guide-${S.project}`;
@@ -66,6 +67,7 @@ for (const [name, label, example] of [
   ["server", "트래커 MCP 서버", P.server],
   ["settings", "서버 설정 (비밀이 아닌 값, 한 줄에 하나)", P.settings],
   ["tokenName", "토큰을 넘길 이름", P.tokenName],
+  ["issueUrl", "이슈 주소", P.issueUrl],
   [guideName, `${S.projectName} 기록 안내 글`, P.guide],
 ]) {
   const b = box(first.text, name);
@@ -82,19 +84,39 @@ const typed = {
   server: `ghcr.io/qa-team/tracker-mcp@sha256:${"a1".repeat(32)}`,
   settings: "JIRA_URL=https://jira.example.com\nJIRA_PROJECT_HINT=EEVEE",
   tokenName: "JIRA_PERSONAL_TOKEN",
+  issueUrl: "https://jira.example.com/browse/{key}",
   guide: "기획은 프로젝트 EEVEE의 Story, 레포 몫은 그 Story의 Task로 만들어 주세요. 상태 이름: 할 일 → 진행 중 → 완료",
 };
-const saved = await c.hubRequest(t, "POST", "/tracker", { cookie: S.admin, body: new URLSearchParams({ csrf: csrfOf(first.text), server: typed.server, settings: typed.settings, tokenName: typed.tokenName, [guideName]: typed.guide }) });
+const saved = await c.hubRequest(t, "POST", "/tracker", { cookie: S.admin, body: new URLSearchParams({ csrf: csrfOf(first.text), server: typed.server, settings: typed.settings, tokenName: typed.tokenName, issueUrl: typed.issueUrl, [guideName]: typed.guide }) });
 check("E1", (saved.status === 302 || saved.status === 303) && saved.headers.location === "/tracker?saved=1", "admin [저장] → back to /tracker?saved=1", `status ${saved.status}, location ${saved.headers.location}, ${plain(saved.text).slice(0, 200)}`);
 const after = await get(S.admin, saved.headers.location ?? "/tracker?saved=1");
 const afterPlain = plain(after.text);
 check("E1", after.status === 200 && afterPlain.includes("저장했습니다."), 'after [저장] the page says "저장했습니다."', `status ${after.status}`);
-for (const [name, value] of [["server", typed.server], ["settings", typed.settings], ["tokenName", typed.tokenName], [guideName, typed.guide]]) {
+for (const [name, value] of [["server", typed.server], ["settings", typed.settings], ["tokenName", typed.tokenName], ["issueUrl", typed.issueUrl], [guideName, typed.guide]]) {
   const b = box(after.text, name);
   check("E1", b !== null && b.text === value, `after [저장] field ${name === guideName ? "guide" : name} shows ${JSON.stringify(value)}`, b ? `shows ${JSON.stringify(b.text)}` : "no field");
 }
 const again = await get(S.admin, "/tracker");
 check("E1", box(again.text, "server")?.text === typed.server && !plain(again.text).includes("저장했습니다."), "the saved values stay on a fresh /tracker (no 저장했습니다. there)");
+
+// ---- E1 (H12): `${` in the MCP server or the server settings field: [저장] refused, the reason shown, the input kept.
+const alertOf = (html) => plain(/<p class="alert" role="alert">([\s\S]*?)<\/p>/.exec(html)?.[1] ?? "").trim();
+for (const [field, label, bad] of [
+  ["server", "트래커 MCP 서버", { ...typed, server: "https://mcp.example.com/${JIRA_PERSONAL_TOKEN}" }],
+  ["settings", "서버 설정", { ...typed, settings: "JIRA_URL=https://jira.example.com/${JIRA_PERSONAL_TOKEN}\nJIRA_PROJECT_HINT=EEVEE" }],
+]) {
+  const fresh = await get(S.admin, "/tracker");
+  const r = await c.hubRequest(t, "POST", "/tracker", { cookie: S.admin, body: new URLSearchParams({ csrf: csrfOf(fresh.text), server: bad.server, settings: bad.settings, tokenName: bad.tokenName, issueUrl: bad.issueUrl, [guideName]: bad.guide }) });
+  const why = alertOf(r.text);
+  check("E1", r.status !== 302 && r.status !== 303 && !r.headers.location, `\${ in ${label}: [저장] is refused (no redirect)`, `status ${r.status}, location ${r.headers.location}`);
+  check("E1", why.includes(label) && why.includes("${") && /넣을 수 없습니다/.test(why), `\${ in ${label}: the reason is shown: "${why}"`, `alert ${JSON.stringify(why)}`);
+  for (const [name, value] of [["server", bad.server], ["settings", bad.settings], ["tokenName", bad.tokenName], ["issueUrl", bad.issueUrl], [guideName, bad.guide]]) {
+    const b = box(r.text, name);
+    check("E1", b !== null && b.text === value, `\${ in ${label}: the input is kept, field ${name === guideName ? "guide" : name} = ${JSON.stringify(value)}`, b ? `shows ${JSON.stringify(b.text)}` : "no field");
+  }
+  const stored = await get(S.admin, "/tracker");
+  check("E1", box(stored.text, field)?.text === typed[field], `\${ in ${label}: nothing saved, a fresh /tracker still has ${JSON.stringify(typed[field])}`, `shows ${JSON.stringify(box(stored.text, field)?.text)}`);
+}
 
 // ---- E1, 내 설정: the switch turns on and off.
 const on = await c.hubRequest(t, "POST", "/me/tracker-records", { cookie: S.admin, body: new URLSearchParams({ csrf: csrfOf(again.text), on: "1" }) });
@@ -111,7 +133,7 @@ const m = await get(S.member, "/tracker");
 const mp = plain(m.text);
 check("E1", m.status === 200 && /<h1>작업 기록 연동<\/h1>/.test(m.text), "member GET /tracker 200", `status ${m.status}`);
 check("E1", !SAVE_BUTTON.test(m.text) && !/<form[^>]*action="\/tracker"/.test(m.text) && !/<textarea/.test(m.text) && !/>저장</.test(m.text), "member sees no team settings form, no field, no [저장]");
-for (const [label, value] of [["트래커 MCP 서버", typed.server], ["서버 설정", typed.settings.replace("\n", " ")], ["토큰을 넘길 이름", typed.tokenName], [`${S.projectName} 기록 안내 글`, typed.guide]])
+for (const [label, value] of [["트래커 MCP 서버", typed.server], ["서버 설정", typed.settings.replace("\n", " ")], ["토큰을 넘길 이름", typed.tokenName], ["이슈 주소", typed.issueUrl], [`${S.projectName} 기록 안내 글`, typed.guide]])
   check("E1", mp.includes(`${label} ${value}`), `member reads "${label}": ${value}`, mp.slice(mp.indexOf("팀 설정"), mp.indexOf("팀 설정") + 400));
 check("E1", mp.includes("팀 설정은 허브 관리자만 바꿀 수 있습니다."), 'member page says "팀 설정은 허브 관리자만 바꿀 수 있습니다."');
 check("E1", switchText(m.text).includes("작업 기록 꺼짐") && pressed(m.text) === "false", "member 내 설정 has the switch 작업 기록 꺼짐");
@@ -172,7 +194,15 @@ const boxOf = (html, sid) => {
   const end = next < 0 ? html.indexOf("</ol></section>", at) : next;
   return html.slice(start, end);
 };
-const keyIn = (html) => /트래커: <b>([^<]+)<\/b>/.exec(html)?.[1] ?? null;
+// A tracker key on the plan page: a link to its issue through the admin's 이슈 주소 (H9), or bold text without one (D12).
+const keyIn = (html) => { const m = /트래커: (?:<b>([^<]+)<\/b>|<a\b[^>]*>([^<]+)<\/a>)/.exec(html); return m ? decode(m[1] ?? m[2]) : null; };
+// The 이슈 주소 the admin saves below (H9): a key links to it with the key URL-encoded in place of {key}.
+const ISSUE_URL = "https://jira.example.test/browse/{key}";
+const issueHref = (key) => ISSUE_URL.replace("{key}", () => encodeURIComponent(key));
+/** The link of `트래커: <key>` in `html`: its href and text, or null when the key is not a link. */
+const keyLink = (html) => { const m = /트래커: <a\b([^>]*)>([^<]+)<\/a>/.exec(html); return m ? { href: decode(/\bhref="([^"]*)"/.exec(m[1])?.[1] ?? ""), text: decode(m[2]) } : null; };
+const linked = (html, key) => { const l = keyLink(html); return !!l && l.text === key && l.href === issueHref(key); };
+const linkWhy = (html) => JSON.stringify(/트래커: [^\n]{0,120}/.exec(html)?.[0] ?? "");
 const shareIds = (html) => [...html.matchAll(/<h3 id="share-([^"]+)">(\d+)\. ([^<]+)<\/h3>/g)].map((m) => ({ id: m[1], repo: decode(m[3]) }));
 async function waitFor(what, fn, ms) {
   const until = Date.now() + ms;
@@ -262,7 +292,7 @@ await c.runFixture(async () => {
   // and the project's 기록 안내 글 in the fake tracker's own field names.
   const tp = await page(PL.session, "/tracker");
   const guide = GUIDE;
-  const saved = await form(PL.session, "/tracker", { csrf: csrfOf(tp), server: X.ref, tokenName: "JIRA_PERSONAL_TOKEN", [`guide-${S.project}`]: guide,
+  const saved = await form(PL.session, "/tracker", { csrf: csrfOf(tp), server: X.ref, tokenName: "JIRA_PERSONAL_TOKEN", issueUrl: ISSUE_URL, [`guide-${S.project}`]: guide,
     settings: `FAKE_TRACKER_AUTH_VAR=JIRA_PERSONAL_TOKEN\nFAKE_TRACKER_STORE=${X.storeUrl}\nFAKE_TRACKER_PREFIX=EEVEE` });
   if (saved.headers.location !== "/tracker?saved=1") c.refuse(`the tracker settings were not saved (${saved.status}): ${plain(saved.text).match(/[^|]*(?:없습니다|주세요|않습니다)[^|]*/)?.[0] ?? ""}`);
   // 작업 기록: on for the PL, A, A2 and B (B has no token file: E7); off for C (E7).
@@ -525,7 +555,6 @@ await c.runFixture(async () => {
       }
       return out;
     };
-    const linked = (html, key) => new RegExp(`트래커: <a\\b[^>]*href="[^"]+"[^>]*>(?:<b>)?${key}(?:</b>)?</a>`).test(html);
     /** After the start: the head's Story and each share's Task on the page and in the tracker. */
     async function afterStart(id, plan, title, intent, started, expected) {
       const head = await waitFor(`${id} start record of ${plan}`, async () => keyIn(headOf(await planHtml(plan))), 10 * 60_000);
@@ -552,9 +581,9 @@ await c.runFixture(async () => {
         const minutes = expected.find(([n]) => n === s.repo)?.[1];
         check("E3", !!i && i.type === "Task" && i.parent === head && i.description.includes(`pazmo:${plan}/${s.id}`), `${id}: ${s.repo}'s box shows 트래커: ${key}, a Task under ${head} for this share`, i ? `type ${i.type}, parent ${i.parent}` : `key ${key} not in the tracker`);
         check("E3", i?.estimate?.seconds === minutes * 60, `${id}: ${s.repo}'s Task has the estimate ${minutes}분`, `estimate ${JSON.stringify(i?.estimate ?? null)}`);
-        check("E3", !!key && linked(boxOf(html, s.id), key), `${id}: ${s.repo}'s 트래커: ${key} is a link`, `the box has ${JSON.stringify(/트래커: [^\n]{0,60}/.exec(boxOf(html, s.id))?.[0] ?? "")}`);
+        check("E3", !!key && linked(boxOf(html, s.id), key), `${id}: ${s.repo}'s 트래커: ${key} is a link to ${issueHref(key ?? "")} (이슈 주소 ${ISSUE_URL})`, `the box has ${linkWhy(boxOf(html, s.id))}`);
       }
-      check("E3", linked(headOf(html), head), `${id}: the head's 트래커: ${head} is a link`, `the head has ${JSON.stringify(/트래커: [^\n]{0,60}/.exec(headOf(html))?.[0] ?? "")}`);
+      check("E3", linked(headOf(html), head), `${id}: the head's 트래커: ${head} is a link to ${issueHref(head)}`, `the head has ${linkWhy(headOf(html))}`);
     }
 
     // ---- The web's 새 Story, the split form's 예상 시간 and 이대로 시작.
@@ -752,6 +781,7 @@ await c.runFixture(async () => {
       const html = await planHtml(plan);
       const head = plain(headOf(html));
       check("E6", keyIn(headOf(html)) === ISSUE && head.includes(`트래커: ${ISSUE}`), `${id}: the plan head shows 트래커: ${ISSUE}`, quote(head));
+      check("E6", linked(headOf(html), ISSUE), `${id}: the head's 트래커: ${ISSUE} is a link to ${issueHref(ISSUE)}`, `the head has ${linkWhy(headOf(html))}`);
       const shares = shareIds(html);
       check("E6", tracker().issues[ISSUE]?.summary === `${ISSUE} (seeded)`, `${id}: ${ISSUE} is the issue that was already in the tracker (seeded), not one the records made`, JSON.stringify(tracker().issues[ISSUE] ?? null).slice(0, 200));
       check("E6", !!keys && shares.length === repos.length, `${id}: every repo share's box shows its Task key (${shares.map((s) => `${s.repo} ${keyIn(boxOf(html, s.id))}`).join(", ")})`);
@@ -759,6 +789,7 @@ await c.runFixture(async () => {
         const k = keyIn(boxOf(html, s.id));
         const i = k ? tracker().issues[k] : undefined;
         check("E6", !!i && i.type === "Task" && i.parent === ISSUE && i.description.includes(`pazmo:${plan}/${s.id}`), `${id}: ${s.repo}'s ${k} is a Task under ${ISSUE}`, i ? `type ${i.type}, parent ${i.parent}` : `${k} not in the tracker`);
+        check("E6", !!k && linked(boxOf(html, s.id), k), `${id}: ${s.repo}'s 트래커: ${k} is a link to ${issueHref(k ?? "")}`, `the box has ${linkWhy(boxOf(html, s.id))}`);
       }
       const stories = Object.values(tracker().issues).filter((x) => x.key !== ISSUE && (x.summary === title || (x.description.includes(`pazmo:${plan}`) && !x.description.includes(`pazmo:${plan}/`))));
       const made = calls().filter((x) => x.tool === "create_issue" && x.arguments.type !== "Task" && (JSON.stringify(x.arguments).includes(`pazmo:${plan}`) || x.arguments.summary === title));
@@ -1079,7 +1110,108 @@ const s = http.createServer((q, r) => {
 s.listen(0, "127.0.0.1", () => writeFileSync(portFile, String(s.address().port)));
 process.on("SIGTERM", () => process.exit(0));
 JS
+# ---- D37 (H10): the company CA bundle reaches the tracker MCP container, on the QA VM's real docker daemon. The run
+# script's stand-in Office container ($QA_STATE/d37.json) runs the recording run there; this script reads the tracker
+# container docker started (inspect, and a look from inside it) and the Office data volume after the run.
+cat >"$W/d37-office.mjs" <<'JS'
+// In the stand-in Office container: one token check (recordTrackerEvent) through the fake tracker image, with the fake
+// claude of the tests in `mode` (ok, or hang: the run stays up until its time limit cuts it). Prints JSON lines.
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+const [ref, mode, adminCert] = process.argv.slice(2);
+const R = await import("/qa/src/team/tracker-record.ts");
+const sha = (b) => createHash("sha256").update(b).digest("hex");
+const token = randomBytes(24).toString("hex");
+const tokenFile = "/home/node/.pazmo-office/tracker-token";
+writeFileSync(tokenFile, `${token}\n`, { mode: 0o600 });
+const binary = `/qa/claude-${mode}`;
+writeFileSync(binary, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} /qa/fake-tracker-claude.mjs ${mode} "$@"\n`, { mode: 0o755 });
+const say = (o) => console.log(JSON.stringify(o));
+const ca = R.officeTrackerCa();
+say({ officeCa: ca ? { volume: ca.volume, volumeRoot: ca.volumeRoot, dir: ca.dir, sha: sha(ca.bundle) } : null });
+// The Office's docker for tracker containers, without its daemon-name check (the QA VM is not colima-pazmo-qa-<name>).
+const docker = { ...R.officeTrackerDocker(), daemon: undefined };
+const settings = [["FAKE_TRACKER_AUTH_VAR", "JIRA_PERSONAL_TOKEN"], ["FAKE_TRACKER_USERS", `qa-d37=sha256:${sha(token)}`], ["FAKE_TRACKER_PREFIX", "EEVEE"], ["SSL_CERT_FILE", adminCert]];
+const result = await R.recordTrackerEvent({
+  server: { kind: "image", ref, tokenName: "JIRA_PERSONAL_TOKEN", settings: settings.map(([name, value]) => ({ name, value })) },
+  guide: null, tokenFile, event: { kind: "whoami" },
+  claude: { binary, sha256: sha(readFileSync(binary)), model: "sonnet", mode: "fixture", env: {} },
+  docker, ca, timeoutMs: mode === "hang" ? 30_000 : 120_000, log: (line) => say({ log: line }),
+});
+say({ result, left: ca && existsSync(ca.dir) ? readdirSync(ca.dir) : [] });
+JS
+cat >"$W/d37.mjs" <<'JS'
+import { execFileSync, spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+const [stateDir, script] = process.argv.slice(2);
+const X = JSON.parse(readFileSync(join(stateDir, "tracker.json"), "utf8"));
+const D = JSON.parse(readFileSync(join(stateDir, "d37.json"), "utf8"));
+let failed = 0;
+const check = (ok, what, why = "") => { console.log(ok ? `PASS D37: ${what}` : `FAIL D37: ${what}${why ? ` — ${why}` : ""}`); if (!ok) failed = 1; };
+const base = ["--config", X.dockerConfig, "--host", `unix://${X.dockerSock}`];
+const dk = (...a) => execFileSync("/opt/homebrew/bin/docker", [...base, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const MOUNT = "/pazmo-tracker-ca";
+const FILE = `${MOUNT}/ca-bundle.pem`;
+const VARS = ["SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "CURL_CA_BUNDLE"];
+dk("cp", "-q", script, `${D.office}:/qa/d37.mjs`);
+const office = (mode) => {
+  const p = spawn("/opt/homebrew/bin/docker", [...base, "exec", D.office, "node", "/qa/d37.mjs", X.ref, mode, D.adminCert], { stdio: ["ignore", "pipe", "pipe"] });
+  let out = "", err = "";
+  p.stdout.on("data", (d) => (out += d));
+  p.stderr.on("data", (d) => (err += d));
+  const done = new Promise((r) => p.on("close", (code) => r({ code, lines: out.split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return { text: l }; } }), err })));
+  return { done };
+};
+const caDirNow = () => { try { return dk("exec", D.office, "ls", "-A", "/home/node/.pazmo-tracker-ca").split("\n").filter(Boolean); } catch { return []; } };
+
+// A record run that stays up (the fake claude never answers): the tracker container as docker started it.
+const hang = office("hang");
+let id = "";
+for (let i = 0; i < 120 && !id; i++) { id = dk("ps", "-q", "--filter", "label=pazmo.tracker.run", "--filter", `volume=${D.volume}`).trim().split("\n")[0] ?? ""; if (!id) await sleep(500); }
+check(!!id, "the record run in the stand-in Office started the tracker MCP container on the QA VM's daemon", "no container labelled pazmo.tracker.run within 60 s");
+let run = "";
+if (id) {
+  const info = JSON.parse(dk("inspect", id))[0];
+  run = info.Config.Labels["pazmo.tracker.run"] ?? "";
+  const m = (info.Mounts ?? []).find((x) => x.Destination === MOUNT);
+  const hm = (info.HostConfig.Mounts ?? []).find((x) => x.Target === MOUNT);
+  check(!!m && m.Type === "volume" && m.Name === D.volume && m.RW === false && hm?.ReadOnly === true && hm?.VolumeOptions?.Subpath === `.pazmo-tracker-ca/${run}`,
+    `${info.Name.slice(1)} mounts ${D.volume} at ${MOUNT} read only, only its run's folder (.pazmo-tracker-ca/${run})`,
+    JSON.stringify({ mount: m ?? null, hostMount: hm ?? null }));
+  const env = Object.fromEntries((info.Config.Env ?? []).map((e) => [e.slice(0, e.indexOf("=")), e.slice(e.indexOf("=") + 1)]).filter(([k]) => VARS.includes(k)));
+  check(["REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "CURL_CA_BUNDLE"].every((k) => env[k] === FILE), `REQUESTS_CA_BUNDLE, NODE_EXTRA_CA_CERTS, CURL_CA_BUNDLE = ${FILE}`, JSON.stringify(env));
+  check(env.SSL_CERT_FILE === D.adminCert, `SSL_CERT_FILE keeps the admin's 서버 설정 value ${D.adminCert}`, JSON.stringify(env));
+  const lookScript = `const fs=require("fs"),c=require("crypto");const b=fs.readFileSync("${FILE}");const tryW=(p)=>{try{fs.writeFileSync(p,"x");return "written"}catch(e){return e.code}};console.log(JSON.stringify({first:b.toString().split("\\n")[0],sha:c.createHash("sha256").update(b).digest("hex"),add:tryW("${MOUNT}/qa-write"),over:tryW("${FILE}"),uid:process.getuid(),files:fs.readdirSync("${MOUNT}")}))`;
+  let look = null;
+  try { look = JSON.parse(dk("exec", id, "node", "-e", lookScript).trim()); } catch (e) { look = { error: String(e.stderr ?? e.message).slice(0, 200) }; }
+  check(look?.first === "-----BEGIN CERTIFICATE-----" && JSON.stringify(look.files) === '["ca-bundle.pem"]', `inside the container (uid ${look?.uid}) ${FILE} is readable, a certificate, alone in ${MOUNT}`, JSON.stringify(look));
+  check(look?.add === "EROFS" && look?.over === "EROFS", `inside the container a write to ${MOUNT} fails: read-only file system (new file ${look?.add}, overwrite ${look?.over})`, JSON.stringify(look));
+  const during = caDirNow();
+  check(during.includes(run), `while it runs, the Office data volume holds the run's copy (.pazmo-tracker-ca/${run})`, JSON.stringify(during));
+  globalThis.lookSha = look?.sha;
+}
+const h = await hang.done;
+const hOut = h.lines.find((l) => "result" in l);
+const officeCa = h.lines.find((l) => "officeCa" in l)?.officeCa;
+check(!!officeCa && officeCa.volume === D.volume && officeCa.dir === "/home/node/.pazmo-tracker-ca", `the Office's bundle is found in its container (officeTrackerCa: volume ${officeCa?.volume}, folder ${officeCa?.dir})`, JSON.stringify(h.lines.slice(0, 2)).slice(0, 300) + h.err.slice(0, 300));
+if (globalThis.lookSha) check(globalThis.lookSha === officeCa?.sha, "the container's ca-bundle.pem is the Office's bundle (same sha256)", `${globalThis.lookSha} vs ${officeCa?.sha}`);
+check(hOut?.result?.kind === "failed", `the hanging run ends at its time limit (${hOut?.result?.code ?? "?"})`, JSON.stringify(hOut ?? h.lines.at(-1)).slice(0, 300));
+check(Array.isArray(hOut?.left) && hOut.left.length === 0 && !caDirNow().includes(run), "after that run (cut off) its copy is gone from the Office data volume", JSON.stringify({ left: hOut?.left, now: caDirNow() }));
+check(run && dk("ps", "-aq", "--filter", `label=pazmo.tracker.run=${run}`).trim() === "", "…and its tracker container is gone from the daemon");
+check(h.lines.some((l) => typeof l.log === "string" && /keeps the server's own SSL_CERT_FILE over the Office's company CA bundle/.test(l.log)), "the Office log says the server's own SSL_CERT_FILE is kept", JSON.stringify(h.lines.filter((l) => l.log).map((l) => l.log)).slice(0, 300));
+
+// A record run that finishes: the token check passes with the bundle mounted, and its copy is gone after.
+const ok = await office("ok").done;
+const oOut = ok.lines.find((l) => "result" in l);
+check(oOut?.result?.kind === "done" && oOut.result.user === "qa-d37", `a token check with the bundle mounted finishes (${JSON.stringify(oOut?.result)})`, ok.err.slice(0, 300));
+check(Array.isArray(oOut?.left) && oOut.left.length === 0 && caDirNow().length === 0, "after it, .pazmo-tracker-ca in the Office data volume is empty", JSON.stringify({ left: oOut?.left, now: caDirNow() }));
+process.exit(failed);
+JS
 status=0
+if [ -s "$QA_STATE/d37.json" ]; then node "$W/d37.mjs" "$QA_STATE" "$W/d37-office.mjs" || status=1
+elif [ "${QA_D37:-1}" = 1 ]; then echo "  .. D37 not run: the run script made no stand-in Office (see its output)"; fi
 node "$W/unchanged.mjs" "$(pwd)" "$BASE_URL" "$QA_STATE" empty || status=1
 case " ${QA_EXAMPLES:-E1 E2 E3 E4 E5 E6 E7 E8 E9} " in *" E1 "*) node "$W/checks.mjs" "$(pwd)" "$BASE_URL" "$QA_STATE" || status=1 ;; esac
 node "$W/records.mjs" "$(pwd)" "$BASE_URL" "$QA_STATE" "${QA_EXAMPLES:-E1 E2 E3 E4 E5 E6 E7 E8 E9}" || status=1

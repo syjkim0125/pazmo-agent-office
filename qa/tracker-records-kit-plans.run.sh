@@ -22,6 +22,12 @@ set -u
 #   this branch's Office code (see "test Macs" below); E2's Mac claude is this Mac's claude in the test home on the claude
 #   test token (`claude -p`, as docs/qa.md's PL upload does). E9 restarts the record lanes (kill -9 of the process and its
 #   children; the loop below starts it again with a new lease holder, as an Office start has).
+#   D37 (H10, the company CA bundle in the tracker MCP container; QA_D37=0 skips it): a stand-in Office container on the QA
+#   VM's real daemon ($RUN-office: the fake tracker's image as a node 24 base, this branch's src/, the docker CLI of the
+#   VM's docker:29.5.2-cli image, a real data volume pazmo-qa-trk<hex>-data at /home/node with the company certificate
+#   ~/.pazmo-probe/corp-ca.pem as its ca-bundle.pem, the VM's socket at /run/docker.sock), where the recording run
+#   (recordTrackerEvent, a token check) starts the tracker MCP container with the fake claude of the tests (no model
+#   call). Not the Office's daemon-name check: the QA VM is colima-pazmo-probe, not colima-pazmo-qa-<name>.
 # Needs an agent: quality: keyboard, narrow (E1–E9, the Unchanged list and quality: a11y-scan, states, events need none); the
 #   recording claude and E2's Mac claude run on the claude test token (real model calls).
 # Not here: E9's kit session container bullets (no kit session runs: the kit turns are played through the link API).
@@ -49,7 +55,8 @@ cleanup() {
   if [ -n "$RUN" ]; then
     ids=$(dk ps -aq --filter "label=pazmo.tracker.run" --filter "ancestor=${REF:-none}" 2>/dev/null)
     [ -n "$ids" ] && dk rm -f $ids >/dev/null 2>&1
-    dk rm -f "$RUN-store" "$RUN-registry" >/dev/null 2>&1
+    dk rm -f "$RUN-store" "$RUN-registry" "$RUN-office" "$RUN-cli" >/dev/null 2>&1
+    dk volume rm -f "$QNAME-data" >/dev/null 2>&1
     [ -n "${REF:-}" ] && dk image rm -f "$REF" >/dev/null 2>&1
     dk image rm -f "localhost:$REG_PORT/qa-fake-tracker:$RUN" >/dev/null 2>&1
   fi
@@ -78,6 +85,7 @@ if ! colima status pazmo-probe >/dev/null 2>&1; then
   VM_STARTED=1
 fi
 RUN="qa-trk-$(node -e 'console.log(require("crypto").randomBytes(4).toString("hex"))')"
+QNAME="pazmo-qa-trk${RUN#qa-trk-}"
 REG_PORT=$((20000 + RANDOM % 9000))
 STORE_PORT=$((30000 + RANDOM % 9000))
 REF=""
@@ -103,6 +111,30 @@ for _ in $(seq 1 20); do dk logs "$RUN-store" 2>/dev/null | grep -q listening &&
 cat >"$T/state/tracker.json" <<EOF
 {"ref":"$REF","store":"$RUN-store","storeUrl":"http://$GW:$STORE_PORT","dockerConfig":"$T/docker","dockerSock":"$PROBE_SOCK"}
 EOF
+
+# ---- D37: the stand-in Office container on the QA VM (see the top). Its secrets folder gets the company certificate as
+# the Office's ca-bundle.pem (what prepareContainerCa leaves there); the tracker token is made in it by the check.
+d37_setup() {
+  local corp="$HOME/.pazmo-probe/corp-ca.pem"
+  [ -s "$corp" ] || { echo "no company certificate ($corp)"; return 1; }
+  dk image inspect docker:29.5.2-cli >/dev/null 2>&1 || { echo "the QA VM has no docker:29.5.2-cli image (never pulled here)"; return 1; }
+  dk volume create "$QNAME-data" >/dev/null || { echo "docker volume create $QNAME-data failed"; return 1; }
+  dk create --name "$RUN-cli" --pull never docker:29.5.2-cli >/dev/null && dk cp -q "$RUN-cli:/usr/local/bin/docker" "$T/d37-docker" \
+    || { echo "the docker CLI could not be copied out of docker:29.5.2-cli"; return 1; }
+  dk rm -f "$RUN-cli" >/dev/null
+  dk run -d --name "$RUN-office" -u 0 --pull never --entrypoint sleep -v "$QNAME-data:/home/node" -v /var/run/docker.sock:/run/docker.sock \
+    -e PAZMO_OFFICE_CONTAINER=1 -e PAZMO_QA_NAME="$QNAME" "$REF" infinity >/dev/null || { echo "the stand-in Office container did not start"; return 1; }
+  mkdir -p "$T/d37" && cp -R src package.json tests/fixtures/fake-tracker-claude.mjs "$T/d37/" || return 1
+  dk exec "$RUN-office" mkdir -p /qa /home/node/.pazmo-office && dk exec "$RUN-office" chmod 700 /home/node/.pazmo-office \
+    && dk cp -q "$T/d37/." "$RUN-office:/qa" && dk cp -q "$T/d37-docker" "$RUN-office:/usr/local/bin/docker" \
+    && dk cp -q "$corp" "$RUN-office:/home/node/.pazmo-office/ca-bundle.pem" || { echo "copying into the stand-in Office failed"; return 1; }
+  dk exec "$RUN-office" /usr/local/bin/docker --host unix:///run/docker.sock version --format '{{.Server.Version}}' >/dev/null \
+    || { echo "the stand-in Office cannot reach the VM's docker"; return 1; }
+  printf '{"office":"%s","volume":"%s","adminCert":"/etc/ssl/certs/qa-admin-ca.pem"}\n' "$RUN-office" "$QNAME-data" >"$T/state/d37.json"
+}
+if [ "${QA_D37:-1}" = 1 ]; then
+  why=$(d37_setup) || { echo "  .. D37 not run: $why"; rm -f "$T/state/d37.json"; }
+fi
 
 # ---- The Hub, with the kit.
 if [ "$(git -C "$KIT_SOURCE" rev-parse --is-shallow-repository)" = false ]; then
