@@ -2,17 +2,19 @@ import { createServer } from "node:https";
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { AddressInfo } from "node:net";
-import { HubError, type HubStore } from "./store.ts";
+import { HubError, type HubStore, type Member } from "./store.ts";
 import type { HubTls } from "./tls.ts";
 import * as page from "./pages.ts";
 import * as storyPages from "./story-pages.ts";
 import * as planPages from "./plan-pages.ts";
 import * as kitPlanPages from "./kit-plan-pages.ts";
 import * as boardPages from "./board-pages.ts";
+import * as trackerPages from "./tracker-pages.ts";
 import { safePath } from "./paths.ts";
 import { COPY_SCRIPT } from "./copy-script.ts";
 import { LIVE_SCRIPT } from "./live-script.ts";
 import { macApi } from "./mac-api.ts";
+import { trackerRow } from "./setup.ts";
 import { createRateLimit } from "./rate-limit.ts";
 import { installScript, macFileSums, type InstallerConfig } from "./installer.ts";
 import type { StoryBoard } from "./story-store.ts";
@@ -191,6 +193,8 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
     officeCommit,
     install: installLine,
     ...(kitBoard ? { beat: () => kitBoard.assignWaiting() } : {}),
+    ...(c.board ? { tracker: c.board.tracker } : {}),
+    ...(c.board ? { projects: (member: Member) => c.board!.projects({ member }).map((p) => ({ id: p.id, name: p.name })) } : {}),
   });
   /** hub-setup-first: a hub that installs a Mac in one line holds a member at /mac until they pass the setup check. A hub
    * on its own certificate cannot pair a Mac, so it gates nobody. */
@@ -303,7 +307,8 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
     const token = cookie(req) as string;
     res.setHeader("set-cookie", `${COOKIE}=${token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${COOKIE_AGE}`);
     // The limit is chosen by the route before a byte is read; the Origin check above has already run.
-    const limit = c.board && (c.plans || c.kitPlans) && PLAN_FORMS.test(path) ? PLAN_FORM_LIMIT : FORM_LIMIT;
+    // The 작업 기록 연동 form carries a 기록 안내 글 per project, so it reads as much as a plan form.
+    const limit = c.board && (((c.plans || c.kitPlans) && PLAN_FORMS.test(path)) || path === "/tracker") ? PLAN_FORM_LIMIT : FORM_LIMIT;
     const form = post ? new URLSearchParams(await readBody(req, limit)) : new URLSearchParams();
     const f = (key: string) => form.get(key) ?? "";
     if (post && !same(f("csrf"), s.csrf)) throw new HubError("CSRF", 403, "화면을 새로 고친 뒤 다시 시도해주세요.");
@@ -351,6 +356,12 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
       ...(gated ? { gated: true } : {}),
     });
     const live = (): page.Chrome => ({ ...chrome(), live: true });
+    /** tracker-records-kit-plans E1: the 작업 기록 연동 page as the member sees it now. */
+    const trackerPage = (o: { saved?: boolean; error?: string; typed?: trackerPages.TrackerTyped } = {}) => {
+      const t = c.board!.tracker;
+      const v = { team: t.team(), guides: t.guides(), projects: c.board!.projects({ member: me }), recordsOn: t.recordsOn(me.id), switchedAt: t.switchedAt(me.id) };
+      return trackerPages.trackerPage(me, s.csrf, v, o, chrome());
+    };
     /** A kit plan's page as the viewer sees it now, with the PL's and each executor's Mac (E9). */
     const kitPage = (id: string, o: { changed: boolean; error?: string; kept?: kitPlanPages.KitKept }) => {
       const v = c.kitPlans!.plan({ member: me }, id);
@@ -358,7 +369,9 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
       const reached = new Map<string, Set<string>>();
       const reach = (who: string) => reached.get(who) ?? reached.set(who, c.store.reachableRepos(who)).get(who)!;
       const unreached = new Set(v.shares.filter((x) => !reach(x.executor.id).has(x.repo.id)).map((x) => x.id));
-      return kitPlanPages.kitPlanPage(me, s.csrf, v, { macs, unreached, ...o }, live());
+      // tracker-records-kit-plans H9: the admin's 이슈 주소, through which the tracker keys link to their issues.
+      const issueUrl = c.board?.tracker.team().issueUrl ?? "";
+      return kitPlanPages.kitPlanPage(me, s.csrf, v, { macs, unreached, issueUrl, ...o }, live());
     };
     /**
      * A kit plan action the Hub refused. A mistake in what was typed: the page with the reason and the typed text back
@@ -442,6 +455,7 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
           };
           return html(res, 200, storyPages.home(me, s.csrf, work, o, { ...ch, live: true }));
         }
+        if (path === "/tracker") return html(res, 200, trackerPage({ saved: url.searchParams.get("saved") === "1" }));
         if (path === "/team") {
           const badges = c.store.macBadges(),
             current = board.currentTasks();
@@ -466,7 +480,8 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
           if ((m = new RegExp(`^/projects/${ID}/new-story$`).exec(path))) {
             const project = projectOf(m[1]);
             if (!board.ownsProject(me.id, project.id)) throw new HubError("FORBIDDEN", 403, NEW_STORY_FORBIDDEN);
-            if (c.kitPlans) return html(res, 200, kitPlanPages.newKitStoryPage(me, s.csrf, project, chrome(), { kit: c.kit?.line() }));
+            if (c.kitPlans)
+              return html(res, 200, kitPlanPages.newKitStoryPage(me, s.csrf, project, chrome(), { kit: c.kit?.line(), asksIssue: c.kitPlans.tracker.wouldRecord(me.id) }));
             return html(res, 200, planPages.newStoryPage(me, s.csrf, project, chrome(), { kit: c.kit?.line() }));
           }
           if ((m = new RegExp(`^/plans/${ID}$`).exec(path)) && c.kitPlans?.has(m[1]))
@@ -514,7 +529,11 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
         return html(res, 200, page.members(me, s.csrf, c.store.members(), chrome(), c.store.repos(me.id).map((r) => ({ id: r.id, name: r.name }))));
       if (path === "/mac") {
         // The setup check is shown only where it gates: a hub that can install a Mac in one line.
-        const setup = install === null ? null : c.store.setupCheck(me.id, install);
+        const checked = install === null ? null : c.store.setupCheck(me.id, install);
+        // tracker-records-kit-plans S6, E2: the 작업 기록 연결됨 row beside the four, on a hub with a tracker server.
+        const tracker = c.board?.tracker;
+        const setup =
+          checked && tracker && tracker.team().kind !== null ? { ...checked, tracker: trackerRow(tracker.token(me.id), checked.rows) } : checked;
         return html(res, 200, page.mac(me, s.csrf, { macs: c.store.macs(me.id), install, approved: url.searchParams.get("approved") === "1", setup, officeCommit, hub: base }, live()));
       }
       if (path === "/mac/approve") {
@@ -598,6 +617,8 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
     }
     if ((m = new RegExp(`^/members/${ID}/revoke$`).exec(path))) {
       c.store.revokeMember(me, m[1]);
+      // tracker-records-kit-plans D21: the member's Office leaves with their Mac, so the Hub forgets their token state.
+      c.board?.tracker.forgetToken(m[1]);
       return redirect(res, "/members");
     }
     if ((m = new RegExp(`^/devices/${ID}/revoke$`).exec(path))) {
@@ -613,6 +634,9 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
     }
     if ((m = new RegExp(`^/macs/${ID}/revoke$`).exec(path))) {
       const { memberId } = c.store.revokeMac(me, m[1]);
+      // tracker-records-kit-plans D21: as `mac disconnect` (/api/mac/revoke), a Mac ended here takes its token state
+      // along, once the member has no connected Mac left (ending an old, already retired Mac leaves the new one's).
+      if (c.store.macs(memberId).length === 0) c.board?.tracker.forgetToken(memberId);
       // An admin who ended someone else's Mac came from the member list.
       return redirect(res, me.admin && memberId !== me.id ? "/members" : "/mac");
     }
@@ -627,6 +651,26 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
     }
     if (c.board) {
       const board = c.board;
+      // tracker-records-kit-plans E1: the member's own 작업 기록 switch, and the admin's team settings (H7: the store refuses anyone else).
+      if (path === "/me/tracker-records") {
+        const on = f("on");
+        if (on !== "1" && on !== "0") throw new HubError("INVALID", 400, "켜기 또는 끄기를 골라주세요.");
+        board.tracker.setRecords(me, on === "1");
+        return redirect(res, "/tracker");
+      }
+      if (path === "/tracker") {
+        const guides: Record<string, string> = {};
+        for (const [key, value] of form) if (key.startsWith("guide-")) guides[key.slice("guide-".length)] = value;
+        const typed = { server: f("server"), settings: f("settings"), tokenName: f("tokenName"), issueUrl: f("issueUrl"), guides };
+        try {
+          board.tracker.save(me, typed);
+        } catch (error) {
+          // A mistake in what was typed: the page with the reason and the form as typed, never lost.
+          if (!(error instanceof HubError && error.code === "INVALID")) throw error;
+          return html(res, 400, trackerPage({ error: error.message, typed }));
+        }
+        return redirect(res, "/tracker?saved=1");
+      }
       if (path === "/me/auto-work") {
         const on = f("on");
         if (on !== "1" && on !== "0") throw new HubError("INVALID", 400, "켜기 또는 끄기를 골라주세요.");
@@ -719,14 +763,21 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
           return redirect(res, `/board?project=${encodeURIComponent(made)}`);
         }
         if ((m = new RegExp(`^/projects/${ID}/plans$`).exec(path)) && c.kitPlans) {
-          // E1, E6, D6: a kit plan; 직접 수행 is the switch, and there is no risk to choose.
-          const values = { title: f("title"), intent: f("intent"), direct: f("direct") === "on" };
+          // E1, E6, D6: a kit plan; 직접 수행 is the switch, and there is no risk to choose. tracker-records-kit-plans
+          // S3 (T8): the existing tracker issue, empty for none (also from a form that did not show the field).
+          const values = { title: f("title"), intent: f("intent"), direct: f("direct") === "on", trackerIssue: f("tracker_issue") };
           try {
             return redirect(res, `/plans/${c.kitPlans.createPlan(me, { projectId: m[1], ...values }).planId}`);
           } catch (error) {
             // A mistake in what was typed, or no kit yet: the form with the typed values, never lost.
             if (!(error instanceof HubError && (error.code === "INVALID" || error.code === "NO_KIT"))) throw error;
-            return html(res, error.status, kitPlanPages.newKitStoryPage(me, s.csrf, projectOf(m[1]), chrome(), { error: error.message, values, kit: c.kit?.line() }));
+            return html(
+              res,
+              error.status,
+              kitPlanPages.newKitStoryPage(me, s.csrf, projectOf(m[1]), chrome(), {
+                error: error.message, values, kit: c.kit?.line(), asksIssue: c.kitPlans.tracker.wouldRecord(me.id),
+              }),
+            );
           }
         }
         if ((m = new RegExp(`^/plans/${ID}/(confirm|retry|cancel)$`).exec(path)) && c.kitPlans?.has(m[1])) {
@@ -739,10 +790,15 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
               const on = new Set(form.getAll("repo"));
               const rows = form.getAll("row").map((repoId, i) => {
                 const order = f(`order-${repoId}`);
-                return { repoId, on: on.has(repoId), text: f(`text-${repoId}`), order: /^\d+$/.test(order) ? Number(order) : i + 1, i };
+                // T6: 예상 시간 when the form asked for it (a form without it keeps the proposal's estimate).
+                const asked = form.has(`estimate-${repoId}`);
+                return { repoId, on: on.has(repoId), text: f(`text-${repoId}`), order: /^\d+$/.test(order) ? Number(order) : i + 1, estimate: f(`estimate-${repoId}`), asked, i };
               });
-              kept = { split: rows.map(({ i: _, ...r }) => r) };
-              const shares = rows.filter((r) => r.on).sort((a, b) => a.order - b.order || a.i - b.i).map((r) => ({ repoId: r.repoId, text: r.text }));
+              kept = { split: rows.map(({ i: _, asked: __, ...r }) => r) };
+              const shares = rows
+                .filter((r) => r.on)
+                .sort((a, b) => a.order - b.order || a.i - b.i)
+                .map((r) => ({ repoId: r.repoId, text: r.text, ...(r.asked ? { estimate: r.estimate } : {}) }));
               kitPlans.confirmSplit(me, id, revisionOf(f("revision")), shares);
             } else if (action === "retry") kitPlans.retrySplit(me, id, revisionOf(f("revision")));
             else {

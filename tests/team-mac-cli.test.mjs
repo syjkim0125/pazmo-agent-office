@@ -917,7 +917,7 @@ test("mac disconnect in the Office image (T8) revokes and removes the link files
   assert.equal(m.ctx.store.mac(link.macToken), null);
   assert.equal(existsSync(m.linkFile(be)), false);
   assert.ok(existsSync(join(be, "README.md")), "the clone stays");
-  assert.ok(m.lines.includes("Office 데이터에서 claude와 GitHub 로그인, 커밋 작성자를 지웠습니다"), m.lines.join("\n"));
+  assert.ok(m.lines.includes("Office 데이터에서 claude와 GitHub 로그인, 트래커 토큰, 커밋 작성자를 지웠습니다"), m.lines.join("\n"));
   assert.doesNotMatch(m.lines.join("\n"), /자동 실행/);
   m.noSecret(JSON.stringify(result) + m.lines.join("\n"), "disconnect");
 

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fail, noSymlinks, OfficeError } from "../cli/project.ts";
 import { HUB_MAC_PROTOCOL } from "../hub/protocol.ts";
 import type { SetupRow } from "../hub/setup.ts";
+import type { KitRecordServer } from "../hub/tracker-protocol.ts";
 import type { MacRepo, MacState } from "../hub/store.ts";
 import { hubCall, printable } from "../runtime/hub-link.ts";
 import { COMMIT } from "./office-version.ts";
@@ -252,29 +253,77 @@ export async function pairMac(o: {
 
 /** The member's setup check as the Hub's /mac shows it (claude-plugin-installs-office D1): the four rows, whether they
  * all pass, and the version line of the Office the member's Mac runs (none while it is off or names no commit). */
-export type MacSetup = { rows: SetupRow[]; ready: boolean; version: string | null };
+export type MacSetup = { rows: SetupRow[]; ready: boolean; version: string | null; tracker?: SetupRow };
 const ROW_KEYS: readonly SetupRow["key"][] = ["mac", "office", "runners", "repos"];
 const ROW_STATES: readonly SetupRow["state"][] = ["pass", "wait", "checking"];
 /** The Hub's setup answer, its words made printable; anything else is not trusted. */
+function parseRow(row: unknown, keys: readonly SetupRow["key"][]): SetupRow {
+  if (
+    !isObject(row) || !keys.includes(row.key as SetupRow["key"]) || !ROW_STATES.includes(row.state as SetupRow["state"]) ||
+    !isStr(row.label) || typeof row.text !== "string" || (row.command !== undefined && typeof row.command !== "string")
+  )
+    return badResponse();
+  return {
+    key: row.key as SetupRow["key"],
+    label: printable(row.label),
+    state: row.state as SetupRow["state"],
+    text: printable(row.text),
+    ...(typeof row.command === "string" ? { command: printable(row.command) } : {}),
+  };
+}
 function parseSetup(reply: unknown): MacSetup {
   if (!isObject(reply) || !Array.isArray(reply.rows) || typeof reply.ready !== "boolean") return badResponse();
   const version = reply.version;
   if (version !== null && typeof version !== "string") return badResponse();
-  const rows = reply.rows.map((row: unknown): SetupRow => {
-    if (
-      !isObject(row) || !ROW_KEYS.includes(row.key as SetupRow["key"]) || !ROW_STATES.includes(row.state as SetupRow["state"]) ||
-      !isStr(row.label) || typeof row.text !== "string" || (row.command !== undefined && typeof row.command !== "string")
-    )
-      return badResponse();
-    return {
-      key: row.key as SetupRow["key"],
-      label: printable(row.label),
-      state: row.state as SetupRow["state"],
-      text: printable(row.text),
-      ...(typeof row.command === "string" ? { command: printable(row.command) } : {}),
-    };
-  });
-  return { rows, ready: reply.ready, version: version === null ? null : printable(version) };
+  const rows = reply.rows.map((row: unknown) => parseRow(row, ROW_KEYS));
+  // tracker-records-kit-plans T5: the 작업 기록 연결됨 row, apart from the four, on a hub with a tracker server.
+  const tracker = reply.tracker === undefined || reply.tracker === null ? undefined : parseRow(reply.tracker, ["tracker"]);
+  return { rows, ready: reply.ready, version: version === null ? null : printable(version), ...(tracker ? { tracker } : {}) };
+}
+
+/** What the member's Office found of its tracker token, as it tells the Hub (T5). */
+export type TrackerTokenReport = { state: "ok"; user: string } | { state: "refused" | "missing" };
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+const HEADER_NAME = /^[A-Za-z][A-Za-z0-9-]{0,63}$/;
+/** The Hub's tracker MCP server as `/api/mac/tracker` gives it; anything else is not trusted (the recording run checks
+ * it again before it starts anything). */
+function parseTrackerServer(reply: unknown): KitRecordServer | null {
+  if (!isObject(reply) || !("server" in reply)) return badResponse();
+  const v = reply.server;
+  if (v === null) return null;
+  if (!isObject(v) || (v.kind !== "image" && v.kind !== "url") || !isStr(v.ref) || v.ref.length > 500 || !Array.isArray(v.settings)) return badResponse();
+  if (v.tokenName !== null && (typeof v.tokenName !== "string" || !(ENV_NAME.test(v.tokenName) || HEADER_NAME.test(v.tokenName)))) return badResponse();
+  const settings = v.settings.map((x: unknown) =>
+    isObject(x) && typeof x.name === "string" && ENV_NAME.test(x.name) && typeof x.value === "string" && x.value.length <= 1000
+      ? { name: x.name, value: x.value }
+      : badResponse(),
+  );
+  if (settings.length > 40) return badResponse();
+  return { kind: v.kind, ref: v.ref, settings, tokenName: v.tokenName as string | null };
+}
+
+/**
+ * tracker-records-kit-plans T9 (S7, E2): the member's 작업 기록 as `/api/mac/tracker-records` gives it: the switch,
+ * whether the Hub has a tracker MCP server, the 작업 기록 연결됨 row on a hub with one, and every project with its
+ * 기록 안내 글 (null when it has none). Names and guides keep their line ends; other control characters are spaces.
+ */
+export type TrackerRecordsView = {
+  recordsOn: boolean;
+  server: boolean;
+  tracker: SetupRow | null;
+  projects: { id: string; name: string; guide: string | null }[];
+};
+const guideText = (text: string) => text.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, " ");
+function parseTrackerRecords(reply: unknown): TrackerRecordsView {
+  if (!isObject(reply) || typeof reply.recordsOn !== "boolean" || typeof reply.server !== "boolean" || !Array.isArray(reply.projects))
+    return badResponse();
+  const tracker = reply.tracker === undefined || reply.tracker === null ? null : parseRow(reply.tracker, ["tracker"]);
+  const projects = reply.projects.map((p: unknown) =>
+    isObject(p) && isStr(p.id) && isStr(p.name) && (p.guide === null || typeof p.guide === "string")
+      ? { id: p.id, name: printable(p.name), guide: p.guide === null ? null : guideText(p.guide) }
+      : badResponse(),
+  );
+  return { recordsOn: reply.recordsOn, server: reply.server, tracker, projects };
 }
 
 /** The Mac routes a connected Mac uses, under its Mac token. Hub errors pass through with their `status` and `code`. */
@@ -290,6 +339,14 @@ export type MacClient = {
   heartbeat(state: MacState, detail: string | null, until: number | null, report?: HeartbeatReport): Promise<{ office: string | null }>;
   /** Ends this Mac on the Hub, with every repo link it minted. */
   revoke(): Promise<void>;
+  /** tracker-records-kit-plans T5: the Hub's tracker MCP server (null: none). A Hub from before it answers 404. */
+  trackerServer(): Promise<KitRecordServer | null>;
+  /** tracker-records-kit-plans T5: what this Office found of the member's tracker token; never the token. */
+  reportTrackerToken(report: TrackerTokenReport): Promise<void>;
+  /** tracker-records-kit-plans T9: the member's 작업 기록 (TrackerRecordsView). A Hub from before it answers 404. */
+  trackerRecords(): Promise<TrackerRecordsView>;
+  /** tracker-records-kit-plans T9: turns the member's own 작업 기록 on or off; answers the view after it. */
+  setTrackerRecords(on: boolean): Promise<TrackerRecordsView>;
 };
 
 /** A heartbeat's version report as the Hub takes it (docs/stories/office-in-container.md E3). */
@@ -346,6 +403,21 @@ export function macClient(file: MacLinkFile, call: MacCall = macCall): MacClient
     },
     async revoke() {
       ok(await send("POST", "/api/mac/revoke", {}));
+    },
+    async trackerServer() {
+      return parseTrackerServer(await send("GET", "/api/mac/tracker"));
+    },
+    async reportTrackerToken(report) {
+      ok(await send("POST", "/api/mac/tracker-token", { state: report.state, user: report.state === "ok" ? report.user : null }));
+    },
+    async trackerRecords() {
+      return parseTrackerRecords(await send("GET", "/api/mac/tracker-records"));
+    },
+    async setTrackerRecords(on) {
+      const reply = await send("POST", "/api/mac/tracker-records", { on });
+      ok(reply);
+      const view = parseTrackerRecords(reply);
+      return view.recordsOn === on ? view : badResponse();
     },
   };
 }

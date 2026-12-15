@@ -87,6 +87,7 @@ function world({ turns = [], canStart = () => true, mergeFails = null, conflicts
     },
     async kitShareMerged(shareId, leaseId, r) {
       hubCalls.push(`merged:${r.kind}`);
+      w.mergeResults.push(r);
       if (w.oldHub && r.kind === "conflict") throw Object.assign(new Error("결과 종류는 merged 또는 failed여야 합니다."), { status: 400, code: "INVALID" });
       if (w.refuseConflict && r.kind === "conflict") throw w.refuseConflict;
       return kitPlans.merged(bFe, H, shareId, leaseId, r);
@@ -108,11 +109,13 @@ function world({ turns = [], canStart = () => true, mergeFails = null, conflicts
     shareOf: (id) => kitPlans.plan({ member: ctx.pl }, id).shares[0],
     runningOf: (shareId) => ctx.db.prepare("SELECT running FROM hub_kit_shares WHERE id=?").get(shareId).running,
     hubCalls,
+    mergeResults: [],
     refuseReports: 0,
     logs: [],
     prepared: [],
     ran: [],
     dropped: [],
+    workAsked: [],
     pushes: [],
     merges: [],
     checks: [],
@@ -135,6 +138,12 @@ function world({ turns = [], canStart = () => true, mergeFails = null, conflicts
     },
     async drop(shareId) {
       w.dropped.push(shareId);
+    },
+    // tracker-records-kit-plans T7: the share's kit turn time as the session keeps it (`work`: a number, null, or an Error).
+    workSeconds(shareId) {
+      w.workAsked.push(shareId);
+      if (w.work instanceof Error) throw w.work;
+      return w.work ?? null;
     },
   };
   const publish = {
@@ -708,6 +717,36 @@ async function acceptAndMerge(w) {
   await until(() => w.ran.length === 2 && !w.lane.active(), "the accepting turn and its merge");
 }
 
+test("tracker-records-kit-plans T7, E5: the merge result carries the share's kit turn time for the merged record; without it the merge goes as before", async () => {
+  const workOf = (w) => w.db.prepare("SELECT work_seconds FROM hub_kit_shares WHERE id=?").get(w.fe().id).work_seconds;
+  const run = async (work) => {
+    const w = world({
+      turns: [
+        ended("review", "최종 리뷰입니다.", { review: REVIEW_DOC }),
+        ended("accepted", "수락을 기록했습니다.", { review: ACCEPTED_DOC, commit: SHA1, branch: "story/coupon" }),
+      ],
+    });
+    w.work = work;
+    await acceptAndMerge(w);
+    assert.equal(w.fe().merge.state, "merged");
+    assert.deepEqual(w.workAsked, [w.fe().id], "read once, after GitHub merged it");
+    assert.deepEqual(w.dropped, [w.fe().id], "the session folder goes after the result is sent");
+    return w;
+  };
+  const counted = await run(5400);
+  assert.equal(counted.mergeResults.at(-1).workSeconds, 5400);
+  assert.equal(workOf(counted), 5400, "the Hub keeps it for the merged record");
+  assert.ok(counted.logs.some((l) => /merged into develop .*; its kit turns ran 5400s$/.test(l)));
+  // Not known (a session from before T7) or not readable: the merge result goes without it.
+  const unknown = await run(null);
+  assert.equal("workSeconds" in unknown.mergeResults.at(-1), false);
+  assert.equal(workOf(unknown), null);
+  const broken = await run(new Error("state.json: Unexpected end of JSON input"));
+  assert.equal("workSeconds" in broken.mergeResults.at(-1), false);
+  assert.equal(workOf(broken), null);
+  assert.ok(broken.logs.some((l) => /its work time could not be read .*; the merge goes without it/.test(l)));
+});
+
 test("share-pool-distribution E7, S3b: a merge GitHub refuses for a conflict goes back to the same kit session; after the PL's 수락 the new commit merges", async () => {
   const { OfficeError } = await import("../src/cli/project.ts");
   const refusal = new OfficeError("GH_FAILED", "PR https://github.example.com/team/app-fe/pull/7을 머지하지 못했습니다: Pull request is not mergeable");
@@ -742,6 +781,8 @@ test("share-pool-distribution E7, S3b: a merge GitHub refuses for a conflict goe
   assert.equal(s.messages.filter((m) => m.kind === "request").at(-1).text, fixTurn.message, "what the Office asked is in the conversation");
 
   // 수락 again: the new commit is pushed, checked before GitHub (a fix may leave markers), and merged.
+  // T7 (E5): the merge carries the session's sum, the fix turn's time in it; the conflict report carried none.
+  w.work = 7200;
   w.kitPlans.review(w.pl, s.id, 3, "accept", null);
   await w.lane.tick();
   await until(() => w.fe().merge !== null && !w.lane.active(), "the merge of the fix");
@@ -751,6 +792,8 @@ test("share-pool-distribution E7, S3b: a merge GitHub refuses for a conflict goe
   assert.deepEqual(w.merges.map((m) => m.commit), [SHA1, SHA2]);
   assert.deepEqual(w.checks, [{ commit: SHA1, after: 0 }, { commit: SHA2, after: 1 }]);
   assert.deepEqual(w.dropped, [s.id]);
+  assert.deepEqual(w.mergeResults.map((r) => [r.kind, r.workSeconds]), [["conflict", undefined], ["merged", 7200]]);
+  assert.equal(w.db.prepare("SELECT work_seconds FROM hub_kit_shares WHERE id=?").get(s.id).work_seconds, 7200);
 });
 
 test("share-pool-distribution E8, E9, Unchanged: a refusal that is no conflict fails as before; after two fixes a conflict fails with nothing sent to GitHub; an older Hub hears a failed merge", async () => {

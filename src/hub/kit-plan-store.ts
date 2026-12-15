@@ -6,7 +6,10 @@ import {
   KIT_HOLDER,
   KIT_PLAN_CHANGED,
   KIT_PLAN_LIMITS as L,
+  isKitEstimate,
   kitConflictGaveUpText,
+  kitEstimateMinutes,
+  kitEstimateRefused,
   kitHandoverText,
   kitVerdictText,
   type KitConflict,
@@ -33,13 +36,22 @@ import {
 import { HubError, MAC_OFFLINE_MS, type Link, type Member } from "./store.ts";
 import { DONE_SHOWN_MS, NOT_YOUR_MAC_MESSAGE, type Actor, type StoryBoard } from "./story-store.ts";
 import { isObject } from "./story-protocol.ts";
+import { KitTrackerRecords, type KitPlanTracker } from "./kit-tracker-records.ts";
+import { EXISTING_ISSUE_INVALID, EXISTING_ISSUE_OFF, existingIssueOf, type KitRecordLease } from "./tracker-protocol.ts";
 
 /** The kit new plans start on: `HubKit` in the Hub, a fake in tests. */
 export type KitSource = { current(): { version: string; commit: string } | null };
 export type KitRepo = { id: string; name: string; baseBranch: string };
+/** A split's repos in order, each with its line and its estimate in whole minutes (T6; null: none). */
+type Split = { repo: KitRepo; text: string; estimateMinutes: number | null }[];
 /** Who runs a share's kit session. `pl`: the PL's own Office (직접 수행, or the PL is the repo's only owner). */
 export type KitExecutor = { id: string; name: string; pl: boolean };
 export type KitPlanActions = { confirm: boolean; retry: boolean; cancel: boolean };
+/**
+ * A repo of the PL's 이대로 시작 (E2). `estimate` (T6, E3): what the PL typed in its 예상 시간 ("4시간", "90분",
+ * "1시간 30분", empty for none); absent when the form did not ask for it, which keeps the proposal's estimate.
+ */
+export type KitConfirmShare = { repoId: string; text: string; estimate?: string };
 /**
  * share-pool-distribution: why no owner can take a share now. `full`: every owner whose Mac is on with the repo connected
  * holds L.ownerSharesMax unfinished shares of the repo (E4; D7 for a mix with owners who are off). `off`: no owner's Mac
@@ -153,6 +165,16 @@ export type KitPlanView = {
   revision: number;
   /** The PL Office's proposal, in its order, while the plan is `proposed` (kept after for the record). */
   proposal: KitSplitShare[] | null;
+  /**
+   * tracker-records-kit-plans T6, E3: the split form asks for each repo's 예상 시간 (prefilled with the proposal's
+   * estimate) only while the plan's PL has 작업 기록 on on a Hub with a tracker server: the plan would have records.
+   */
+  asksEstimate: boolean;
+  /**
+   * tracker-records-kit-plans T8 (S3, E6): the existing issue the PL attached the plan to at 새 Story (the web field or
+   * `team plan start --issue`): its records put the Tasks under it and make no Story. Null for none.
+   */
+  trackerIssue: string | null;
   /** The project's repos now, each with the executor it would get: what the split form offers. */
   choices: KitChoice[];
   shares: KitShareView[];
@@ -163,6 +185,11 @@ export type KitPlanView = {
   updatedAt: number;
   isPl: boolean;
   actions: KitPlanActions;
+  /**
+   * tracker-records-kit-plans T4: the plan's tracker records (the Story's and each share's Task's keys, each record's
+   * state), or null for a plan without them (its PL had 작업 기록 off at 이대로 시작, or the Hub had no tracker server).
+   */
+  tracker: KitPlanTracker | null;
 };
 export type KitPlanCard = {
   id: string;
@@ -223,6 +250,8 @@ type PlanRow = {
   leased_at: number | null;
   heartbeat_at: number | null;
   holder: string | null;
+  /** tracker-records-kit-plans T8 (S3): the existing issue the PL attached the plan to, or null. */
+  tracker_issue: string | null;
   created_at: number;
   updated_at: number;
 };
@@ -261,6 +290,8 @@ type ShareRow = {
   running: number | null;
   /** share-pool-distribution S3b: KitConflict as JSON, once the share's merge conflicted; null before (and on older rows). */
   conflict: string | null;
+  /** tracker-records-kit-plans T7: the executor Office's kit turn time, set with the merge; null while not known. */
+  work_seconds?: number | null;
   created_at: number;
   updated_at: number;
 };
@@ -324,7 +355,9 @@ const PLAN_SELECT = `SELECT p.*,j.name project_name,m.name pl_name,k.mac_name FR
   JOIN hub_projects j ON j.id=p.project_id JOIN hub_members m ON m.id=p.pl_member_id LEFT JOIN hub_kit_plan_macs k ON k.plan_id=p.id`;
 type NamedPlanRow = PlanRow & { project_name: string; pl_name: string; mac_name: string | null };
 /** A new plan's fields, as the web's 새 Story and the Office's link send them; each is checked, never coerced. */
-type PlanInput = { projectId: unknown; title: unknown; intent: unknown; direct: unknown };
+type PlanInput = { projectId: unknown; title: unknown; intent: unknown; direct: unknown; trackerIssue?: unknown };
+/** A new plan's fields once checked; `trackerIssue`: the existing issue to attach to (S3, T8), or null. */
+type CheckedPlan = { projectId: string; title: string; intent: string; direct: boolean; trackerIssue: string | null };
 /** The accepted shares of plan `plan` (an SQL term) whose merge failed (F7): the PL retries them from the plan page, even after the plan is done. */
 const mergeFailedIn = (plan: string) =>
   `SELECT s.repo_name FROM hub_kit_shares s WHERE s.plan_id=${plan} AND s.stage='accepted' AND json_extract(s.merge,'$.state')='failed'`;
@@ -455,6 +488,8 @@ export class KitPlanBoard {
   #board: StoryBoard;
   #kit: KitSource;
   #now: () => number;
+  /** tracker-records-kit-plans T4: the plans' tracker records, on the same db. */
+  readonly tracker: KitTrackerRecords;
   constructor(db: DatabaseSync, board: StoryBoard, kit: KitSource, now: () => number = Date.now) {
     this.#db = db;
     this.#board = board;
@@ -465,6 +500,13 @@ export class KitPlanBoard {
     if (!shareColumns.has("assigned")) db.exec("ALTER TABLE hub_kit_shares ADD COLUMN assigned INTEGER");
     if (!shareColumns.has("running")) db.exec("ALTER TABLE hub_kit_shares ADD COLUMN running INTEGER");
     if (!shareColumns.has("conflict")) db.exec("ALTER TABLE hub_kit_shares ADD COLUMN conflict TEXT");
+    // tracker-records-kit-plans: what the records carry, null until the tasks that fill them (T6 the estimate, T7 the
+    // work time, T8 the existing issue).
+    if (!shareColumns.has("estimate_minutes")) db.exec("ALTER TABLE hub_kit_shares ADD COLUMN estimate_minutes INTEGER");
+    if (!shareColumns.has("work_seconds")) db.exec("ALTER TABLE hub_kit_shares ADD COLUMN work_seconds INTEGER");
+    const planColumns = new Set(db.prepare("PRAGMA table_info(hub_kit_plans)").all().map((c) => (c as { name: string }).name));
+    if (!planColumns.has("tracker_issue")) db.exec("ALTER TABLE hub_kit_plans ADD COLUMN tracker_issue TEXT");
+    this.tracker = new KitTrackerRecords(db, board.tracker, now);
     // D4's tie-break reads the latest `share_assigned` of a member.
     db.exec("CREATE INDEX IF NOT EXISTS hub_kit_plan_events_member ON hub_kit_plan_events(kind,member_id)");
     transaction(db, () => {
@@ -776,9 +818,9 @@ export class KitPlanBoard {
   /**
    * The PL's new Story (E1, E2). Only a member who owns every repo of the project may start one, as before. The plan
    * keeps the kit the Hub runs now for all its shares (D15); with no accepted kit yet it cannot start. `direct` is
-   * 직접 수행 (E6). The PL's Office then proposes the split.
+   * 직접 수행 (E6). The PL's Office then proposes the split. `trackerIssue`: tracker-records-kit-plans S3 (T8).
    */
-  createPlan(member: Member, input: { projectId: string; title: string; intent: string; direct: boolean }): { planId: string } {
+  createPlan(member: Member, input: { projectId: string; title: string; intent: string; direct: boolean; trackerIssue?: string }): { planId: string } {
     return transaction(this.#db, () => ({ planId: this.#insertPlan(member, this.#planInput(member, input), { source: "web" }) }));
   }
 
@@ -794,7 +836,8 @@ export class KitPlanBoard {
     return transaction(this.#db, () => {
       const current = this.#currentMac(l, mac);
       const p = this.#planInput(l.member, input);
-      const requestHash = sha256(JSON.stringify([p.projectId, p.title, p.intent, p.direct]));
+      // An existing issue (T8) is part of the request; a request without one keys as before.
+      const requestHash = sha256(JSON.stringify([p.projectId, p.title, p.intent, p.direct, ...(p.trackerIssue ? [p.trackerIssue] : [])]));
       const prior = this.#get<{ id: string; title: string }>(
         `SELECT p.id,p.title FROM hub_kit_plans p JOIN hub_kit_plan_macs k ON k.plan_id=p.id
          WHERE p.pl_member_id=? AND k.request_hash=? AND p.state<>'cancelled' ORDER BY p.created_at DESC,p.id LIMIT 1`,
@@ -811,9 +854,10 @@ export class KitPlanBoard {
   }
   /**
    * A new plan's fields as 새 Story checks them: the project, the member owning every repo of it (as before), the title,
-   * the text and 직접 수행 (E6).
+   * the text and 직접 수행 (E6), and the existing tracker issue (tracker-records-kit-plans S3, T8): a key of letters,
+   * digits, `-` and `_`, taken only when the plan would have records (the PL's 작업 기록 on, a tracker server on the Hub).
    */
-  #planInput(member: Member, input: PlanInput): { projectId: string; title: string; intent: string; direct: boolean } {
+  #planInput(member: Member, input: PlanInput): CheckedPlan {
     const project =
       typeof input?.projectId === "string" ? this.#get<{ id: string }>("SELECT id FROM hub_projects WHERE id=?", input.projectId) : undefined;
     if (!project) fail("NOT_FOUND", 404, "프로젝트를 찾을 수 없습니다.");
@@ -826,23 +870,28 @@ export class KitPlanBoard {
     if (intent.includes("\u0000")) invalid("하고 싶은 일에 쓸 수 없는 글자가 들어 있습니다.");
     if (bytes(intent) > L.intentBytes) invalid(MESSAGES.intentBytes);
     if (typeof input.direct !== "boolean") invalid("직접 수행을 켜거나 끄세요.");
-    return { projectId: project.id, title, intent, direct: input.direct as boolean };
+    const trackerIssue = existingIssueOf(input.trackerIssue);
+    if (trackerIssue === undefined) invalid(EXISTING_ISSUE_INVALID);
+    if (trackerIssue && !this.tracker.wouldRecord(member.id)) invalid(EXISTING_ISSUE_OFF);
+    return { projectId: project.id, title, intent, direct: input.direct as boolean, trackerIssue: trackerIssue ?? null };
   }
   /**
    * The plan on the kit the Hub runs now (D15), waiting for the PL's Office to propose the split; with no accepted kit
    * yet it cannot start. Its `created` event says where it started (`source` web or mac, and the Mac's name).
    */
-  #insertPlan(member: Member, p: { projectId: string; title: string; intent: string; direct: boolean }, source: { source: "web" } | { source: "mac"; mac: string }): string {
+  #insertPlan(member: Member, p: CheckedPlan, source: { source: "web" } | { source: "mac"; mac: string }): string {
     const kit = this.#kit.current();
     if (!kit) fail("NO_KIT", 409, MESSAGES.noKit);
     const id = randomUUID();
     const now = this.#now();
     this.#run(
-      `INSERT INTO hub_kit_plans(id,project_id,pl_member_id,title,intent,direct,kit_version,kit_commit,state,revision,created_at,updated_at)
-       VALUES (?,?,?,?,?,?,?,?,'splitting',1,?,?)`,
-      id, p.projectId, member.id, p.title, p.intent, p.direct ? 1 : 0, kit.version, kit.commit, now, now,
+      `INSERT INTO hub_kit_plans(id,project_id,pl_member_id,title,intent,direct,kit_version,kit_commit,state,revision,tracker_issue,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,'splitting',1,?,?,?)`,
+      id, p.projectId, member.id, p.title, p.intent, p.direct ? 1 : 0, kit.version, kit.commit, p.trackerIssue, now, now,
     );
-    this.#event(id, null, member.id, "created", JSON.stringify({ direct: p.direct, kitVersion: kit.version, kitCommit: kit.commit, ...source }));
+    this.#event(id, null, member.id, "created", JSON.stringify({
+      direct: p.direct, kitVersion: kit.version, kitCommit: kit.commit, ...source, ...(p.trackerIssue ? { trackerIssue: p.trackerIssue } : {}),
+    }));
     return id;
   }
   /** Whether the PL's claude started the plan from a Mac (mac-upload-starts-kit-plan). */
@@ -855,12 +904,18 @@ export class KitPlanBoard {
    * repo must be the project's and the PL's; its base branch is fixed here. The first share starts, and goes to an
    * owner now if one can take it (share-pool-distribution D1).
    */
-  confirmSplit(member: Member, planId: string, revision: number, shares: KitSplitShare[]): { ok: true } {
+  confirmSplit(member: Member, planId: string, revision: number, shares: KitConfirmShare[]): { ok: true } {
     return transaction(this.#db, () => {
       const row = this.#plOf(member, planId);
       this.#assertRevision(row, revision);
       if (row.state !== "proposed") wrongState();
-      const split = this.#splitOf(row.project_id, shares);
+      // T6: the proposal's estimates (none in a proposal stored before T6), for the repos the form did not ask about.
+      const proposed = new Map((parsed<KitSplitShare[]>(row.proposal) ?? []).map((p) => [p.repoId, isKitEstimate(p.estimateMinutes) ? p.estimateMinutes : null]));
+      const split = this.#splitOf(row.project_id, shares, (s, repo) => {
+        if (typeof s.estimate !== "string") return proposed.get(repo.id) ?? null;
+        const minutes = kitEstimateMinutes(s.estimate);
+        return minutes === undefined ? invalid(kitEstimateRefused(repo.name)) : minutes;
+      });
       for (const s of split) if (!this.#ownsRepo(member.id, s.repo.id)) fail("FORBIDDEN", 403, `레포 ${s.repo.name}: ${MESSAGES.notOwner}`);
       this.#startShares(row, split, member.id, "split_confirmed");
       return { ok: true as const };
@@ -873,24 +928,29 @@ export class KitPlanBoard {
    * 이대로 시작, `split_started` (no member) where the Hub started a Mac plan's proposal itself (S1, E7). Answers the
    * plan's new revision.
    */
-  #startShares(row: PlanRow, split: { repo: KitRepo; text: string }[], memberId: string | null, kind: "split_confirmed" | "split_started"): number {
+  #startShares(row: PlanRow, split: Split, memberId: string | null, kind: "split_confirmed" | "split_started"): number {
     const now = this.#now();
     split.forEach((s, i) => {
       const executor = this.#nameFirst(row, s.repo.id);
       const first = i === 0;
       this.#run(
-        `INSERT INTO hub_kit_shares(id,plan_id,position,repo_id,repo_name,base_branch,text,executor_member_id,stage,turn,cause,waiting_on,assigned,created_at,updated_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?)`,
+        `INSERT INTO hub_kit_shares(id,plan_id,position,repo_id,repo_name,base_branch,text,executor_member_id,stage,turn,cause,waiting_on,assigned,estimate_minutes,created_at,updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?)`,
         randomUUID(), row.id, i + 1, s.repo.id, s.repo.name, s.repo.baseBranch, s.text, executor.id,
-        first ? "starting" : "waiting", first ? 1 : 0, first ? "start" : null, first ? "office" : null, now, now,
+        first ? "starting" : "waiting", first ? 1 : 0, first ? "start" : null, first ? "office" : null, s.estimateMinutes, now, now,
       );
     });
     const revision = this.#advancePlan(row, memberId, kind, { state: "running" }, split.map((s) => s.repo.name).join(","));
+    // E3: a plan its PL records gets its Story and Tasks recorded (E7: none for a PL who has 작업 기록 off).
+    this.tracker.onPlanStarted(row.id, row.pl_member_id);
     this.#settle(null);
     return revision;
   }
-  /** A split as the project has it now: 1..sharesMax distinct repos of the project, each with one line. */
-  #splitOf(projectId: string, shares: unknown): { repo: KitRepo; text: string }[] {
+  /**
+   * A split as the project has it now: 1..sharesMax distinct repos of the project, each with one line and its estimate
+   * as `estimateOf` reads it from the share (T6): the Office's whole minutes, or what the PL typed.
+   */
+  #splitOf(projectId: string, shares: unknown, estimateOf: (s: Record<string, unknown>, repo: KitRepo) => number | null): Split {
     if (!Array.isArray(shares) || shares.length < 1 || shares.length > L.sharesMax)
       invalid(`레포를 1~${L.sharesMax}개 골라 주세요.`);
     const repos = new Map(this.#projectRepos(projectId).map((r) => [r.id, r]));
@@ -900,7 +960,8 @@ export class KitPlanBoard {
       const repo = repos.get(s.repoId) ?? invalid("이 프로젝트의 레포가 아닙니다. 화면을 새로 고쳐 확인하세요.");
       if (seen.has(repo.id)) invalid(`레포 ${repo.name}이(가) 두 번 들어 있습니다.`);
       seen.add(repo.id);
-      return { repo, text: shareText(s.text) };
+      const text = shareText(s.text);
+      return { repo, text, estimateMinutes: estimateOf(s, repo) };
     });
   }
 
@@ -1209,6 +1270,8 @@ export class KitPlanBoard {
       state: row.state,
       revision: row.revision,
       proposal: parsed<KitSplitShare[]>(row.proposal),
+      asksEstimate: this.tracker.wouldRecord(row.pl_member_id),
+      trackerIssue: row.tracker_issue ?? null,
       choices: this.#projectRepos(row.project_id).map((repo) => {
         const { pool } = this.#pick(row, repo.id, null);
         return { repo, executor: pool.next ?? this.#nameFirst(row, repo.id), pool };
@@ -1224,6 +1287,7 @@ export class KitPlanBoard {
         retry: pl && row.state === "failed",
         cancel: (pl || a.member.admin) && !FINISHED.includes(row.state),
       },
+      tracker: this.tracker.plan(row.id),
     };
   }
   #card(row: NamedPlanRow): KitPlanCard {
@@ -1404,8 +1468,16 @@ export class KitPlanBoard {
       const row = this.#heldSplit(l, holder, planId, leaseId);
       if (revision !== row.revision) stale();
       if (isObject(r) && r.kind === "proposal") {
-        const split = this.#splitOf(row.project_id, r.shares);
-        const shares = split.map((s) => ({ repoId: s.repo.id, text: s.text }));
+        // T6: an estimate in whole minutes, or none (an Office from before T6 sends none).
+        const split = this.#splitOf(row.project_id, r.shares, (s) => {
+          if (s.estimateMinutes === undefined || s.estimateMinutes === null) return null;
+          return isKitEstimate(s.estimateMinutes) ? s.estimateMinutes : invalid(`예상 시간은 1~${L.estimateMinutesMax}분의 정수여야 합니다.`);
+        });
+        const shares: KitSplitShare[] = split.map((s) => ({
+          repoId: s.repo.id,
+          text: s.text,
+          ...(s.estimateMinutes === null ? {} : { estimateMinutes: s.estimateMinutes }),
+        }));
         const proposed = this.#advancePlan(row, l.member.id, "proposal", { state: "proposed", proposal: JSON.stringify(shares), ...LEASE_CLEARED });
         if (this.#fromMac(row.id) && split.every((s) => this.#ownsRepo(row.pl_member_id, s.repo.id)))
           return { ok: true as const, revision: this.#startShares(this.#plan(row.id)!, split, null, "split_started") };
@@ -1518,6 +1590,8 @@ export class KitPlanBoard {
       if (free.started_at === null) {
         const plan = this.#plan(free.plan_id)!;
         this.#event(free.plan_id, free.id, l.member.id, "session_started", JSON.stringify({ repo: free.repo_name, executor: l.member.id, kitVersion: plan.kit_version }));
+        // E4: the Office that took the share records it (again on another member's Office after a start over).
+        this.tracker.onShareTaken(free.plan_id, free.id, l.member.id, now);
       }
       return { leaseId, share: this.#record(this.#share(free.id)!) };
     });
@@ -1662,20 +1736,39 @@ export class KitPlanBoard {
       if (share.stage !== "accepted") wrongState();
       if (isObject(r) && r.kind === "conflict") return this.#conflict(l, share, plan, conflictFiles(r.files), conflictCommits(r.commits));
       let merge: KitMerge;
+      let workSeconds: number | null = null;
       if (isObject(r) && r.kind === "merged") {
         const url = typeof r.prUrl === "string" ? r.prUrl : "";
         if (url.length > L.urlMax || !/^https:\/\/[^\s]+$/.test(url)) invalid(`prUrl은 ${L.urlMax}자 이하 https:// 주소여야 합니다.`);
         if (typeof r.mergeCommit !== "string" || !SHA.test(r.mergeCommit)) invalid("mergeCommit은 40자리 16진수 커밋이어야 합니다.");
         merge = { state: "merged", prUrl: url, mergeCommit: r.mergeCommit as string, at: this.#now() };
+        // T7 (E5): the work time for the merged record; one the Hub cannot take is dropped, the merge never refused for it.
+        const work = (r as { workSeconds?: unknown }).workSeconds;
+        workSeconds = typeof work === "number" && Number.isSafeInteger(work) && work >= 0 && work <= L.workSecondsMax ? work : null;
       } else if (isObject(r) && r.kind === "failed") {
         merge = { state: "failed", reason: plText(r.reason, L.failureMax, `실패 이유는 1~${L.failureMax}자여야 합니다.`), at: this.#now() };
       } else return invalid("결과 종류는 merged 또는 failed여야 합니다.");
-      this.#setShare(share, { merge: JSON.stringify(merge), ...SHARE_LEASE_CLEARED });
+      this.#setShare(share, { merge: JSON.stringify(merge), ...(merge.state === "merged" ? { work_seconds: workSeconds } : {}), ...SHARE_LEASE_CLEARED });
       this.#event(plan.id, share.id, l.member.id, merge.state === "merged" ? "merged" : "merge_failed", merge.state === "merged" ? merge.prUrl : merge.reason);
       // A merged share no longer counts for its executor (D2, E4).
-      if (merge.state === "merged") this.#settle({ memberId: l.member.id, repoId: l.repoId });
+      if (merge.state === "merged") {
+        // E5: its executor records the merge, and the PL the Story's end once every share is merged.
+        this.tracker.onShareMerged(plan.id, share.id, l.member.id, merge.at);
+        this.#settle({ memberId: l.member.id, repoId: l.repoId });
+      }
       return { ok: true as const, fixing: false };
     });
+  }
+  /**
+   * tracker-records-kit-plans T4: the next tracker record this link's member owes (the PL's Office the plan's records,
+   * the executor's Office the share's), for the Office instance `holder`, through any of the member's links.
+   */
+  recordNext(l: Link, holder: string): KitRecordLease | null {
+    return this.tracker.next(l.member.id, holderOf(holder));
+  }
+  /** What the Office made of a record it leased (KitTrackerRecords.result). */
+  recordResult(l: Link, holder: string, recordId: unknown, leaseId: unknown, result: unknown): { ok: true; state: string } {
+    return this.tracker.result(l.member.id, holderOf(holder), recordId, leaseId, result);
   }
   /**
    * S3b (E7, E8): the accepted share conflicts with its base branch now. Within L.conflictRoundsMax fixes, the share goes

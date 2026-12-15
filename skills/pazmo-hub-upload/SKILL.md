@@ -1,6 +1,6 @@
 ---
 name: pazmo-hub-upload
-description: Use when the PL asks to put what this conversation worked out on the team Hub (for example "허브에 올려줘", "직접 수행으로 허브에 올려줘" or "put this on the Hub"), asks how the Hub's kit plans are going (for example "허브 기획 어떻게 됐어?"), or answers a kit question, a plan or a final review you showed from the Hub (for example "승인", "수락" or "고쳐서 수락"). Starts a kit plan on the Hub at once from a summary of the conversation with `~/.pazmo/bin/pazmo-office team plan start`, shows the PL's plans and what waits on the PL with `team plan status`, and sends only the PL's own answer, 계획 승인 or final review call with `team plan answer`, `approve` or `review`.
+description: Use when the PL asks to put what this conversation worked out on the team Hub (for example "허브에 올려줘", "직접 수행으로 허브에 올려줘", "EEVEE-77에 붙여서 허브에 올려줘" or "put this on the Hub"), asks how the Hub's kit plans are going (for example "허브 기획 어떻게 됐어?"), answers a kit question, a plan or a final review you showed from the Hub (for example "승인", "수락" or "고쳐서 수락"), or when a team member asks about their 작업 기록 (for example "작업 기록 켜 줘", "작업 기록 켜졌어?", "작업 기록 안내 글 보여 줘" or "토큰 넣어 줘"). Starts a kit plan on the Hub at once from a summary of the conversation with `~/.pazmo/bin/pazmo-office team plan start`, shows the PL's plans with `team plan status`, sends only the PL's own answer, 계획 승인 or final review call with `team plan answer`, `approve` or `review`, and turns 작업 기록 on or off or shows it with `tracker on|off|status|guide`.
 ---
 
 # Kit plans on the team Hub, from this conversation
@@ -15,9 +15,12 @@ wants the team Hub to plan and build it, or wants to follow and answer the plans
   `team upload` and never writes its Task file (the last section is about that command).
 - "허브 기획 어떻게 됐어?", or any other question about the PL's plans on the Hub: **show the PL's plans**.
 - The PL's word to a kit question, a plan or a final review you showed from the Hub: **send it**.
+- "작업 기록 켜 줘", "작업 기록 꺼 줘", "작업 기록 켜졌어?", "작업 기록 안내 글 보여 줘", "토큰 넣어 줘", or any other
+  question about the person's own 작업 기록 (the Office's records in the team's tracker): **작업 기록** (below). This
+  one is for every team member, not only the PL.
 
-Use this only on the PL's own Mac, the one the Hub's install line (`curl -fsSL https://<hub>/install.sh | sh`, on the
-Hub's /mac page) connected. The folder this conversation runs in does not matter.
+Use this only on the person's own Mac, the one the Hub's install line (`curl -fsSL https://<hub>/install.sh | sh`, on
+the Hub's /mac page) connected. The folder this conversation runs in does not matter.
 
 What happens on the Hub after the start is what happens to a plan started from the Hub web's **새 Story**: the PL's
 Office proposes how to split the work over the project's repos, and as soon as that proposal arrives the first repo's
@@ -25,7 +28,8 @@ share starts (a plan started here does not wait for [이대로 시작]). Each re
 that repo, run by that repo owner's Office (by the PL's own Office with **직접 수행**), one repo after another. The PL
 answers the kit's questions, approves its plan (계획 승인) and gives the final review call on the Hub's plan page, or
 here. The kit runs in those Offices, never on this Mac: do not install the pazmo-story-to-dev plugin or run its
-`/story` here for a Hub plan.
+`/story` here for a Hub plan. The plan's records in the team's tracker (작업 기록: its Story, a Task per repo share,
+dates, work time and states) are made by the Offices too, so you never post them to a tracker yourself.
 
 ## The command
 
@@ -109,8 +113,12 @@ project's (step 2). A plan started by mistake is stopped with [취소] on its pl
    ```
 
    Add `--direct` only when the PL asked for 직접 수행 (for example "직접 수행으로 허브에 올려줘"): every repo's share
-   then runs on the PL's own Office, and the plan page's head line says `· 직접 수행`. It prints
-   `{"planId":"…","title":"결제 기능","url":"https://<hub>/plans/<id>","already":false,"project":{"id":"…","name":"…"},"direct":false}`.
+   then runs on the PL's own Office, and the plan page's head line says `· 직접 수행`. Add `--issue '<key>'` only when
+   the PL named an existing tracker issue to attach the plan to (for example "EEVEE-77에 붙여서 허브에 올려줘":
+   `--issue 'EEVEE-77'`), the key exactly as the PL said it: the records then put each repo share's Task under that
+   issue and make no new Story. It prints
+   `{"planId":"…","title":"결제 기능","url":"https://<hub>/plans/<id>","already":false,"project":{"id":"…","name":"…"},"direct":false}`,
+   with `"trackerIssue":"EEVEE-77"` when it was started with `--issue`.
 4. Tell the PL:
 
    ```text
@@ -125,14 +133,15 @@ project's (step 2). A plan started by mistake is stopped with [취소] on its pl
    When it printed `"already":true` (the Hub already has a plan from this same request, also when that plan is
    finished), the first line is `허브에 이미 같은 기획이 있습니다.` in place of `허브에 기획을 시작했습니다.`, and the
    rest as above. That line is also the first line of your reply: say nothing of your own before it (what happened on
-   an earlier run, such as a start that gave no answer, comes after the block, if at all). With 직접 수행 (`"direct":true`) the 프로젝트 line ends with ` · 직접 수행`. Then, for a plan just
+   an earlier run, such as a start that gave no answer, comes after the block, if at all). With 직접 수행 (`"direct":true`) the 프로젝트 line ends with ` · 직접 수행`.
+   With `"trackerIssue"`, a line `기존 트래커 이슈: <trackerIssue>` follows the 프로젝트 line. Then, for a plan just
    started, say that the PL's Office now splits the work and the first repo's kit session starts by itself, and that
    the PL answers the kit on the plan page, or here ("허브 기획 어떻게 됐어?"). For a plan already there, say that the
    PL sees where it is on its plan page, or here.
 
 The same request sent again (same project, title, text and 직접 수행) answers the first plan with `"already":true` and
 makes no second one; after a cancelled plan it starts a new one. So when a start gives no answer (`HUB_UNREACHABLE`, or
-the run broke off), run exactly the same command again, with the same title, project, `--direct` and text, and tell
+the run broke off), run exactly the same command again, with the same title, project, `--direct`, `--issue` and text, and tell
 the PL the plan as in step 4 (with `허브에 이미 같은 기획이 있습니다.` when the first run had started it), the block
 first in your reply and any word about the run that gave no answer after it. A changed text is a new plan.
 
@@ -236,6 +245,46 @@ When you showed nothing of that plan in this conversation (the PL speaks of what
 `team plan status`, show it as above and let the PL answer that. Start with `그사이 기획이 바뀌었습니다.` there only
 when nothing in that plan waits for the kind of word the PL said (a "수락" while no final review waits, say).
 
+## 작업 기록
+
+작업 기록 is each team member's own switch on the Hub (the Hub's 작업 기록 연동 page, 내 설정): while it is on, that
+member's Office records in the team's tracker, under the member's name, the plans they start and the repo shares
+their Office takes, as the project's 기록 안내 글 says. These commands change or read only the switch of the member
+this Mac is connected as, never anyone else's. They print lines for the person, not JSON:
+
+```sh
+~/.pazmo/bin/pazmo-office tracker on
+~/.pazmo/bin/pazmo-office tracker off
+~/.pazmo/bin/pazmo-office tracker status
+~/.pazmo/bin/pazmo-office tracker guide [--project '<project name or id>']
+```
+
+- "작업 기록 켜 줘": run `tracker on`. Its first line is `작업 기록을 켰습니다.`; begin your reply with it. Say every
+  other line it printed too, as it is (a hub without a tracker MCP server, or a `작업 기록 연결됨: 아직: …` line with
+  the token command under it).
+- "작업 기록 꺼 줘": run `tracker off` and say what it printed, beginning with `작업 기록을 껐습니다.`.
+- "작업 기록 켜졌어?", or any other question about whether it is on or works: run `tracker status` and say what it
+  printed, as it is: `작업 기록 켜짐` or `작업 기록 꺼짐` first, then the hub's lines (작업 기록 연결됨, or a hub
+  without a server). Only say; turn it on or off only when the person asks for that.
+- "작업 기록 안내 글 보여 줘": run `tracker guide`, with `--project '<name>'` when the person named a project or the
+  conversation is about one (as in step 2 of the start). Show what it printed in full and unchanged: no summary, no
+  translation. The 기록 안내 글 is read only here: only the Hub's admin changes it, on the 작업 기록 연동 page.
+- "토큰 넣어 줘", or a tracker token in any other way: never ask for, accept, repeat, store or use a token in this
+  conversation, and never run `tracker login` yourself. Say:
+
+  ```text
+  토큰은 채팅으로 받지 않습니다. Mac 터미널에서 아래 명령을 실행해 넣으세요(화면에 보이지 않게 입력받습니다).
+  ~/.pazmo/bin/pazmo-office tracker login
+  ```
+
+  When the person already pasted a token here, do not say it back or use it; add that it is now in this conversation,
+  so it is safer to make a new token in the tracker and put that one in with the command.
+
+The Hub shows the switch and 작업 기록 연결됨 on its 작업 기록 연동 and /mac pages too. A refusal prints
+`{"code":"…","error":"…"}`: pass the `error` sentence on as it is (`OFFICE_OFF` as in Errors; `HUB_TOO_OLD` when the
+Hub cannot do this from a Mac yet, and the person uses the 작업 기록 연동 page; `TRACKER_PROJECT` when `--project` names
+no project: run `tracker guide` without it).
+
 ## Never
 
 - Send an answer, 계획 승인 or final review call the PL did not say, or change the PL's words.
@@ -245,6 +294,10 @@ when nothing in that plan waits for the kind of word the PL said (a "수락" whi
 - Install the kit or run its `/story` on this Mac for a Hub plan.
 - Reach the Hub any other way than this command for these steps.
 - Run `team upload` for "허브에 올려줘", also when the Hub cannot start a kit plan.
+- Create, change, comment on or log work on a tracker issue (Jira, Notion, Linear, …) for a Hub plan or its repo
+  shares yourself, also when this conversation has a tracker tool: the Offices record them (작업 기록), and a record of
+  yours would be a second one.
+- Ask for, accept or repeat a tracker token, or turn anyone's 작업 기록 on or off unasked.
 
 ## Errors
 
@@ -255,10 +308,12 @@ PL's language (see Talking to the PL). When a start is refused, nothing was made
 |---|---|---|
 | `FORBIDDEN` | The PL is not an owner of every repo of that project ("프로젝트의 모든 레포 담당자만 새 Story를 만들 수 있습니다."). | Pass the sentence on (it names the projects the PL may start in, if any). |
 | `NO_KIT` | The Hub has not got the kit yet ("아직 kit를 받지 못했습니다. …"). | Pass the sentence on; run again only when the PL asks. |
-| `PLAN_HUB_OLD` | The Hub does not have this yet ("허브가 아직 Mac에서 기획 시작하기를 모릅니다. …" for a start, "… 기획을 읽고 답하기를 모릅니다. …" for the rest). | Pass the sentence on. For a start, also show the request you wrote, for the PL to paste into the Hub web's **새 Story**. |
+| `PLAN_HUB_OLD` | The Hub does not have this yet ("허브가 아직 Mac에서 기획 시작하기를 모릅니다. …" for a start, "… 기존 트래커 이슈에 붙이기를 모릅니다. …" for a start with `--issue`, "… 기획을 읽고 답하기를 모릅니다. …" for the rest). | Pass the sentence on. For a start, also show the request you wrote, for the PL to paste into the Hub web's **새 Story**. |
 | `NOT_YOUR_MAC` | This is not the PL's current Mac: a newer Mac was connected ("이 Mac은 지금 연결된 내 Mac이 아닙니다. …"). | Pass the sentence on: the PL runs it on the Mac connected last. |
 | `UPLOAD_LINK` | This Mac is not connected to the Hub, or its connection was ended. | Pass the sentence on: the Hub's install line connects it. |
 | `PLAN_PROJECT` | Several projects and no `--project`, or the project named is not on the Hub. | Pick the project or ask once as in step 2, then run again with `--project`. |
+| `PLAN_ISSUE` | The existing tracker issue key is not one (`--issue`: letters, digits, `-` and `_`, like `EEVEE-77`). | Pass the sentence on and ask the PL for the key; run again with it, or without `--issue` when the PL says so. |
+| `TRACKER_OFF` | The plan cannot attach to an existing issue: the PL's 작업 기록 is off, or the Hub has no tracker MCP server. | Pass the sentence on. Run again only when the PL asks: after "작업 기록 켜 줘", or without `--issue`. |
 | `PLAN_TEXT` | The words are empty, too long (64KB of request, 4000 characters of answer or note), not UTF-8, or the file cannot be read. | A request: shorten it (keep what was decided and the open questions) and run again. The PL's words: tell the PL. |
 | `ARGUMENT` | An option is missing or wrong. | Fix the command as this guide writes it. |
 | `STALE`, `STATE` | The plan moved on (above). | As in "When the plan moved on". |

@@ -20,6 +20,7 @@ import type { MacCall, MacLinkFile } from "../team/mac.ts";
 import {
   CONTAINER_FILES,
   CONTAINER_GH_HOSTS,
+  CONTAINER_HOME,
   CONTAINER_PATH,
   CONTAINER_SECRETS,
   claudeContainerEnv,
@@ -30,6 +31,9 @@ import {
   toolContainerEnv,
 } from "../runtime/container.ts";
 import type { ContainerFiles } from "../runtime/container.ts";
+import { TRACKER_MODEL } from "../team/tracker-lane.ts";
+import { trackerLogin, type TrackerLoginResult } from "../team/tracker-token.ts";
+import { trackerSwitch, type TrackerSwitchAction } from "../team/tracker-switch.ts";
 
 /**
  * What the install line (src/hub/installer.ts) runs in the Office container (docs/stories/office-in-container.md, T4):
@@ -781,6 +785,53 @@ export async function removeFromVolume(action: "disconnect" | "uninstall", d: Vo
   (d.forgetLogins ?? (() => forgetContainerLogins()))();
   (d.say ?? ((line: string) => console.error(line)))(LOGINS_REMOVED);
   return { uninstalled: true, loginsRemoved: true };
+}
+
+// ---- the tracker token (tracker-records-kit-plans T5) ----
+
+/**
+ * `container tracker-login`: what the Mac's `~/.pazmo/bin/pazmo-office tracker login` runs in the Office container, the
+ * token on standard input (the Mac read it with echo off). It goes into the data volume, is checked through the
+ * recording run on the image's claude, and the Hub hears what was found (`trackerLogin`); never the token.
+ */
+export async function containerTrackerLogin(o: { input?: Readable; say?: (line: string) => void } = {}): Promise<TrackerLoginResult> {
+  assertOfficeContainer();
+  mkdirSync(CONTAINER_SECRETS, { recursive: true, mode: 0o700 });
+  const input = await readInputBytes(o.input ?? process.stdin, 8192 + 2, "토큰이 너무 깁니다. 트래커에서 받은 토큰 하나만 넣으세요.", "TRACKER_TOKEN_INVALID");
+  const root = dataRoot();
+  // The Hub is called through the company certificate, as the Office calls it (D1).
+  prepareContainerCa();
+  return trackerLogin(input, {
+    root,
+    link: () => {
+      try {
+        return readMacLink(root);
+      } catch {
+        return null;
+      }
+    },
+    client: (file) => macClient(file),
+    claude: async () => {
+      const install = await discoverRunner("claude", { pathEnv: CONTAINER_PATH, home: CONTAINER_HOME });
+      return install.status === "ready" && !install.blocked && install.path && install.sha256
+        ? { binary: install.path, sha256: install.sha256, model: TRACKER_MODEL }
+        : null;
+    },
+    say: o.say ?? ((line) => console.error(line)),
+  });
+}
+
+/**
+ * `container tracker on|off|status|guide [--project <name or id>]` (tracker-records-kit-plans T9, S7, E2): what the
+ * Mac's `~/.pazmo/bin/pazmo-office tracker on|off|status|guide` runs in the Office container. The Hub is asked over this
+ * Mac's connection (`trackerSwitch`): the member's own 작업 기록 switch, its state, or the projects' 기록 안내 글.
+ */
+export async function containerTrackerSwitch(action: TrackerSwitchAction, o: { project?: string }): Promise<string[]> {
+  assertOfficeContainer();
+  const root = dataRoot();
+  // The Hub is called through the company certificate, as the Office calls it (D1).
+  prepareContainerCa();
+  return trackerSwitch(action, o, { link: () => readMacLink(root), client: (file) => macClient(file) });
 }
 
 /** `container ca|claude-login|gh-login|mac-link|git-identity|disconnect|uninstall` in the Office image. */

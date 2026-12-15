@@ -67,7 +67,7 @@ export type MacCliDeps = {
   /** Whether this runs in the Office image; default `inOfficeContainer()`. */
   container?: boolean;
   /** `mac disconnect` in the Office image: removes the member's claude and GitHub logins from the data volume;
-   * default `forgetContainerLogins()` (the claude token, gh's login and the commit author). */
+   * default `forgetContainerLogins()` (the claude token, gh's login, the tracker token and the commit author). */
   forgetLogins?: () => unknown;
 };
 
@@ -695,8 +695,10 @@ const SETUP_WORD: Record<MacSetup["rows"][number]["state"], string> = { pass: "�
  */
 export function setupLines(hub: string, setup: MacSetup): string {
   const lines = [`허브 ${hub}의 설치 확인`];
-  for (const row of setup.rows) {
-    lines.push(row.state === "pass" ? `${row.label}: 통과` : `${row.label}: ${SETUP_WORD[row.state]}: ${row.text}`);
+  // tracker-records-kit-plans T5: the 작업 기록 연결됨 row after the four, on a hub with a tracker server; its pass
+  // names the tracker user.
+  for (const row of [...setup.rows, ...(setup.tracker ? [setup.tracker] : [])]) {
+    lines.push(row.state === "pass" ? (row.key === "tracker" ? row.text : `${row.label}: 통과`) : `${row.label}: ${SETUP_WORD[row.state]}: ${row.text}`);
     if (row.state !== "pass" && row.command) lines.push(`  ${row.command}`);
   }
   if (setup.version) lines.push(setup.version);

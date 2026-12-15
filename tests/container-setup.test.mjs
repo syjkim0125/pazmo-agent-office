@@ -372,29 +372,33 @@ test("mac-link: the earlier Office's connection to this hub goes into the volume
 
 // ---- T8: the Mac's ~/.pazmo/bin/pazmo-office mac disconnect | uninstall, on the data volume ----
 
-test("forgetContainerLogins removes the claude token and gh's login, a link as a link, and says which were there", (t) => {
+test("forgetContainerLogins removes the claude token, gh's login and the tracker token (tracker-records-kit-plans H8, T5), a link as a link, and says which were there", (t) => {
   const { root, files } = scratch(t);
   const ghHosts = join(root, ".config", "gh", "hosts.yml");
   mkdirSync(join(ghHosts, ".."), { recursive: true });
   mkdirSync(join(files.claudeToken, ".."), { recursive: true });
   writeFileSync(files.claudeToken, `${TOKEN}\n`, { mode: 0o600 });
+  const trackerToken = join(files.claudeToken, "..", "tracker-token");
+  writeFileSync(trackerToken, "tracker-test-only-token\n", { mode: 0o600 });
   writeFileSync(ghHosts, "github.example.com:\n    oauth_token: test-only\n");
   const config = join(root, ".config", "gh", "config.yml");
   writeFileSync(config, "git_protocol: https\n");
   writeFileSync(files.companyCa, "certificates stay\n");
-  const o = { files, ghHosts, home: root, pathEnv: process.env.PATH };
-  assert.deepEqual(forgetContainerLogins(o), { claude: true, github: true, author: false });
+  const o = { files, ghHosts, trackerToken, home: root, pathEnv: process.env.PATH };
+  assert.deepEqual(forgetContainerLogins(o), { claude: true, github: true, tracker: true, author: false });
   assert.equal(existsSync(files.claudeToken), false);
   assert.equal(existsSync(ghHosts), false);
+  assert.equal(existsSync(trackerToken), false);
   assert.ok(existsSync(config), "gh's settings stay");
   assert.ok(existsSync(files.companyCa), "the company certificate stays");
   assert.equal(existsSync(join(root, ".gitconfig")), false, "no git settings made where there were none");
-  assert.deepEqual(forgetContainerLogins(o), { claude: false, github: false, author: false });
+  assert.deepEqual(forgetContainerLogins(o), { claude: false, github: false, tracker: false, author: false });
 
   const target = join(root, "elsewhere");
   writeFileSync(target, "not ours\n");
   symlinkSync(target, files.claudeToken);
-  assert.deepEqual(forgetContainerLogins(o), { claude: true, github: false, author: false });
+  symlinkSync(target, trackerToken);
+  assert.deepEqual(forgetContainerLogins(o), { claude: true, github: false, tracker: true, author: false });
   assert.equal(readFileSync(target, "utf8"), "not ours\n", "a link is never followed");
 });
 
@@ -404,8 +408,8 @@ test("H8: forgetContainerLogins removes the commit author the install line put i
     '[credential "https://github.example.com"]\n\thelper = !/usr/local/bin/gh auth git-credential\n[user]\n\tname = "Dev \\"Q\\" Name"\n\temail = dev@example.com\n\temail = second@example.com\n[core]\n\tautocrlf = input\n',
   );
   const files = { claudeToken: join(home, ".pazmo-office", "claude-oauth-token") };
-  const o = { files, ghHosts: join(home, "hosts.yml"), home, pathEnv: process.env.PATH };
-  assert.deepEqual(forgetContainerLogins(o), { claude: false, github: false, author: true });
+  const o = { files, ghHosts: join(home, "hosts.yml"), trackerToken: join(home, "tracker-token"), home, pathEnv: process.env.PATH };
+  assert.deepEqual(forgetContainerLogins(o), { claude: false, github: false, tracker: false, author: true });
   assert.equal(get("user.name"), null);
   assert.equal(get("user.email"), null);
   assert.equal(get("credential.https://github.example.com.helper"), "!/usr/local/bin/gh auth git-credential", "gh's credential helper stays");
@@ -413,12 +417,12 @@ test("H8: forgetContainerLogins removes the commit author the install line put i
   const text = readFileSync(join(home, ".gitconfig"), "utf8");
   assert.doesNotMatch(text, /Dev|dev@|second@/);
   // Already gone: nothing fails, nothing changes.
-  assert.deepEqual(forgetContainerLogins(o), { claude: false, github: false, author: false });
+  assert.deepEqual(forgetContainerLogins(o), { claude: false, github: false, tracker: false, author: false });
   assert.equal(readFileSync(join(home, ".gitconfig"), "utf8"), text);
 
   // Only one of the two there.
   const half = authorHome(t, "[user]\n\temail = dev@example.com\n");
-  assert.deepEqual(forgetContainerLogins({ ...o, home: half.home }), { claude: false, github: false, author: true });
+  assert.deepEqual(forgetContainerLogins({ ...o, home: half.home }), { claude: false, github: false, tracker: false, author: true });
   assert.equal(half.get("user.email"), null);
 
   // A git that cannot remove it (its settings file unreadable to git) fails, after the logins went.
@@ -444,7 +448,7 @@ test("container disconnect|uninstall run only as the first process of a containe
 
   order.length = 0;
   assert.deepEqual(await removeFromVolume("uninstall", deps), { uninstalled: true, loginsRemoved: true });
-  assert.deepEqual(order, [`forgetEarlier ${deps.root}`, "forgetLogins", "say Office 데이터에서 claude와 GitHub 로그인, 커밋 작성자를 지웠습니다"]);
+  assert.deepEqual(order, [`forgetEarlier ${deps.root}`, "forgetLogins", "say Office 데이터에서 claude와 GitHub 로그인, 트래커 토큰, 커밋 작성자를 지웠습니다"]);
 
   // In the running Office container (docker exec) it would take the live Office's state away: refused, nothing done.
   order.length = 0;

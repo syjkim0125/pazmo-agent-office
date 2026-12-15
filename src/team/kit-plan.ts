@@ -5,6 +5,7 @@ import { OfficeError, fail } from "../cli/project.ts";
 import { KIT_PLAN_CHANGED, KIT_PLAN_LIMITS } from "../hub/kit-plan-protocol.ts";
 import type { KitPlanSummary, KitVerdict } from "../hub/kit-plan-protocol.ts";
 import { HUB_STORY_PROTOCOL, isObject } from "../hub/story-protocol.ts";
+import { EXISTING_ISSUE_INVALID, EXISTING_ISSUE_OFF, existingIssueOf } from "../hub/tracker-protocol.ts";
 import { hubCall } from "../runtime/hub-link.ts";
 import type { HubLinkConfig } from "../runtime/hub-link.ts";
 import { hubFailure, macLinkOf, retiredMac } from "./upload.ts";
@@ -24,7 +25,7 @@ export type PlanAction = "start" | "projects" | "status" | "answer" | "approve" 
  * them on standard input, where the Mac's command puts them.
  */
 export const PLAN_OPTIONS: Record<PlanAction, { values: string[]; switches: string[]; text: boolean }> = {
-  start: { values: ["--title", "--project"], switches: ["--direct"], text: true },
+  start: { values: ["--title", "--project", "--issue"], switches: ["--direct"], text: true },
   projects: { values: [], switches: [], text: false },
   status: { values: [], switches: [], text: false },
   answer: { values: ["--share", "--turn"], switches: [], text: true },
@@ -32,7 +33,7 @@ export const PLAN_OPTIONS: Record<PlanAction, { values: string[]; switches: stri
   review: { values: ["--share", "--turn", "--verdict"], switches: [], text: true },
 };
 /** Every option `team plan` has, for the CLI's own option checks. */
-export const PLAN_FLAGS: readonly string[] = ["--title", "--direct", "--share", "--turn", "--hash", "--verdict", "--text"];
+export const PLAN_FLAGS: readonly string[] = ["--title", "--direct", "--issue", "--share", "--turn", "--hash", "--verdict", "--text"];
 /**
  * The options of `team plan` and `container plan` whose value may start with "--": the title claude gives the plan (its
  * summary of the conversation, such as "--dry-run 옵션 추가") and a project's name on the Hub. They take the next
@@ -40,15 +41,18 @@ export const PLAN_FLAGS: readonly string[] = ["--title", "--direct", "--share", 
  */
 export const PLAN_FREE_VALUES: readonly string[] = ["--title", "--project"];
 
-/** What a `team plan` run asks, checked. `text` is the PL's words as given, byte for byte. */
+/**
+ * What a `team plan` run asks, checked. `text` is the PL's words as given, byte for byte. `issue`: the existing tracker
+ * issue the plan attaches to (tracker-records-kit-plans T8, S3: "EEVEE-77에 붙여서 허브에 올려줘").
+ */
 export type PlanRequest =
-  | { action: "start"; title: string; project?: string; direct: boolean; text: Buffer }
+  | { action: "start"; title: string; project?: string; direct: boolean; issue?: string; text: Buffer }
   | { action: "projects" }
   | { action: "status" }
   | { action: "answer"; share: string; turn: number; text: Buffer }
   | { action: "approve"; share: string; turn: number; hash: string }
   | { action: "review"; share: string; turn: number; verdict: KitVerdict; text: Buffer };
-export type PlanOptions = { title?: string; project?: string; direct?: boolean; share?: string; turn?: string; hash?: string; verdict?: string };
+export type PlanOptions = { title?: string; project?: string; direct?: boolean; issue?: string; share?: string; turn?: string; hash?: string; verdict?: string };
 
 /** The Hub's own sentences (src/hub/kit-plan-store.ts), which E4 names. */
 const CREATE_FORBIDDEN = "프로젝트의 모든 레포 담당자만 새 Story를 만들 수 있습니다.";
@@ -57,6 +61,9 @@ const NO_KIT_FIX = "몇 분 뒤 다시 실행하고, 계속 이러면 허브 관
 /** E4: a Hub without `kit-plan-start` (404) or whose project list does not say `canPlan` (D4). */
 export const START_OLD_HUB =
   "허브가 아직 Mac에서 기획 시작하기를 모릅니다. 허브 관리자에게 업데이트를 요청하거나, 허브 웹의 새 Story에 붙여 넣으세요.";
+/** tracker-records-kit-plans T8: a Hub whose project list does not say `trackerIssue` cannot attach a plan to an issue. */
+export const ISSUE_OLD_HUB =
+  "허브가 아직 기존 트래커 이슈에 붙이기를 모릅니다. 허브 관리자에게 업데이트를 요청하거나, 기존 트래커 이슈 없이 시작하세요.";
 /** A Hub without the routes of D5: the PL reads and answers on the plan page. */
 export const REPLY_OLD_HUB =
   "허브가 아직 Mac에서 기획을 읽고 답하기를 모릅니다. 허브 관리자에게 업데이트를 요청하거나, 허브 웹의 기획 화면에서 보고 답하세요.";
@@ -115,15 +122,20 @@ export function planRequest(action: string, o: PlanOptions, text: Buffer | null)
       ? o.share
       : fail("ARGUMENT", `team plan ${action} needs --share <shareId> and --turn <turn> as team plan status shows them (see team plan --guide).`);
   switch (action) {
-    case "start":
+    case "start": {
       if (typeof o.title !== "string" || !o.title.trim()) return fail("ARGUMENT", "team plan start needs --title <제목> (see team plan --guide).");
+      // T8: the key is checked as the Hub checks it, before anything goes to the Hub; an empty one is none.
+      const issue = existingIssueOf(o.issue);
+      if (issue === undefined) fail("PLAN_ISSUE", EXISTING_ISSUE_INVALID);
       return {
         action,
         title: o.title,
         ...(o.project !== undefined ? { project: o.project } : {}),
         direct: o.direct === true,
+        ...(issue ? { issue } : {}),
         text: text ?? Buffer.alloc(0),
       };
+    }
     case "projects":
     case "status":
       return { action };
@@ -152,8 +164,17 @@ function words(bytes: Buffer): string {
 /** What the Hub checks the PL's words by: line ends as LF, trimmed. */
 const kept = (text: string) => text.replace(/\r\n?/g, "\n").trim();
 
-/** A project as the link's project list says it: `canPlan` is undefined on a Hub that cannot start a plan from a Mac. */
-export type PlanProject = { id: string; name: string; repos: { name: string; baseBranch: string }[]; canPlan: boolean | undefined };
+/**
+ * A project as the link's project list says it: `canPlan` is undefined on a Hub that cannot start a plan from a Mac;
+ * `trackerIssue` (T8) whether a plan started now may attach to an existing tracker issue, undefined on a Hub that cannot.
+ */
+export type PlanProject = {
+  id: string;
+  name: string;
+  repos: { name: string; baseBranch: string }[];
+  canPlan: boolean | undefined;
+  trackerIssue?: boolean | undefined;
+};
 export type PlanStarted = { planId: string; title: string; already: boolean; path: string };
 export type PlanReplied = { planId: string; path: string };
 /** The Hub routes `team plan` uses, through this Mac's link (protocol 3). */
@@ -163,7 +184,7 @@ export type PlanLink = {
   /** Why the Hub ended this Mac's link, after a 401 (`retiredMac`). */
   retired(error: unknown): Promise<OfficeError | null>;
   projects(): Promise<PlanProject[]>;
-  start(input: { projectId: string; title: string; intent: string; direct: boolean }): Promise<PlanStarted>;
+  start(input: { projectId: string; title: string; intent: string; direct: boolean; trackerIssue?: string }): Promise<PlanStarted>;
   plans(): Promise<KitPlanSummary[]>;
   send(input: { shareId: string; turn: number; text: string }): Promise<PlanReplied>;
   approve(input: { shareId: string; turn: number; hash: string }): Promise<PlanReplied>;
@@ -189,12 +210,14 @@ export function planLink(cfg: HubLinkConfig, call: typeof hubCall = linkCall): P
       const reply = await send("GET", "projects");
       const projects = isObject(reply) && Array.isArray(reply.projects) ? reply.projects : badResponse();
       return projects.map((p: unknown) =>
-        isObject(p) && typeof p.id === "string" && typeof p.name === "string" && Array.isArray(p.repos) && (p.canPlan === undefined || typeof p.canPlan === "boolean")
+        isObject(p) && typeof p.id === "string" && typeof p.name === "string" && Array.isArray(p.repos) && (p.canPlan === undefined || typeof p.canPlan === "boolean") &&
+        (p.trackerIssue === undefined || typeof p.trackerIssue === "boolean")
           ? {
               id: p.id,
               name: p.name,
               repos: p.repos.map((r: unknown) => (isObject(r) && typeof r.name === "string" && typeof r.baseBranch === "string" ? { name: r.name, baseBranch: r.baseBranch } : badResponse())),
               canPlan: p.canPlan as boolean | undefined,
+              trackerIssue: p.trackerIssue as boolean | undefined,
             }
           : badResponse(),
       );
@@ -296,8 +319,9 @@ function plWords(text: Buffer, sentences: { empty: string; big: string }): strin
 
 /**
  * Runs one `team plan` action on this Mac's link (or `link`). Answers:
- * - start: `{ planId, title, url, already, project: { id, name }, direct }`: the plan's full address on the Hub; a
- *   resend of the same request answers the first plan with `already: true` (E5).
+ * - start: `{ planId, title, url, already, project: { id, name }, direct }`, with `trackerIssue` when the plan is
+ *   attached to an existing issue (T8): the plan's full address on the Hub; a resend of the same request answers the
+ *   first plan with `already: true` (E5).
  * - projects: `{ projects: [{ id, name, repos }] }`, the projects the PL may start a plan in (every repo theirs, E3).
  * - status: `{ plans }`, the Hub's `KitPlanSummary` list (E10), each with its `url`.
  * - answer, approve, review: `{ ok: true, planId, url }` (E11, E12).
@@ -327,7 +351,15 @@ export async function runPlan(o: { root: string; request: PlanRequest; link?: Pl
     }
     case "start": {
       const project = projectOf(await plannable(link), r.project);
-      const started = await onPlanHub(() => link.start({ projectId: project.id, title: r.title, intent, direct: r.direct }), START_OLD_HUB);
+      // T8: an existing issue only on a Hub that takes it for this PL now; a request without one is sent as before.
+      if (r.issue !== undefined) {
+        if (project.trackerIssue === undefined) fail("PLAN_HUB_OLD", ISSUE_OLD_HUB);
+        if (!project.trackerIssue) fail("TRACKER_OFF", EXISTING_ISSUE_OFF);
+      }
+      const started = await onPlanHub(
+        () => link.start({ projectId: project.id, title: r.title, intent, direct: r.direct, ...(r.issue !== undefined ? { trackerIssue: r.issue } : {}) }),
+        START_OLD_HUB,
+      );
       return {
         planId: started.planId,
         title: started.title,
@@ -335,6 +367,7 @@ export async function runPlan(o: { root: string; request: PlanRequest; link?: Pl
         already: started.already,
         project: { id: project.id, name: project.name },
         direct: r.direct,
+        ...(r.issue !== undefined ? { trackerIssue: r.issue } : {}),
       };
     }
     case "status": {

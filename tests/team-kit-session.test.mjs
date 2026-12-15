@@ -379,6 +379,8 @@ function setup(t, o = {}) {
     ca: () => ({ companyCa: null, bundle: null }),
     timeoutMs: o.timeoutMs ?? 20000,
     ...(o.progressMs ? { progressMs: o.progressMs } : {}),
+    ...(o.now ? { now: o.now } : {}),
+    ...(o.workSaveMs ? { workSaveMs: o.workSaveMs } : {}),
     ...(o.scanEngines ? { scanEngines: o.scanEngines } : {}),
   });
   const calls = () =>
@@ -851,6 +853,59 @@ test("S6c, E6: a share that started over on another executor and came back is a 
   assert.equal(turn.ended, true, turn.reason);
   assert.ok(turn.request.startsWith(`${KIT_STORY_COMMAND} `), "the first request, not the message");
   assert.deepEqual(await sessions.prepare({ ...share(), restarts: 1 }), sessions.state("share-1"), "kept from then on");
+});
+
+test("tracker-records-kit-plans T7, E5, H1: each turn's claude run time adds to the share's sum, kept while it runs; a new session starts at 0", async (t) => {
+  // A clock that moves 90 seconds each time it is read: a turn is read at its claude run's start and end (and each save).
+  let at = 0;
+  const { root, sessions, fake } = setup(t, { now: () => (at += 90_000), workSaveMs: 20 });
+  const file = join(root, "team", "kit-sessions", "share-1", "state.json");
+  assert.equal((await sessions.prepare(share())).workSeconds, 0);
+  assert.equal(sessions.workSeconds("share-1"), 0);
+  assert.equal(sessions.workSeconds("share-2"), null, "no session for that share on this Office");
+  const before = at;
+  fake.setMode("talk");
+  assert.equal((await sessions.runTurn(share(), null)).ended, true);
+  const first = sessions.workSeconds("share-1");
+  assert.equal(first, (at - before - 90_000) / 1000, "from the claude run's start to its end");
+  assert.ok(first >= 90);
+
+  // A turn that failed counts the time it ran.
+  fake.setMode("refused");
+  const refused = await sessions.runTurn(share(), "다시");
+  assert.equal(refused.code, "CLAUDE_RATE_LIMIT");
+  const second = sessions.workSeconds("share-1");
+  assert.ok(second >= first + 90, `${second} after ${first}`);
+
+  // A turn the Office does not live to finish: its time so far is in the state while it runs, beside the started mark.
+  fake.setMode("session-then-hang");
+  const abort = new AbortController();
+  const running = sessions.runTurn(share(), "이어서", abort.signal);
+  const until = Date.now() + 10000;
+  while (!(sessions.state("share-1").started && sessions.workSeconds("share-1") > second + 90) && Date.now() < until)
+    await new Promise((r) => setTimeout(r, 20));
+  const midway = sessions.state("share-1");
+  assert.equal(midway.started, true, "a save never undoes the started mark");
+  assert.ok(midway.workSeconds > second + 90, "kept while the turn still runs");
+  abort.abort();
+  assert.equal((await running).code, "CANCELLED");
+  const third = sessions.workSeconds("share-1");
+  assert.ok(third >= midway.workSeconds);
+
+  // A session folder from before T7: its sum is not known, and a turn does not make one up.
+  const old = JSON.parse(readFileSync(file, "utf8"));
+  delete old.workSeconds;
+  writeFileSync(file, JSON.stringify(old));
+  fake.setMode("talk");
+  assert.equal((await sessions.runTurn(share(), "계속")).ended, true);
+  assert.equal(sessions.workSeconds("share-1"), null);
+  assert.equal("workSeconds" in sessions.state("share-1"), false);
+
+  // The share started over (here, or on another Office first): a new session counts its own turns only.
+  assert.equal((await sessions.prepare({ ...share(), restarts: 1 })).workSeconds, 0);
+  const fresh = at;
+  assert.equal((await sessions.runTurn({ ...share(), restarts: 1 }, null)).ended, true);
+  assert.equal(sessions.workSeconds("share-1"), (at - fresh - 90_000) / 1000);
 });
 
 test("what an earlier turn of the share left running is removed before the next turn makes anything (R3)", async (t) => {

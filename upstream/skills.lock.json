@@ -76,14 +76,14 @@
     "split": {
       "role": "split",
       "origin": "pazmo-authored",
-      "ref": "pazmo-split@1.0.0",
+      "ref": "pazmo-split@1.1.0",
       "license": "PolyForm-Shield-1.0.0",
       "licensePath": "LICENSE",
       "source": "assets/roles/split.md",
       "files": [
         {
           "path": "assets/roles/split.md",
-          "digest": "475652553f3e9856f19c8e808f2d88edb68d0a04cbac5bd48aa705a489e8c99d"
+          "digest": "adf763d6bab769a1f79ffa024c9a787fdce1d578698296ea5b46392e9d0d9a92"
         }
       ]
     }

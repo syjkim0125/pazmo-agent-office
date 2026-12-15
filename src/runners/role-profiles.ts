@@ -20,7 +20,7 @@ const PROFILE_PATHS = (role: ProfileRole): string[] =>
   role === "split"
     ? ["assets/roles/split.md"]
     : [role === "pm" || role === "lead" ? "assets/roles/planning-common.md" : "assets/roles/common.md", `assets/roles/${role}.md`];
-const PROFILE_VERSION = (role: ProfileRole) => (role === "pm" || role === "lead" ? "1.1.0" : "1.0.0");
+const PROFILE_VERSION = (role: ProfileRole) => (role === "pm" || role === "lead" || role === "split" ? "1.1.0" : "1.0.0");
 
 // This registry and its files belong to the trusted installation, never the
 // worker project. Hashes detect packaging/drift, not a compromised controller.

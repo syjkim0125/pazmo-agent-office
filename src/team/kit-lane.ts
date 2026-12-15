@@ -61,7 +61,11 @@ export type KitPublish = {
 export type KitLaneConfig = {
   /** The ready repos with a plan link, in registration order. */
   lanes: () => KitLaneRepo[];
-  sessions: Pick<KitSessions, "prepare" | "runTurn" | "drop">;
+  /**
+   * `workSeconds` (tracker-records-kit-plans T7): the share's kit turn time on this Office, sent with its merge for the
+   * tracker's work log; absent or null: not sent.
+   */
+  sessions: Pick<KitSessions, "prepare" | "runTurn" | "drop"> & Partial<Pick<KitSessions, "workSeconds">>;
   publish: KitPublish;
   /** Whether a new job may start now (live, runners usable, no restart held, not stopping). */
   canStart: () => boolean;
@@ -386,6 +390,19 @@ export function createKitLane(c: KitLaneConfig): KitLane {
     }
   }
 
+  /**
+   * tracker-records-kit-plans T7 (E5): the run time of the share's kit turns on this Office, for its merged record.
+   * Whatever goes wrong reading it leaves it out: the merge is never held up for it.
+   */
+  function workOf(share: KitShareRecord): number | null {
+    try {
+      return c.sessions.workSeconds?.(share.shareId) ?? null;
+    } catch (error) {
+      log(`team: ${name(share)}: its work time could not be read (${describe(error)}); the merge goes without it`);
+      return null;
+    }
+  }
+
   /** The merge of an accepted share (D7): its push (again: the same commit is nothing to do), its PR, its merge. */
   async function merge(lane: KitLaneRepo, leaseId: string, share: KitShareRecord, signal: AbortSignal, pushed?: { branch: string; commit: string }) {
     let result: KitMergeResult;
@@ -402,7 +419,8 @@ export function createKitLane(c: KitLaneConfig): KitLane {
       else {
         try {
           const m = await c.publish.merge(share, lane, at, signal);
-          result = { kind: "merged", prUrl: m.prUrl, mergeCommit: m.mergeCommit };
+          const work = workOf(share);
+          result = { kind: "merged", prUrl: m.prUrl, mergeCommit: m.mergeCommit, ...(work === null ? {} : { workSeconds: work }) };
         } catch (error) {
           if (signal.aborted) return;
           // S3b: a refusal is a conflict only when a trial merge with the base branch now says so (E7, E8).
@@ -461,7 +479,7 @@ export function createKitLane(c: KitLaneConfig): KitLane {
     }
     if (heldBy(share.shareId, leaseId)) held.delete(share.shareId);
     if (result.kind === "merged") {
-      log(`team: ${name(share)}: merged into ${share.repo.baseBranch} (${result.prUrl})`);
+      log(`team: ${name(share)}: merged into ${share.repo.baseBranch} (${result.prUrl})${result.workSeconds === undefined ? "" : `; its kit turns ran ${result.workSeconds}s`}`);
       await c.sessions.drop(share.shareId).catch((e) => log(`team: ${name(share)}: its folder could not be removed (${describe(e)})`));
     } else log(`team: ${name(share)}: the merge failed (${result.reason.split("\n")[1] ?? result.reason}); it waits for the PL's retry`);
   }

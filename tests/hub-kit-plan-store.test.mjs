@@ -7,6 +7,7 @@ import { KitPlanBoard } from "../src/hub/kit-plan-store.ts";
 import { DONE_SHOWN_MS } from "../src/hub/story-store.ts";
 import { KIT_PLAN_CHANGED, KIT_PLAN_LIMITS, kitVerdictText } from "../src/hub/kit-plan-protocol.ts";
 import { repoSplitPacket } from "../src/runners/repo-split.ts";
+import { EXISTING_ISSUE_INVALID, EXISTING_ISSUE_OFF } from "../src/hub/tracker-protocol.ts";
 
 // The hubs these tests start never look for the kit on the network (hub-story-runs-on-kit D10).
 process.env.PAZMO_HUB_KIT_SOURCE = "off";
@@ -1798,4 +1799,104 @@ test("share-pool-distribution S3b: an earlier share of a plan fixing its conflic
   w.kitPlans.review(w.pl, be.share.shareId, 1, "accept", null);
   w.kitPlans.report(w.links.cBe, H, be.share.shareId, be.leaseId, 2, { stage: "accepted", message: "수락", commit: SHA2 });
   assert.equal(w.view(id).state, "done");
+});
+
+test("tracker-records-kit-plans T6: a Mac plan, started without 이대로 시작, keeps the AI's estimate on each share", () => {
+  const w = macWorld();
+  const id = w.start().planId;
+  w.split(id, [{ repoId: w.be, text: "발급 API", estimateMinutes: 240 }, { repoId: w.fe, text: "발급 버튼" }]);
+  assert.equal(w.view(id).state, "running");
+  assert.deepEqual(
+    w.db.prepare("SELECT repo_name,estimate_minutes FROM hub_kit_shares WHERE plan_id=? ORDER BY position").all(id).map((r) => [r.repo_name, r.estimate_minutes]),
+    [["app-be", 240], ["app-fe", null]],
+  );
+});
+
+// ---- tracker-records-kit-plans T8 (S3, E6): a plan attached to an existing tracker issue ----
+
+const TRACKER_IMAGE = `ghcr.io/team/tracker-mcp@sha256:${"a".repeat(64)}`;
+
+test("tracker-records-kit-plans T8, S3, E6: a plan from the web or the Mac keeps the existing issue it is attached to, only for a PL whose plans would have records; a key that is not one is refused", () => {
+  const w = macWorld();
+  const tracker = w.board.tracker;
+  const web = (o = {}) => w.kitPlans.createPlan(w.pl, w.input({ title: "웹 기획", ...o })).planId;
+  const off = { code: "INVALID", status: 400, message: EXISTING_ISSUE_OFF };
+  const bad = { code: "INVALID", status: 400, message: EXISTING_ISSUE_INVALID };
+  // Unchanged: no issue is a plan as before, on a Hub without a server or for a PL who has 작업 기록 off.
+  assert.equal(w.view(web()).trackerIssue, null);
+  assert.equal(w.view(web({ trackerIssue: "" })).trackerIssue, null, "the web's empty field is none");
+  assert.equal(w.view(w.start({ trackerIssue: null }).planId).trackerIssue, null);
+  // An issue is refused while the plan would have no records: no server, then the PL's 작업 기록 off.
+  assert.throws(() => web({ trackerIssue: "EEVEE-77" }), off);
+  tracker.save(w.admin, { server: TRACKER_IMAGE, settings: "", tokenName: "JIRA_PERSONAL_TOKEN", guides: { [w.projectId]: "안내" } });
+  assert.throws(() => web({ trackerIssue: "EEVEE-77" }), off);
+  assert.throws(() => w.start({ trackerIssue: "EEVEE-77" }), off);
+  tracker.setRecords(w.pl, true);
+  const plans = w.plans();
+  // Tracker-neutral shapes: letters, digits, - and _, up to 100; never a space, an address, markup or another script.
+  for (const key of ["EEVEE 77", "https://jira.example.com/browse/EEVEE-77", "<b>EEVEE-77</b>", "가-77", "-77", "EEVEE#77", "A".repeat(101), 77, {}])
+    assert.throws(() => web({ trackerIssue: key }), bad, String(key));
+  assert.throws(() => w.start({ trackerIssue: "EEVEE 77" }), bad);
+  assert.equal(w.plans(), plans, "no refusal left a plan");
+
+  // The web: the key trimmed, kept on the plan and said in its created event.
+  const id = web({ trackerIssue: " EEVEE-77 " });
+  assert.equal(w.view(id).trackerIssue, "EEVEE-77");
+  assert.equal(w.view(id, w.b).trackerIssue, "EEVEE-77", "every member sees it");
+  assert.deepEqual(JSON.parse(w.events(id)[0].detail), { direct: false, kitVersion: K1.version, kitCommit: K1.commit, source: "web", trackerIssue: "EEVEE-77" });
+  for (const key of ["ENG-3", "77", "my_proj-12", "0f1e2d3c4b5a69788796a5b4c3d2e1f0", "A".repeat(100)]) assert.equal(w.view(web({ trackerIssue: key })).trackerIssue, key);
+
+  // The Mac ("EEVEE-77에 붙여서 허브에 올려줘"): the issue is part of the request, so a resend answers the same plan and
+  // the same words with another issue, or none, are another plan.
+  const mac = w.start({ trackerIssue: "EEVEE-77" });
+  assert.equal(mac.already, false);
+  assert.equal(w.view(mac.planId).trackerIssue, "EEVEE-77");
+  assert.deepEqual(JSON.parse(w.events(mac.planId)[0].detail), { direct: false, kitVersion: K1.version, kitCommit: K1.commit, source: "mac", mac: MAC_NAME, trackerIssue: "EEVEE-77" });
+  assert.deepEqual(w.start({ trackerIssue: "EEVEE-77" }), { ...mac, already: true });
+  const other = w.start({ trackerIssue: "EEVEE-78" });
+  const none = w.start();
+  assert.equal(new Set([mac.planId, other.planId, none.planId]).size, 3);
+  assert.equal(w.view(none.planId).trackerIssue, null);
+  assert.deepEqual(w.start(), { ...none, already: true }, "a request without an issue keys as before");
+
+
+  // A Mac plan starts at its split: its start record attaches the Tasks under the issue (T3, T4 make no Story then).
+  const r = macWorld();
+  r.board.tracker.save(r.admin, { server: TRACKER_IMAGE, settings: "", tokenName: "JIRA_PERSONAL_TOKEN", guides: { [r.projectId]: "안내" } });
+  r.board.tracker.setRecords(r.pl, true);
+  const attached = r.start({ trackerIssue: "EEVEE-77" }).planId;
+  r.split(attached);
+  const lease = r.kitPlans.recordNext(r.links.plBe, H);
+  assert.deepEqual([lease.event.kind, lease.event.planId, lease.event.existingIssue], ["plan_started", attached, "EEVEE-77"]);
+  const tasks = r.view(attached).shares.map((s, i) => ({ shareId: s.id, key: `EEVEE-${80 + i}` }));
+  r.kitPlans.recordResult(r.links.plBe, H, lease.recordId, lease.leaseId, { kind: "done", story: "EEVEE-77", tasks, issues: tasks.map((t) => t.key), skipped: [] });
+  assert.equal(r.view(attached).tracker.story, "EEVEE-77");
+});
+
+test("tracker-records-kit-plans T8: link API: projects say whether a plan may attach to an existing issue now; kit-plan-start takes trackerIssue", async (t) => {
+  const kit = { now: K1, current: () => kit.now };
+  let kitPlans;
+  const hub = await startTestHub(t, { kitPlans: (db, board, clock) => (kitPlans = new KitPlanBoard(db, board, kit, clock)) });
+  const { store, board } = hub;
+  const admin = store.acceptInvite(store.bootstrapAdmin(), "mac").member;
+  const pl = store.acceptInvite(store.createInvite(admin, "PL"), "PL").member;
+  const be = store.addRepo(admin, "app-be", "git@github.example.com:team/app-be.git");
+  store.addOwner(admin, be, pl.id);
+  const { projectId } = board.createProject({ member: pl }, "쿠폰 개편", [{ repoId: be, baseBranch: "main" }]);
+  const token = pairMac(store, pl, MAC_NAME).token(be);
+  const listed = async () => (await hub.api("GET", "/api/link/story/projects", { token, protocol: "3" })).json.projects.map((p) => [p.name, p.canPlan, p.trackerIssue]);
+  const start = (o) => hub.api("POST", "/api/link/story/kit-plan-start", { token, protocol: "3", body: { projectId, title: "쿠폰 발급", intent: "발급", direct: false, ...o } });
+
+  assert.deepEqual(await listed(), [["쿠폰 개편", true, false]]);
+  const refused = await start({ trackerIssue: "EEVEE-77" });
+  assert.deepEqual([refused.status, refused.json], [400, { error: "INVALID", message: EXISTING_ISSUE_OFF }]);
+  board.tracker.save(admin, { server: TRACKER_IMAGE, settings: "", tokenName: "JIRA_PERSONAL_TOKEN", guides: {} });
+  board.tracker.setRecords(pl, true);
+  assert.deepEqual(await listed(), [["쿠폰 개편", true, true]]);
+  const bad = await start({ trackerIssue: "EEVEE 77" });
+  assert.deepEqual([bad.status, bad.json], [400, { error: "INVALID", message: EXISTING_ISSUE_INVALID }]);
+  const res = await start({ trackerIssue: "EEVEE-77" });
+  assert.equal(res.status, 200, res.text);
+  assert.deepEqual(res.json, { planId: res.json.planId, title: "쿠폰 발급", already: false, path: `/plans/${res.json.planId}` });
+  assert.equal(kitPlans.plan({ member: pl }, res.json.planId).trackerIssue, "EEVEE-77");
 });

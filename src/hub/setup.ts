@@ -22,7 +22,7 @@ export type SetupFacts = {
   install?: string | null;
 };
 export type SetupRowState = "pass" | "wait" | "checking";
-export type SetupRow = { key: "mac" | "office" | "runners" | "repos"; label: string; state: SetupRowState; text: string; command?: string };
+export type SetupRow = { key: "mac" | "office" | "runners" | "repos" | "tracker"; label: string; state: SetupRowState; text: string; command?: string };
 export type SetupView = {
   rows: SetupRow[];
   /** All four rows pass now. */
@@ -33,6 +33,11 @@ export type SetupView = {
   verified: boolean;
   /** The member may use the hub: exempt, verified, or ready now. */
   passed: boolean;
+  /**
+   * tracker-records-kit-plans S6, E2: the fifth row 작업 기록 연결됨, only on a hub with a tracker MCP server. It is shown
+   * beside the four and never counts in `ready` or `passed` (D18): the hub opens without a tracker token.
+   */
+  tracker?: SetupRow | null;
 };
 
 /** A limited heartbeat's detail: the runners and why (docs/stories/office-in-container.md D8). The team Office in its
@@ -107,4 +112,31 @@ export function setupRows(f: SetupFacts): SetupRow[] {
           ? { key: "repos", label: "담당 레포 연결됨", state: "pass", text: `담당 레포 연결됨(${names(f.repos)})` }
           : { key: "repos", label: "담당 레포 연결됨", state: "wait", text: `아직 연결되지 않은 레포: ${names(missing)}. Office가 레포를 내려받는 중이면 곧 바뀝니다.` };
   return [macRow, officeRow, runnersRow, reposRow];
+}
+
+/** The Mac command that puts a member's tracker token in their Office (tracker-store TRACKER_LOGIN; kept here so the
+ * setup rows import nothing of the store). */
+export const TRACKER_LOGIN_COMMAND = "~/.pazmo/bin/pazmo-office tracker login";
+/** What the Hub last heard of the member's tracker token from their Office (tracker-store `token`). */
+export type SetupTrackerToken = { state: "unknown" | "ok" | "refused" | "missing"; user: string | null };
+
+/**
+ * tracker-records-kit-plans S6, E2 (T5): the row 작업 기록 연결됨, for a hub with a tracker MCP server, after the four
+ * rows it is shown with. It says what the member's Office last found of its token (the Office checks it at `tracker
+ * login`, when the hub's tracker settings change and every few hours), whatever the Office's state now: the token
+ * stays in the Office's data. Until an Office has said, it waits on the Mac and the Office as a later row does.
+ */
+export function trackerRow(token: SetupTrackerToken, rows: SetupRow[]): SetupRow {
+  const label = "작업 기록 연결됨";
+  const key = "tracker" as const;
+  if (token.state === "ok") return { key, label, state: "pass", text: `${label}: ${token.user ?? ""}`.trimEnd() };
+  if (token.state === "refused")
+    return { key, label, state: "wait", text: "트래커가 이 토큰을 받지 않습니다. 다시 넣으세요.", command: TRACKER_LOGIN_COMMAND };
+  if (token.state === "missing")
+    return { key, label, state: "wait", text: "이 Mac의 Office에 트래커 토큰이 없습니다. 넣으세요.", command: TRACKER_LOGIN_COMMAND };
+  const mac = rows.find((r) => r.key === "mac");
+  const office = rows.find((r) => r.key === "office");
+  if (mac?.state !== "pass") return { key, label, state: "wait", text: "Mac을 연결하면 확인합니다." };
+  if (office?.state === "pass") return { key, label, state: "checking", text: "Office가 트래커 토큰을 확인하는 중입니다." };
+  return { key, label, state: office?.state === "checking" ? "checking" : "wait", text: "Office가 켜지면 확인합니다." };
 }

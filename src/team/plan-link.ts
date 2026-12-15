@@ -4,6 +4,7 @@ import { KIT_PLAN_LIMITS } from "../hub/kit-plan-protocol.ts";
 import type { KitMergeResult, KitProgressStage, KitShareLease, KitShareReport, KitShareRecord, KitSplitLease, KitSplitResult, KitWaitingOn } from "../hub/kit-plan-protocol.ts";
 import { PLAN_LIMITS } from "../hub/plan-protocol.ts";
 import type { PlanLease, PlanResult } from "../hub/plan-protocol.ts";
+import type { KitRecordLease, KitRecordResult } from "../hub/tracker-protocol.ts";
 import { withOfficeLine } from "./office-version.ts";
 import { HUB_STORY_PROTOCOL, type GraphInput, type VerifyCheck } from "../hub/story-protocol.ts";
 import type { StoryView } from "../hub/story-store.ts";
@@ -66,6 +67,13 @@ export type PlanLink = {
   kitShareMerged(shareId: string, leaseId: string, r: KitMergeResult): Promise<{ fixing: boolean }>;
   /** An accepted kit's files by commit (D12): up to 20 MB of files, base64 in JSON. */
   kitFiles(commit: string): Promise<unknown>;
+  /**
+   * tracker-records-kit-plans T4: the next tracker record this link's member owes, leased to this Office instance, or
+   * null when none is due. Asking again while one is leased returns it.
+   */
+  kitRecordNext(): Promise<KitRecordLease | null>;
+  /** What the recording run made of it; the lease ends. Answers the record's state now. */
+  kitRecordResult(recordId: string, leaseId: string, r: KitRecordResult): Promise<{ state: string }>;
 };
 
 /** A share record grows with its conversation (each message up to 128 KiB) and the kit's files reach 20 MB as base64:
@@ -116,6 +124,24 @@ function shareLeaseOf(lease: unknown): KitShareLease | null {
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
+const RECORD_KINDS = ["plan_started", "share_taken", "share_merged", "plan_done"];
+/** A record lease of the documented shape; the recording run checks the event's fields itself (`eventProblem`). */
+function recordLeaseOf(lease: unknown): KitRecordLease | null {
+  if (!isObject(lease) || typeof lease.leaseId !== "string" || typeof lease.recordId !== "string" || typeof lease.projectId !== "string") return null;
+  const e = lease.event;
+  const server = lease.server;
+  const ok =
+    isObject(e) &&
+    RECORD_KINDS.includes(e.kind as string) &&
+    isObject(server) &&
+    (server.kind === "image" || server.kind === "url") &&
+    typeof server.ref === "string" &&
+    Array.isArray(server.settings) &&
+    server.settings.every((x) => isObject(x) && typeof x.name === "string" && typeof x.value === "string") &&
+    (server.tokenName === null || typeof server.tokenName === "string") &&
+    (lease.guide === null || typeof lease.guide === "string");
+  return ok ? (lease as KitRecordLease) : null;
+}
 /** A reply that is not the documented shape is never trusted: a lease's fields drive the plan step. */
 const badResponse = (): never => {
   throw Object.assign(new Error("HUB_BAD_RESPONSE"), { code: "HUB_BAD_RESPONSE" });
@@ -225,6 +251,15 @@ export function planLink(
     async kitFiles(commit) {
       if (!/^[0-9a-f]{40}$/.test(commit)) throw Object.assign(new Error("KIT_INVALID"), { code: "KIT_INVALID" });
       return send("GET", `kit-files?commit=${commit}`, undefined, KIT_FILES_MAX_BYTES);
+    },
+    async kitRecordNext() {
+      const reply = await send("POST", "kit-record-next", { holder });
+      if (isObject(reply) && reply.lease === null) return null;
+      return recordLeaseOf(isObject(reply) ? reply.lease : undefined) ?? badResponse();
+    },
+    async kitRecordResult(recordId, leaseId, r) {
+      const reply = await send("POST", "kit-record-result", { holder, recordId, leaseId, result: r });
+      return isObject(reply) && typeof reply.state === "string" ? { state: reply.state } : badResponse();
     },
     async story(storyId) {
       const reply = await send("GET", `story?id=${encodeURIComponent(storyId)}`);

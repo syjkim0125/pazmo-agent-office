@@ -730,3 +730,28 @@ test("the default macCall trusts the system roots and speaks protocol 4 with the
   const untrusted = await repoCountInChild({ hub: h.url, macToken: paired.macToken });
   assert.deepEqual(untrusted, { ok: false, code: "HUB_TLS_UNTRUSTED", status: null });
 });
+
+test("tracker-records-kit-plans T5: macClient reads the Hub's tracker server and tells the token state with the Mac token, never a token; setup takes the 작업 기록 연결됨 row apart from the four", async () => {
+  const SERVER = { kind: "image", ref: `ghcr.io/team/tracker-mcp@sha256:${"a".repeat(64)}`, settings: [{ name: "JIRA_URL", value: "https://jira.example.com" }], tokenName: "JIRA_PERSONAL_TOKEN" };
+  const calls = [];
+  const answer = { "/api/mac/tracker": { server: SERVER }, "/api/mac/tracker-token": { ok: true } };
+  const client = macClient(link(), async (target, method, path, body) => (calls.push({ method, path, body }), answer[path]));
+  assert.deepEqual(await client.trackerServer(), SERVER);
+  await client.reportTrackerToken({ state: "ok", user: "alice" });
+  await client.reportTrackerToken({ state: "missing" });
+  assert.deepEqual(calls, [
+    { method: "GET", path: "/api/mac/tracker", body: undefined },
+    { method: "POST", path: "/api/mac/tracker-token", body: { state: "ok", user: "alice" } },
+    { method: "POST", path: "/api/mac/tracker-token", body: { state: "missing", user: null } },
+  ]);
+  assert.equal(await macClient(link(), async () => ({ server: null })).trackerServer(), null);
+  for (const bad of [null, {}, { server: { ...SERVER, kind: "jar" } }, { server: { ...SERVER, ref: "" } }, { server: { ...SERVER, settings: [{ name: "BAD NAME", value: "x" }] } }, { server: { ...SERVER, tokenName: "a b" } }])
+    await assert.rejects(macClient(link(), async () => bad).trackerServer(), (e) => e.code === "HUB_BAD_RESPONSE", JSON.stringify(bad));
+  await assert.rejects(macClient(link(), async () => ({})).reportTrackerToken({ state: "refused" }), { code: "HUB_BAD_RESPONSE" });
+
+  const ROW = { key: "mac", label: "Mac 연결됨", state: "pass", text: "Mac 연결됨: Mac" };
+  const TRACKER = { key: "tracker", label: "작업 기록 연결됨", state: "wait", text: "트래커가 이 토큰을 받지 않습니다. 다시 넣으세요.", command: "~/.pazmo/bin/pazmo-office tracker login" };
+  assert.deepEqual(await macClient(link(), async () => ({ rows: [ROW], ready: false, version: null, tracker: TRACKER })).setup(), { rows: [ROW], ready: false, version: null, tracker: TRACKER });
+  for (const bad of [{ rows: [ROW, TRACKER], ready: false, version: null }, { rows: [ROW], ready: false, version: null, tracker: ROW }])
+    await assert.rejects(macClient(link(), async () => bad).setup(), { code: "HUB_BAD_RESPONSE" }, JSON.stringify(bad));
+});

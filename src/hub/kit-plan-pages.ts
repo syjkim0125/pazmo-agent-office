@@ -7,13 +7,16 @@
  * an older tab changes nothing.
  */
 import { ago, csrfField, esc, info, layout, lns, say, teamShortDay, teamTime, tonePill, type Chrome, type Tone } from "./pages.ts";
-import { KIT_NO_OWNER, KIT_PLAN_LIMITS as L, kitHandoverText, kitWa, type KitMessageKind, type KitPlanState, type KitShareStage } from "./kit-plan-protocol.ts";
+import { KIT_NO_OWNER, KIT_PLAN_LIMITS as L, isKitEstimate, kitEstimateText, kitHandoverText, kitWa, type KitMessageKind, type KitPlanState, type KitShareStage } from "./kit-plan-protocol.ts";
 import type { KitChoice, KitExecutor, KitPlanCard, KitPlanView, KitPool, KitPoolWait, KitShareView, KitShownMessage } from "./kit-plan-store.ts";
 import type { MacBadge, Member } from "./store.ts";
 import type { ProjectView } from "./story-store.ts";
 import { PLAN_LIMITS } from "./plan-protocol.ts";
 import { kitLines, stepsList } from "./plan-pages.ts";
 import type { KitLine } from "./kit.ts";
+import type { KitRecordView } from "./kit-tracker-records.ts";
+import { trackerIssueHref } from "./tracker-store.ts";
+import { KIT_RECORD_NO_STORY, kitPlanRecordOffText, kitRecordFailedText, kitRecordOffText, kitWorkTime } from "./tracker-protocol.ts";
 
 /** The steps of a kit plan: the PL's words, the repo split, the shares one by one, every share accepted. */
 const KIT_STEPS = ["하고 싶은 일", "레포 나누기", "레포별 kit 진행", "모두 수락"] as const;
@@ -200,25 +203,59 @@ const verbatim = (text: string) => `<div class="kittext">${esc(text)}</div>`;
 const alertLine = (error?: string) => (error ? `<p class="alert" role="alert">${say(error)}</p>` : "");
 
 /**
+ * tracker-records-kit-plans T4: a tracker record's line on the plan page (E4, E5, E7, E8): 기록 전, 기록됨 with what and
+ * when, 기록하지 못했습니다 with the reason, or why it was not made. `what` names the event (맡음, 머지, 완료); `plan`: the
+ * plan's own record, whose H4 line names the PL.
+ */
+export function kitRecordLine(r: KitRecordView, what: string, plan = false): string {
+  switch (r.state) {
+    case "pending":
+      return `기록 전: ${what}`;
+    case "failed":
+      return kitRecordFailedText(r.reason ?? "", r.retrying);
+    case "skipped":
+      return r.code === "no_story" ? KIT_RECORD_NO_STORY : plan ? kitPlanRecordOffText(r.member.name) : kitRecordOffText(r.member.name);
+    case "done":
+      return r.kind === "share_merged" && r.workSeconds !== null
+        ? `기록됨: ${what} · 작업 시간 ${kitWorkTime(r.workSeconds)}`
+        : `기록됨: ${what} · ${teamTime(r.at)}`;
+  }
+}
+
+/**
+ * tracker-records-kit-plans T8 (S3, E6): the optional 기존 트래커 이슈 field of 새 Story, after the existing fields.
+ * Shown while a plan started now would have records (`asksIssue`: the PL's 작업 기록 on, a tracker server on the Hub),
+ * and after a refused send that carried a value, so what was typed is never lost.
+ */
+const trackerIssueField = (value: string) =>
+  `<label for="tracker-issue">기존 트래커 이슈 <span class="muted">(선택)</span></label><p class="muted hint" id="tracker-issue-hint">${esc("적으면 트래커에 새 Story를 만들지 않고, 이 이슈 아래에 레포 몫마다 Task를 붙입니다. 비워 두면 새 Story를 만듭니다.")}</p><input id="tracker-issue" name="tracker_issue" maxlength="100" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="예: EEVEE-77" aria-describedby="tracker-issue-hint" value="${esc(value)}">`;
+
+/**
  * The new Story page of a Hub with kit plans (E1, D6): the kit line, the title, what the PL wants and the 직접 수행
- * switch, off unless the PL turned it on before a refused send. No risk choice: the kit sizes the work.
+ * switch, off unless the PL turned it on before a refused send. No risk choice: the kit sizes the work. `asksIssue`:
+ * the 기존 트래커 이슈 field (tracker-records-kit-plans T8).
  */
 export function newKitStoryPage(
   me: Member,
   csrf: string,
   project: ProjectView,
   chrome: Chrome,
-  o: { error?: string; values?: { title: string; intent: string; direct: boolean }; kit?: KitLine } = {},
+  o: { error?: string; values?: { title: string; intent: string; direct: boolean; trackerIssue?: string }; kit?: KitLine; asksIssue?: boolean } = {},
 ): string {
   const v = o.values ?? { title: "", intent: "", direct: false };
+  const issue = v.trackerIssue ?? "";
+  const issueField = o.asksIssue || issue.trim() ? trackerIssueField(issue) : "";
   const repos = project.repos.map((r) => `${esc(r.name)} (${esc(r.baseBranch)})`).join(", ");
   // The newline after <textarea> is dropped by the parser, so a typed text that starts with one keeps it.
-  const form = `<form method="post" action="/projects/${esc(project.id)}/plans">${csrfField(csrf)}<label>제목 <span class="muted">(${PLAN_LIMITS.titleMax}자까지)</span><input name="title" required maxlength="${PLAN_LIMITS.titleMax}" value="${esc(v.title)}"></label><label for="intent">하고 싶은 일</label><p class="muted hint"><span id="intent-hint">평소 말로 적으세요.</span>${info("info-plan", "하고 싶은 일 설명", "기획 문서를 붙여 넣어도 됩니다. 64KB, 한글 약 2만 자까지 적을 수 있습니다.")}</p><textarea id="intent" name="intent" rows="14" required aria-describedby="intent-hint" placeholder="예: 쿠폰이 만료되기 전에 회원에게 알림을 보내고 싶어요.">\n${esc(v.intent)}</textarea><div class="switchrow"><label><input type="checkbox" role="switch" name="direct" value="on" aria-describedby="direct-hint"${v.direct ? " checked" : ""}> 직접 수행</label><p class="muted hint" id="direct-hint">${esc(DIRECT_HINT)}</p></div><p>${lns("<b>다음에 일어나는 일</b> 내 Office의 AI가 레포를 읽고 레포 나누기를 제안합니다.", "확인하고 [이대로 시작]을 누르면 레포마다 kit 세션이 차례로 돕니다.", "그동안 이 화면을 닫아도 됩니다.")}</p><div class="row"><button>기획 시작</button></div></form>`;
+  const form = `<form method="post" action="/projects/${esc(project.id)}/plans">${csrfField(csrf)}<label>제목 <span class="muted">(${PLAN_LIMITS.titleMax}자까지)</span><input name="title" required maxlength="${PLAN_LIMITS.titleMax}" value="${esc(v.title)}"></label><label for="intent">하고 싶은 일</label><p class="muted hint"><span id="intent-hint">평소 말로 적으세요.</span>${info("info-plan", "하고 싶은 일 설명", "기획 문서를 붙여 넣어도 됩니다. 64KB, 한글 약 2만 자까지 적을 수 있습니다.")}</p><textarea id="intent" name="intent" rows="14" required aria-describedby="intent-hint" placeholder="예: 쿠폰이 만료되기 전에 회원에게 알림을 보내고 싶어요.">\n${esc(v.intent)}</textarea><div class="switchrow"><label><input type="checkbox" role="switch" name="direct" value="on" aria-describedby="direct-hint"${v.direct ? " checked" : ""}> 직접 수행</label><p class="muted hint" id="direct-hint">${esc(DIRECT_HINT)}</p></div>${issueField}<p>${lns("<b>다음에 일어나는 일</b> 내 Office의 AI가 레포를 읽고 레포 나누기를 제안합니다.", "확인하고 [이대로 시작]을 누르면 레포마다 kit 세션이 차례로 돕니다.", "그동안 이 화면을 닫아도 됩니다.")}</p><div class="row"><button>기획 시작</button></div></form>`;
   return layout("새 Story", me, `<section><p class="muted"><a href="/board">${esc(project.name)}</a> · 레포: ${repos}</p><h1>새 Story</h1>${stepsList(KIT_STEPS, 0)}${o.kit ? kitLines(o.kit) : ""}${alertLine(o.error)}${form}</section>`, chrome);
 }
 
-/** A row of the split form: a repo of the project, whether it is in, its one line and its place. */
-export type KitSplitRow = { repoId: string; on: boolean; text: string; order: number };
+/**
+ * A row of the split form: a repo of the project, whether it is in, its one line, its place and its 예상 시간 as typed
+ * (T6; shown only when the plan asks for it).
+ */
+export type KitSplitRow = { repoId: string; on: boolean; text: string; order: number; estimate: string };
 /** What the PL typed, put back after a refused send: an answer or a final review note of a share, or the split. */
 export type KitKept = { shareId?: string; answer?: string; note?: string; split?: KitSplitRow[] };
 
@@ -232,7 +269,7 @@ export function kitPlanPage(
   me: Member,
   csrf: string,
   v: KitPlanView,
-  o: { macs: Map<string, MacBadge>; unreached: Set<string>; changed: boolean; error?: string; kept?: KitKept },
+  o: { macs: Map<string, MacBadge>; unreached: Set<string>; changed: boolean; error?: string; kept?: KitKept; issueUrl?: string },
   chrome: Chrome,
 ): string {
   const base = `/plans/${v.id}`;
@@ -281,7 +318,30 @@ export function kitPlanPage(
       stateText = "취소됐습니다.";
       break;
   }
-  const head = `<section class="head"><p class="muted"><a href="/board">${esc(v.project.name)}</a> · 새 Story</p><h1>${esc(v.title)}</h1><p class="muted wrap">PL ${esc(v.pl.name)} · kit ${esc(v.kit.version)}${v.direct ? " · 직접 수행" : ""}${v.macName === null ? "" : ` · Mac ${esc(v.macName)}의 claude에서 시작`}</p>${stepsList(KIT_STEPS, step)}<p>${tonePill(planTone(v), kitPlanStateLabel(v.state, v.leased))} ${say(stateText)}</p>${macLine ? `<p>${say(macLine)}</p>` : ""}${alertLine(o.error)}<p class="muted"><a class="refresh" href="${esc(base)}">새로 고침</a><span class="live-note">저절로 업데이트</span></p></section>`;
+  // S1, E3, E6: the Story's key, or how its record stands; none for a plan without records (E7). A key links to its
+  // issue through the admin's 이슈 주소 (H9), the key URL-encoded; with none it is bold text (D12).
+  // T8 (S3, E6): a plan attached to an existing issue names it from the start, its start record's line beside it until
+  // the Tasks are under it; before 이대로 시작, while the plan would have records, what 이대로 시작 will do with it.
+  const t = v.tracker;
+  const issue = v.trackerIssue;
+  const keyOf = (key: string): string => {
+    const href = trackerIssueHref(o.issueUrl ?? "", key);
+    return href ? `<a href="${esc(href)}" rel="noopener noreferrer">${esc(key)}</a>` : `<b>${esc(key)}</b>`;
+  };
+  const storyLine = (key: string, more: string) => `<p class="wrap">트래커: ${keyOf(key)}${more ? ` · ${esc(more)}` : ""}</p>`;
+  const planTracker = t
+    ? [
+        t.story !== null
+          ? storyLine(t.story, "")
+          : issue !== null
+            ? storyLine(issue, kitRecordLine(t.started, "기획 시작", true))
+            : `<p class="wrap">트래커: ${esc(kitRecordLine(t.started, "기획 시작", true))}</p>`,
+        t.done && t.done.state !== "pending" ? `<p class="wrap">${esc(kitRecordLine(t.done, "완료", true))}</p>` : "",
+      ].join("")
+    : issue !== null && v.asksEstimate && (v.state === "splitting" || v.state === "proposed")
+      ? storyLine(issue, "이대로 시작하면 새 Story 없이 이 이슈 아래에 레포 몫마다 Task를 붙입니다.")
+      : "";
+  const head = `<section class="head"><p class="muted"><a href="/board">${esc(v.project.name)}</a> · 새 Story</p><h1>${esc(v.title)}</h1><p class="muted wrap">PL ${esc(v.pl.name)} · kit ${esc(v.kit.version)}${v.direct ? " · 직접 수행" : ""}${v.macName === null ? "" : ` · Mac ${esc(v.macName)}의 claude에서 시작`}</p>${stepsList(KIT_STEPS, step)}<p>${tonePill(planTone(v), kitPlanStateLabel(v.state, v.leased))} ${say(stateText)}</p>${macLine ? `<p>${say(macLine)}</p>` : ""}${planTracker}${alertLine(o.error)}<p class="muted"><a class="refresh" href="${esc(base)}">새로 고침</a><span class="live-note">저절로 업데이트</span></p></section>`;
 
   // ---- The repo split: Office work, its failure, the proposal to confirm.
   const choiceOf = new Map(v.choices.map((c) => [c.repo.id, c]));
@@ -302,18 +362,31 @@ export function kitPlanPage(
       const rows: KitSplitRow[] =
         kept.split ??
         [
-          ...proposal.map((p, i) => ({ repoId: p.repoId, on: true, text: p.text, order: i + 1 })),
-          ...v.choices.filter((c) => !inProposal.has(c.repo.id)).map((c, i) => ({ repoId: c.repo.id, on: false, text: "", order: proposal.length + i + 1 })),
+          ...proposal.map((p, i) => ({
+            repoId: p.repoId,
+            on: true,
+            text: p.text,
+            order: i + 1,
+            estimate: isKitEstimate(p.estimateMinutes) ? kitEstimateText(p.estimateMinutes) : "",
+          })),
+          ...v.choices
+            .filter((c) => !inProposal.has(c.repo.id))
+            .map((c, i) => ({ repoId: c.repo.id, on: false, text: "", order: proposal.length + i + 1, estimate: "" })),
         ];
       placed ||= !!kept.split;
       const n = rows.length;
+      // T6, E3: the share's 예상 시간 for the tracker's Task, only for a plan that will have records.
+      const estimate = (c: KitChoice, r: KitSplitRow) =>
+        v.asksEstimate
+          ? `<label>예상 시간 <span class="muted">(예: 4시간, 90분, 1시간 30분)</span><input name="estimate-${esc(c.repo.id)}" maxlength="20" value="${esc(r.estimate)}"></label>`
+          : "";
       const row = (r: KitSplitRow) => {
         const c = choiceOf.get(r.repoId);
         if (!c) return "";
         const options = Array.from({ length: n }, (_, i) => `<option value="${i + 1}"${r.order === i + 1 ? " selected" : ""}>${i + 1}</option>`).join("");
-        return `<fieldset class="splitrow"><legend>${esc(c.repo.name)}</legend><input type="hidden" name="row" value="${esc(c.repo.id)}"><div class="row"><label><input type="checkbox" name="repo" value="${esc(c.repo.id)}"${r.on ? " checked" : ""}> 이 레포 넣기</label><label class="order">순서 <select name="order-${esc(c.repo.id)}">${options}</select></label></div><label>이 레포에서 할 몫 <span class="muted">(${L.shareTextMax}자까지 한 줄)</span><input name="text-${esc(c.repo.id)}" maxlength="${L.shareTextMax}" value="${esc(r.text)}"></label><p class="muted wrap">실행 Office: ${esc(executorText(c.executor, c.pool, v.direct))}${inProposal.has(c.repo.id) ? "" : " · AI 제안에 없던 레포"}</p>${splitMac(c)}</fieldset>`;
+        return `<fieldset class="splitrow"><legend>${esc(c.repo.name)}</legend><input type="hidden" name="row" value="${esc(c.repo.id)}"><div class="row"><label><input type="checkbox" name="repo" value="${esc(c.repo.id)}"${r.on ? " checked" : ""}> 이 레포 넣기</label><label class="order">순서 <select name="order-${esc(c.repo.id)}">${options}</select></label></div><label>이 레포에서 할 몫 <span class="muted">(${L.shareTextMax}자까지 한 줄)</span><input name="text-${esc(c.repo.id)}" maxlength="${L.shareTextMax}" value="${esc(r.text)}"></label>${estimate(c, r)}<p class="muted wrap">실행 Office: ${esc(executorText(c.executor, c.pool, v.direct))}${inProposal.has(c.repo.id) ? "" : " · AI 제안에 없던 레포"}</p>${splitMac(c)}</fieldset>`;
       };
-      split = `<section class="decide" aria-labelledby="split"><h2 id="split">레포 나누기</h2><p class="do">레포 나누기 확인</p><p>${say("AI가 제안한 레포와 순서입니다. 넣을 레포를 고르고, 레포마다 할 몫을 한 줄로 적고, 순서를 정하세요. 순서대로 한 레포씩 kit 세션이 돌고, 다음 레포는 앞 레포의 수락된 결과를 봅니다.")}</p>${planForm("confirm", `${rows.map(row).join("")}<div class="row"><button>이대로 시작</button></div>`)}</section>`;
+      split = `<section class="decide" aria-labelledby="split"><h2 id="split">레포 나누기</h2><p class="do">레포 나누기 확인</p><p>${say("AI가 제안한 레포와 순서입니다. 넣을 레포를 고르고, 레포마다 할 몫을 한 줄로 적고, 순서를 정하세요. 순서대로 한 레포씩 kit 세션이 돌고, 다음 레포는 앞 레포의 수락된 결과를 봅니다.")}</p>${v.asksEstimate ? `<p>${say("예상 시간은 AI가 제안한 값입니다. 고친 값이 트래커의 Task에 남습니다.")}</p>` : ""}${planForm("confirm", `${rows.map(row).join("")}<div class="row"><button>이대로 시작</button></div>`)}</section>`;
     } else {
       const items = proposal.map((p) => {
         const c = choiceOf.get(p.repoId)!;
@@ -389,6 +462,16 @@ export function kitPlanPage(
     }
     return `${fixing}${lines.map((l) => `<p>${say(l)}</p>`).join("")}${behind}${off}`;
   };
+  /** S1, E4, E5, E7, E8: the share's Task key and its records' lines; the same line once (E7's for both records). */
+  const shareTracker = (s: KitShareView): string => {
+    const r = v.tracker?.shares[s.id];
+    if (!r) return "";
+    const lines = [
+      r.task !== null ? `트래커: ${keyOf(r.task)}` : "",
+      ...[...new Set([r.taken ? kitRecordLine(r.taken, "맡음") : "", r.merged ? kitRecordLine(r.merged, "머지") : ""].filter(Boolean))].map(esc),
+    ].filter(Boolean);
+    return lines.length ? `<div class="kittracker">${lines.map((l) => `<p class="wrap">${l}</p>`).join("")}</div>` : "";
+  };
   const shareBox = (s: KitShareView): string => {
     const head = `<div class="kithead"><h3 id="share-${esc(s.id)}">${s.position}. ${esc(s.repo.name)}</h3><p>${stagePill(s, v.isPl)}</p><p class="muted wrap">실행 Office: ${esc(executorText(s.executor, s.pool, v.direct))}</p></div>${verbatim(s.text)}`;
     const asks = s.actions.send || s.actions.approve || s.actions.review;
@@ -452,7 +535,7 @@ export function kitPlanPage(
     // A finished share folds its conversation; the box keeps its head and result.
     const body = `${msgs}${planDoc}${reviewDoc}`;
     const shown = s.stage === "accepted" || s.stage === "cancelled" ? (s.messages.length || s.plan || s.review ? `<details><summary>kit 대화 보기</summary>${body}</details>` : "") : body;
-    return `<li class="kitshare${asks ? " asks" : ""}">${head}${shown}${shareNow(s)}${forms.join("")}${end}${record ? `<ul class="muted">${record}</ul>` : ""}</li>`;
+    return `<li class="kitshare${asks ? " asks" : ""}">${head}${shareTracker(s)}${shown}${shareNow(s)}${forms.join("")}${end}${record ? `<ul class="muted">${record}</ul>` : ""}</li>`;
   };
   const shares = v.shares.length
     ? `<section aria-labelledby="shares"><h2 id="shares">레포별 진행</h2><ol class="kitshares">${v.shares.map(shareBox).join("")}</ol></section>`
