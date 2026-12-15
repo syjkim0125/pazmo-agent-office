@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { transaction } from "../core/approvals.ts";
 import { TRACKER_LOGIN_COMMAND } from "./setup.ts";
+import { TRACKER_KEY } from "./tracker-protocol.ts";
 import { HubError, type Member } from "./store.ts";
 
 /**
@@ -12,14 +13,14 @@ import { HubError, type Member } from "./store.ts";
  * Its tables reference `hub_members` and `hub_projects`, so HubStore and StoryBoard run first on the same db.
  */
 const SCHEMA = `
-CREATE TABLE IF NOT EXISTS hub_tracker_team(id INTEGER PRIMARY KEY CHECK(id=1),server TEXT NOT NULL,settings TEXT NOT NULL,token_name TEXT NOT NULL,updated_by TEXT NOT NULL REFERENCES hub_members(id),updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS hub_tracker_team(id INTEGER PRIMARY KEY CHECK(id=1),server TEXT NOT NULL,settings TEXT NOT NULL,token_name TEXT NOT NULL,issue_url TEXT NOT NULL DEFAULT '',updated_by TEXT NOT NULL REFERENCES hub_members(id),updated_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS hub_tracker_guides(project_id TEXT PRIMARY KEY REFERENCES hub_projects(id),guide TEXT NOT NULL,updated_by TEXT NOT NULL REFERENCES hub_members(id),updated_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS hub_tracker_members(member_id TEXT PRIMARY KEY REFERENCES hub_members(id),records_on INTEGER NOT NULL CHECK(records_on IN (0,1)),updated_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS hub_tracker_events(id INTEGER PRIMARY KEY AUTOINCREMENT,member_id TEXT NOT NULL REFERENCES hub_members(id),kind TEXT NOT NULL,detail TEXT,at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS hub_tracker_tokens(member_id TEXT PRIMARY KEY REFERENCES hub_members(id),state TEXT NOT NULL CHECK(state IN ('ok','refused','missing')),user TEXT,checked_at INTEGER NOT NULL);
 `;
 
-export const TRACKER_LIMITS = { server: 500, settingLines: 40, settingLine: 1000, tokenName: 64, guide: 4000 };
+export const TRACKER_LIMITS = { server: 500, settingLines: 40, settingLine: 1000, tokenName: 64, issueUrl: 500, guide: 4000 };
 /** E2: the Mac command a member runs to put their token in; the Hub only names it. */
 export const TRACKER_LOGIN = TRACKER_LOGIN_COMMAND;
 
@@ -31,6 +32,14 @@ const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const HEADER_NAME = /^[A-Za-z][A-Za-z0-9-]{0,63}$/;
 /** A setting whose name says it holds a secret: tokens and passwords never go to the Hub (E9, D4). */
 const SECRET_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|CREDENTIAL/i;
+/** Where the 이슈 주소 takes the issue key (H9). */
+export const ISSUE_KEY_SLOT = "{key}";
+/**
+ * H12: the recording claude expands `${NAME}` anywhere in its MCP config, with no escape, from an environment that
+ * holds the member's tokens (D8); the Office refuses such a value at every record, so the Hub refuses it on [저장].
+ */
+const EXPANDS = "${";
+const expandsWhy = "기록용 claude가 ${…}를 다른 값으로 바꿔 읽습니다";
 
 export type TrackerServerKind = "image" | "url";
 export type TrackerSetting = { name: string; value: string };
@@ -40,12 +49,14 @@ export type TrackerTeam = {
   kind: TrackerServerKind | null;
   settings: TrackerSetting[];
   tokenName: string;
+  /** H9: the issue address with `{key}` where the key goes; "" shows keys as text (D12). */
+  issueUrl: string;
   updatedAt: number | null;
   updatedBy: { id: string; name: string } | null;
 };
 export type TrackerGuide = { projectId: string; guide: string; updatedAt: number };
 /** What the admin's form sends: the team fields as typed, and a guide per project id ("" removes it). */
-export type TrackerInput = { server: string; settings: string; tokenName: string; guides: Record<string, string> };
+export type TrackerInput = { server: string; settings: string; tokenName: string; issueUrl?: string; guides: Record<string, string> };
 /**
  * What an Office needs to record for a member (T3, T4 read it through the Mac API later): whether this member records,
  * the server to start (null when the Hub has none), and each project's guide. No token: the Office holds it.
@@ -80,6 +91,7 @@ export function serverKind(raw: string): TrackerServerKind | null {
   if (value === "") return null;
   if (value.length > TRACKER_LIMITS.server) invalid(`트래커 MCP 서버는 ${TRACKER_LIMITS.server}자 이하로 적어주세요.`);
   if (/\s/.test(value)) invalid("트래커 MCP 서버에는 띄어쓰기나 줄바꿈 없이 하나만 적어주세요.");
+  if (value.includes(EXPANDS)) invalid(`트래커 MCP 서버에는 \${ 를 넣을 수 없습니다(${expandsWhy}).`);
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
     let url: URL;
     try {
@@ -112,7 +124,9 @@ export function parseSettings(raw: string, tokenName = ""): TrackerSetting[] {
       invalid(`서버 설정 ${n}번째 줄(${name})은 비밀 값으로 보입니다. 토큰·비밀번호는 허브에 넣지 말고 각자 Mac에서 넣습니다.`);
     if (seen.has(name)) invalid(`서버 설정에 ${name}이(가) 두 번 있습니다.`);
     seen.add(name);
-    return { name, value: line.slice(at + 1).trim() };
+    const value = line.slice(at + 1).trim();
+    if (value.includes(EXPANDS)) invalid(`서버 설정 ${n}번째 줄(${name})의 값에는 \${ 를 넣을 수 없습니다(${expandsWhy}).`);
+    return { name, value };
   });
 }
 
@@ -128,6 +142,43 @@ export function checkTokenName(raw: string, kind: TrackerServerKind | null): str
   return name;
 }
 
+/**
+ * H9: the 이슈 주소 as typed: "" for none, else an https:// address without user info holding `{key}` once, after its
+ * host (the key never decides where the link goes), and no `${` (H12, as the other fields).
+ */
+export function issueUrlOf(raw: string): string {
+  const value = raw.trim();
+  if (value === "") return "";
+  const example = "예: https://jira.example.com/browse/{key}";
+  if (value.length > TRACKER_LIMITS.issueUrl) invalid(`이슈 주소는 ${TRACKER_LIMITS.issueUrl}자 이하로 적어주세요.`);
+  if (/\s/.test(value)) invalid("이슈 주소에는 띄어쓰기나 줄바꿈 없이 주소 하나만 적어주세요.");
+  if (value.includes(EXPANDS)) invalid(`이슈 주소에는 \${ 를 넣을 수 없습니다(${expandsWhy}). 키 자리는 {key}로 적어주세요. ${example}`);
+  if (!/^https:\/\//i.test(value)) invalid(`이슈 주소는 https://로 시작해야 합니다. ${example}`);
+  if (value.split(ISSUE_KEY_SLOT).length !== 2) invalid(`이슈 주소에는 키 자리 {key}가 한 번 들어가야 합니다. ${example}`);
+  const parse = (key: string): URL | null => {
+    try {
+      return new URL(value.replace(ISSUE_KEY_SLOT, () => key));
+    } catch {
+      return null;
+    }
+  };
+  const a = parse("KEY-1");
+  const b = parse("OTHER-2");
+  if (!a || !b || a.protocol !== "https:" || !a.hostname) invalid(`이슈 주소를 읽을 수 없습니다. ${example}`);
+  if (a!.username || a!.password) invalid("이슈 주소에 사용자 정보를 넣지 마세요. 토큰은 각자 Mac에서 넣습니다.");
+  if (a!.host !== b!.host) invalid(`이슈 주소의 {key}는 주소의 호스트 뒤(경로나 ? 뒤)에 두세요. ${example}`);
+  return value;
+}
+
+/**
+ * H9: the address of issue `key` from the admin's 이슈 주소, the key URL-encoded in place of `{key}`; null when there is
+ * no address or the key is not one the records take (TRACKER_KEY): the key then shows as text (D12).
+ */
+export function trackerIssueHref(issueUrl: string, key: string): string | null {
+  if (!issueUrl || !/^https:\/\//i.test(issueUrl) || issueUrl.split(ISSUE_KEY_SLOT).length !== 2 || !TRACKER_KEY.test(key)) return null;
+  return issueUrl.replace(ISSUE_KEY_SLOT, () => encodeURIComponent(key));
+}
+
 export class TrackerSettings {
   #db: DatabaseSync;
   #now: () => number;
@@ -135,6 +186,9 @@ export class TrackerSettings {
     this.#db = db;
     this.#now = now;
     db.exec(SCHEMA);
+    // H9: the 이슈 주소 came after the table; a Hub from before keeps none ("": keys as text).
+    const columns = new Set(db.prepare("PRAGMA table_info(hub_tracker_team)").all().map((c) => (c as { name: string }).name));
+    if (!columns.has("issue_url")) db.exec("ALTER TABLE hub_tracker_team ADD COLUMN issue_url TEXT NOT NULL DEFAULT ''");
   }
   #get<T>(sql: string, ...args: Arg[]) {
     const row = this.#db.prepare(sql).get(...args);
@@ -151,15 +205,16 @@ export class TrackerSettings {
   }
 
   team(): TrackerTeam {
-    const row = this.#get<{ server: string; settings: string; token_name: string; updated_at: number; updated_by: string; name: string }>(
-      "SELECT t.server,t.settings,t.token_name,t.updated_at,t.updated_by,m.name FROM hub_tracker_team t JOIN hub_members m ON m.id=t.updated_by WHERE t.id=1",
+    const row = this.#get<{ server: string; settings: string; token_name: string; issue_url: string; updated_at: number; updated_by: string; name: string }>(
+      "SELECT t.server,t.settings,t.token_name,t.issue_url,t.updated_at,t.updated_by,m.name FROM hub_tracker_team t JOIN hub_members m ON m.id=t.updated_by WHERE t.id=1",
     );
-    if (!row) return { server: "", kind: null, settings: [], tokenName: "", updatedAt: null, updatedBy: null };
+    if (!row) return { server: "", kind: null, settings: [], tokenName: "", issueUrl: "", updatedAt: null, updatedBy: null };
     return {
       server: row.server,
       kind: row.server === "" ? null : /^https:\/\//i.test(row.server) ? "url" : "image",
       settings: row.settings === "" ? [] : row.settings.split("\n").map((l) => ({ name: l.slice(0, l.indexOf("=")), value: l.slice(l.indexOf("=") + 1) })),
       tokenName: row.token_name,
+      issueUrl: row.issue_url,
       updatedAt: row.updated_at,
       updatedBy: { id: row.updated_by, name: row.name },
     };
@@ -188,6 +243,7 @@ export class TrackerSettings {
     const kind = serverKind(server);
     const tokenName = checkTokenName(text(input.tokenName), kind);
     const settings = parseSettings(text(input.settings), tokenName);
+    const issueUrl = issueUrlOf(text(input.issueUrl));
     const guides = Object.entries(input.guides ?? {}).map(([projectId, raw]) => {
       const guide = text(raw).replace(/\r\n/g, "\n").trim();
       if (guide.length > TRACKER_LIMITS.guide) invalid(`기록 안내 글은 프로젝트마다 ${TRACKER_LIMITS.guide}자 이하로 적어주세요.`);
@@ -199,9 +255,9 @@ export class TrackerSettings {
       const before = this.team();
       const now = this.#now();
       this.#run(
-        `INSERT INTO hub_tracker_team(id,server,settings,token_name,updated_by,updated_at) VALUES (1,?,?,?,?,?)
-         ON CONFLICT(id) DO UPDATE SET server=excluded.server,settings=excluded.settings,token_name=excluded.token_name,updated_by=excluded.updated_by,updated_at=excluded.updated_at`,
-        server, settings.map((s) => `${s.name}=${s.value}`).join("\n"), tokenName, member.id, now,
+        `INSERT INTO hub_tracker_team(id,server,settings,token_name,issue_url,updated_by,updated_at) VALUES (1,?,?,?,?,?,?)
+         ON CONFLICT(id) DO UPDATE SET server=excluded.server,settings=excluded.settings,token_name=excluded.token_name,issue_url=excluded.issue_url,updated_by=excluded.updated_by,updated_at=excluded.updated_at`,
+        server, settings.map((s) => `${s.name}=${s.value}`).join("\n"), tokenName, issueUrl, member.id, now,
       );
       for (const g of guides) {
         if (g.guide === "") this.#run("DELETE FROM hub_tracker_guides WHERE project_id=?", g.projectId);

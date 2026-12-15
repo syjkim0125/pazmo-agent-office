@@ -1323,3 +1323,45 @@ test("tracker-records-kit-plans T8, S3, E6: 새 Story's 기존 트래커 이슈 
   const plain = made(await send({ tracker_issue: "" }));
   assert.ok(!(await w.page(plain)).includes("트래커"));
 });
+
+test("tracker-records-kit-plans T10, H9, S1, E3, E6: with an 이슈 주소 every tracker key on the plan page links to its issue, the key URL-encoded; without one the keys stay bold text", async (t) => {
+  const IMAGE = `ghcr.io/team/tracker-mcp@sha256:${"a".repeat(64)}`;
+  const ADDRESS = "https://jira.example.com/browse/{key}";
+  const w = await world(t);
+  const k = w.kitPlans();
+  const settings = (issueUrl) =>
+    w.board.tracker.save(w.admin.member, { server: IMAGE, settings: "", tokenName: "JIRA_PERSONAL_TOKEN", issueUrl, guides: { [w.projectId]: "안내" } });
+  settings(ADDRESS);
+  w.board.tracker.setRecords(w.pl.member, true);
+  const link = (key, href) => `<a href="${href}" rel="noopener noreferrer">${key}</a>`;
+
+  // E6: the attached issue links from the head before 이대로 시작, and after.
+  const attached = k.createPlan(w.pl.member, { projectId: w.projectId, title: "쿠폰 발급", intent: "발급", direct: false, trackerIssue: "EEVEE-77" }).planId;
+  const E77 = link("EEVEE-77", "https://jira.example.com/browse/EEVEE-77");
+  assert.ok((await w.page(attached)).includes(`<p class="wrap">트래커: ${E77} · 이대로 시작하면 새 Story 없이 이 이슈 아래에 레포 몫마다 Task를 붙입니다.</p>`));
+  k.cancel({ member: w.pl.member }, attached, w.view(attached).revision);
+
+  // E3: the Story's key in the head and each Task's in its box; a key with characters an address reads is encoded
+  // in the link and escaped in the text.
+  const id = w.running();
+  const [be, fe] = w.view(id).shares;
+  const ODD = `EV"<1>/?#&`;
+  const start = k.recordNext(w.plBe, H);
+  k.recordResult(w.plBe, H, start.recordId, start.leaseId, {
+    kind: "done", story: "EEVEE-1", tasks: [{ shareId: be.id, key: "EEVEE-2" }, { shareId: fe.id, key: ODD }], issues: ["EEVEE-1", "EEVEE-2", ODD],
+  });
+  let text = await w.page(id);
+  assert.ok(text.includes(`<p class="wrap">트래커: ${link("EEVEE-1", "https://jira.example.com/browse/EEVEE-1")}</p>`), "the Story");
+  assert.ok(text.includes(`<div class="kittracker"><p class="wrap">트래커: ${link("EEVEE-2", "https://jira.example.com/browse/EEVEE-2")}</p>`), "a Task");
+  assert.ok(text.includes(`<p class="wrap">트래커: ${link("EV&#34;&#60;1&#62;/?#&#38;", "https://jira.example.com/browse/EV%22%3C1%3E%2F%3F%23%26")}</p>`), "encoded and escaped");
+  assert.ok(!text.includes('target="_blank"'), "opens as any link does");
+  // Every member reads the same links.
+  assert.ok((await w.page(id, w.b)).includes(link("EEVEE-1", "https://jira.example.com/browse/EEVEE-1")));
+
+  // The address emptied: the keys are bold text again (D12).
+  settings("");
+  text = await w.page(id);
+  assert.ok(text.includes('<p class="wrap">트래커: <b>EEVEE-1</b></p>'));
+  assert.ok(text.includes('<div class="kittracker"><p class="wrap">트래커: <b>EEVEE-2</b></p>'));
+  assert.ok(!text.includes("jira.example.com/browse"));
+});

@@ -15,6 +15,7 @@ import { PLAN_LIMITS } from "./plan-protocol.ts";
 import { kitLines, stepsList } from "./plan-pages.ts";
 import type { KitLine } from "./kit.ts";
 import type { KitRecordView } from "./kit-tracker-records.ts";
+import { trackerIssueHref } from "./tracker-store.ts";
 import { KIT_RECORD_NO_STORY, kitPlanRecordOffText, kitRecordFailedText, kitRecordOffText, kitWorkTime } from "./tracker-protocol.ts";
 
 /** The steps of a kit plan: the PL's words, the repo split, the shares one by one, every share accepted. */
@@ -268,7 +269,7 @@ export function kitPlanPage(
   me: Member,
   csrf: string,
   v: KitPlanView,
-  o: { macs: Map<string, MacBadge>; unreached: Set<string>; changed: boolean; error?: string; kept?: KitKept },
+  o: { macs: Map<string, MacBadge>; unreached: Set<string>; changed: boolean; error?: string; kept?: KitKept; issueUrl?: string },
   chrome: Chrome,
 ): string {
   const base = `/plans/${v.id}`;
@@ -317,13 +318,17 @@ export function kitPlanPage(
       stateText = "취소됐습니다.";
       break;
   }
-  // S1, E3, E6: the Story's key (tracker-records-kit-plans D12: the tracker gives keys, shown as text), or how its
-  // record stands; none for a plan without records (E7).
+  // S1, E3, E6: the Story's key, or how its record stands; none for a plan without records (E7). A key links to its
+  // issue through the admin's 이슈 주소 (H9), the key URL-encoded; with none it is bold text (D12).
   // T8 (S3, E6): a plan attached to an existing issue names it from the start, its start record's line beside it until
   // the Tasks are under it; before 이대로 시작, while the plan would have records, what 이대로 시작 will do with it.
   const t = v.tracker;
   const issue = v.trackerIssue;
-  const storyLine = (key: string, more: string) => `<p class="wrap">트래커: <b>${esc(key)}</b>${more ? ` · ${esc(more)}` : ""}</p>`;
+  const keyOf = (key: string): string => {
+    const href = trackerIssueHref(o.issueUrl ?? "", key);
+    return href ? `<a href="${esc(href)}" rel="noopener noreferrer">${esc(key)}</a>` : `<b>${esc(key)}</b>`;
+  };
+  const storyLine = (key: string, more: string) => `<p class="wrap">트래커: ${keyOf(key)}${more ? ` · ${esc(more)}` : ""}</p>`;
   const planTracker = t
     ? [
         t.story !== null
@@ -462,7 +467,7 @@ export function kitPlanPage(
     const r = v.tracker?.shares[s.id];
     if (!r) return "";
     const lines = [
-      r.task !== null ? `트래커: <b>${esc(r.task)}</b>` : "",
+      r.task !== null ? `트래커: ${keyOf(r.task)}` : "",
       ...[...new Set([r.taken ? kitRecordLine(r.taken, "맡음") : "", r.merged ? kitRecordLine(r.merged, "머지") : ""].filter(Boolean))].map(esc),
     ].filter(Boolean);
     return lines.length ? `<div class="kittracker">${lines.map((l) => `<p class="wrap">${l}</p>`).join("")}</div>` : "";

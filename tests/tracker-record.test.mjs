@@ -416,3 +416,61 @@ test("T4: a merge without a work time yet sets the end date and status and logs 
   const t = fx.state()[task];
   assert.deepEqual([t.endDate, t.status, t.worklogs.length], ["2026-12-15", "완료", 0]);
 });
+
+// ---- T10, H10: the Office's company CA bundle in the tracker MCP container ----
+
+test("tracker-records-kit-plans T10, H10: an image server's container gets the Office's CA bundle read only, named by the TLS variables; the copy is gone after the run", async () => {
+  const { TRACKER_CA_FILE, TRACKER_CA_VARIABLES } = await import("../src/team/tracker-record.ts");
+  const fx = setup();
+  const BUNDLE = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+  const dir = join(fx.root, ".pazmo-tracker-ca");
+  // The docker client claude starts sees the run's copy as it is when the container starts.
+  const seen = join(fx.root, "ca-seen");
+  const client = join(fx.root, "docker-client");
+  writeFileSync(client, `#!/bin/sh\ncp -R ${JSON.stringify(dir)} ${JSON.stringify(seen)} 2>/dev/null\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeDocker)} "$@"\n`, { mode: 0o755 });
+  const docker = { ...fx.docker, client: { command: client, args: [] } };
+  const lines = [];
+  const ca = { bundle: BUNDLE, volume: "pazmo-office-data", volumeRoot: fx.root, dir };
+  assert.equal((await fx.record({ kind: "whoami" }, { docker, ca, log: (l) => lines.push(l) })).user, "alice");
+  const argv = readFileSync(join(fx.dir, "argv.jsonl"), "utf8").split("\n").filter(Boolean).map(JSON.parse).find((a) => a.includes("run"));
+  const run = argv.find((a) => a.startsWith("pazmo.tracker.run=")).split("=")[1];
+  assert.equal(argv[argv.indexOf("--mount") + 1], `type=volume,src=pazmo-office-data,dst=/pazmo-tracker-ca,readonly,volume-subpath=.pazmo-tracker-ca/${run}`);
+  assert.equal(argv.filter((a) => a === "--mount").length, 1, "nothing else is mounted");
+  for (const name of TRACKER_CA_VARIABLES) assert.ok(argv.includes(`${name}=${TRACKER_CA_FILE}`), name);
+  assert.deepEqual(TRACKER_CA_VARIABLES, ["SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "CURL_CA_BUNDLE"]);
+  assert.equal(argv.at(-1), IMAGE);
+  assert.deepEqual(readdirSync(join(seen, run)), ["ca-bundle.pem"], "a folder holding the bundle alone");
+  assert.equal(readFileSync(join(seen, run, "ca-bundle.pem"), "utf8"), BUNDLE);
+  assert.deepEqual(readdirSync(dir), [], "the copy is removed after the run");
+  assert.equal(lines.some((l) => l.includes("keeps the server's own")), false);
+});
+
+test("tracker-records-kit-plans T10, H10: a TLS variable the admin set stays theirs (logged); no bundle, an address server or a bad folder mounts nothing", async () => {
+  const { trackerCaVariables, officeTrackerCa, TRACKER_CA_FILE } = await import("../src/team/tracker-record.ts");
+  const fx = setup({ settings: [{ name: "SSL_CERT_FILE", value: "/etc/ssl/team.pem" }] });
+  const lines = [];
+  const ca = { bundle: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n", volume: "pazmo-office-data", volumeRoot: fx.root, dir: join(fx.root, ".pazmo-tracker-ca") };
+  assert.equal((await fx.record({ kind: "whoami" }, { ca, log: (l) => lines.push(l) })).user, "alice");
+  const runs = () => readFileSync(join(fx.dir, "argv.jsonl"), "utf8").split("\n").filter(Boolean).map(JSON.parse).filter((a) => a.includes("run"));
+  const argv = runs()[0];
+  assert.ok(!argv.some((a) => a.startsWith("SSL_CERT_FILE=")), "the admin's SSL_CERT_FILE goes through the env-file alone");
+  assert.ok(argv.includes(`REQUESTS_CA_BUNDLE=${TRACKER_CA_FILE}`));
+  assert.ok(lines.some((l) => /keeps the server's own SSL_CERT_FILE over the Office's company CA bundle/.test(l)));
+  assert.deepEqual(trackerCaVariables({ settings: [], tokenName: "NODE_EXTRA_CA_CERTS" }).kept, ["NODE_EXTRA_CA_CERTS"], "nor the token's name");
+  // No bundle (the default with a docker of the caller's, and outside the image): no mount, nothing else changes.
+  await fx.record({ kind: "whoami" });
+  assert.ok(!runs()[1].includes("--mount"));
+  assert.ok(!runs()[1].some((a) => a.includes(TRACKER_CA_FILE)));
+  assert.equal(officeTrackerCa({}), null, "outside the Office image");
+  // A folder outside the volume is never mounted: the record fails before claude.
+  const out = await fx.record({ kind: "whoami" }, { ca: { ...ca, volumeRoot: join(fx.root, "docker") } });
+  assert.equal(out.code, "CA_MOUNT");
+  assert.equal(runs().length, 2);
+  assert.throws(() =>
+    trackerMcpServer(fx.server, { run: "r", envFile: "/tmp/x.env", docker: fx.docker.client, ca: { volume: "v", subpath: "../.pazmo-office" } }),
+  );
+  // An address server is claude's own call (it trusts the Office's CA already): no folder is made.
+  const url = await fx.record({ kind: "whoami" }, { server: { kind: "url", ref: "https://127.0.0.1:9/mcp", settings: [], tokenName: null }, ca });
+  assert.equal(url.kind, "failed");
+  assert.deepEqual(readdirSync(ca.dir), []);
+});

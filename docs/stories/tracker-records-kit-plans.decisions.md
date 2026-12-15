@@ -285,6 +285,30 @@ D34. A Mac ended on the web (`/macs/<id>/revoke` once the member has no connecte
 - To reverse: cheap
 - Kept true by: tests/hub-setup.test.mjs "tracker-records-kit-plans S6, E2: /mac shows 작업 기록 연결됨…"
 
+D35. 이슈 주소 (H9, F2) is the fifth team setting, stored in `hub_tracker_team.issue_url` (a column added empty to a Hub from before); it takes an https:// address without user info, spaces or `${`, up to 500 characters, with `{key}` exactly once after the host (a path or query, never the host or port); with it, every `트래커: <key>` on the plan page (head, repo boxes, the attached existing issue before and after 이대로 시작) is `<a href="<address with the key URL-encoded in place of {key}>" rel="noopener noreferrer">` opening in the same tab; empty, the keys stay bold text (D12)     Status: proposed
+- Chosen: one template the admin types (placeholder `예: https://jira.example.com/browse/{key}`), placed after 토큰을 넘길 이름 with the hint `이슈 키가 들어갈 자리를 {key}로 적은 https:// 주소입니다. …`, shown read only to members under `이슈 주소`; a link is built only from this setting and a key that passed TRACKER_KEY, with `encodeURIComponent`; a refused address says why (`이슈 주소는 https://로 시작해야 합니다.`, `이슈 주소에는 키 자리 {key}가 한 번 들어가야 합니다.`, `이슈 주소의 {key}는 주소의 호스트 뒤(경로나 ? 뒤)에 두세요.`, …) and keeps what was typed; the Office gets no address (it records keys only).
+- Instead of: allowing `{key}` in the host (a key from the tracker run would choose the site the link opens); `http://` addresses; opening in a new tab (the request said opens normally); an address per project (H6 keeps one tracker server per Hub).
+- Because: H9 and F2 (a), S1 and E3/E6 (`트래커: <key>` as a link), E9 (nothing from the tracker run decides where a link goes).
+- You would notice it is wrong if: a team's tracker opens issues at an address whose key is not a path part or query value (for example in the host), or a key with `/` opens the wrong page because the tracker expects it unencoded.
+- To reverse: cheap (an added column; empty restores D12)
+- Kept true by: tests/hub-tracker.test.mjs "tracker-records-kit-plans T10, H9, E1…" (3 tests), tests/hub-kit-plan-pages.test.mjs "tracker-records-kit-plans T10, H9, S1, E3, E6…"
+
+D36. `${` is refused on [저장] in the 트래커 MCP 서버, in any 서버 설정 value (also for an image server, whose settings the Office passes untouched) and in the 이슈 주소, with `트래커 MCP 서버에는 ${ 를 넣을 수 없습니다(기록용 claude가 ${…}를 다른 값으로 바꿔 읽습니다).` / `서버 설정 <n>번째 줄(<name>)의 값에는 ${ 를 넣을 수 없습니다(…).`, what was typed kept; a lone `$` or `{` is taken     Status: proposed
+- Chosen: the Hub's check beside D3/D4 (H12, R1); the Office's record-time refusal of D8 stays for what a Hub from before stored.
+- Instead of: refusing `${` only for an address server (the plan's E1 says either field, whatever the server); keeping D8's record-time check alone (the Hub stored it and every record failed for 3 days).
+- Because: H12, E1 (the reason shown, the input kept) and E9 (no `${CLAUDE_CODE_OAUTH_TOKEN}` reaching the admin's server).
+- You would notice it is wrong if: an image tracker server needs a setting value holding `${` (its docker env-file would have taken it).
+- To reverse: cheap
+- Kept true by: tests/hub-tracker.test.mjs "tracker-records-kit-plans T10, H12, E1…", "tracker-records-kit-plans T10, H9, E1: the page has the 이슈 주소 field…"
+
+D37. An image tracker MCP container gets the Office's company CA bundle (`~/.pazmo-office/ca-bundle.pem`, the image's public roots and the Mac's company certificate, the bundle the Office's git and gh use) as a per-run copy alone in `<Office data volume>/.pazmo-tracker-ca/<run>/ca-bundle.pem`, mounted read only at `/pazmo-tracker-ca` (`--mount type=volume,…,readonly,volume-subpath=.pazmo-tracker-ca/<run>`), with `-e SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS` and `CURL_CA_BUNDLE` = `/pazmo-tracker-ca/ca-bundle.pem`; a name the admin's 서버 설정 (or 토큰을 넘길 이름) already holds keeps the admin's value and the run logs `keeps the server's own <names> over the Office's company CA bundle`; with no bundle nothing is mounted or set; the copy is removed after the run     Status: proposed
+- Chosen: the kit session's way of handing the CA to a container on the Office VM's docker (a folder of the data volume by `volume-subpath`), a folder outside the Office's secrets folder holding only the bundle; an address server gets nothing new (claude connects itself and already trusts the company certificate).
+- Instead of: mounting the bundle file in place (its folder holds the member's claude and tracker tokens; a file subpath is not what the kit's mounts rely on); only NODE_EXTRA_CA_CERTS (python and curl servers read the others); the admin's value overridden by the Office's.
+- Because: H10 and F1 (a), the plan's Why (any tracker's MCP image, whatever its TLS stack) and E9 (nothing but the bundle reaches the admin's container).
+- You would notice it is wrong if: a company-CA tracker still fails with a certificate reason (an MCP server reading another variable, or a Java one that reads none), or a server's own SSL_CERT_FILE setting is overridden.
+- To reverse: cheap
+- Kept true by: tests/tracker-record.test.mjs "tracker-records-kit-plans T10, H10…" (2 tests)
+
 ## Flags
 
 F1. Company certificate for the tracker MCP container (from T3)

@@ -369,7 +369,9 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
       const reached = new Map<string, Set<string>>();
       const reach = (who: string) => reached.get(who) ?? reached.set(who, c.store.reachableRepos(who)).get(who)!;
       const unreached = new Set(v.shares.filter((x) => !reach(x.executor.id).has(x.repo.id)).map((x) => x.id));
-      return kitPlanPages.kitPlanPage(me, s.csrf, v, { macs, unreached, ...o }, live());
+      // tracker-records-kit-plans H9: the admin's 이슈 주소, through which the tracker keys link to their issues.
+      const issueUrl = c.board?.tracker.team().issueUrl ?? "";
+      return kitPlanPages.kitPlanPage(me, s.csrf, v, { macs, unreached, issueUrl, ...o }, live());
     };
     /**
      * A kit plan action the Hub refused. A mistake in what was typed: the page with the reason and the typed text back
@@ -659,7 +661,7 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
       if (path === "/tracker") {
         const guides: Record<string, string> = {};
         for (const [key, value] of form) if (key.startsWith("guide-")) guides[key.slice("guide-".length)] = value;
-        const typed = { server: f("server"), settings: f("settings"), tokenName: f("tokenName"), guides };
+        const typed = { server: f("server"), settings: f("settings"), tokenName: f("tokenName"), issueUrl: f("issueUrl"), guides };
         try {
           board.tracker.save(me, typed);
         } catch (error) {

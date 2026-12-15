@@ -8,6 +8,9 @@
  *   by claude as its stdio command `docker run -i --rm` beside the Office on the VM's docker (ordinary bridge network,
  *   labelled `pazmo.tracker.run=<run>` so a leftover is removed), pulled first when missing; or an https address claude
  *   connects to itself.
+ * - An image's container gets the Office's company CA bundle (H10), a copy of it alone in a folder of the Office data
+ *   volume mounted read only, named by SSL_CERT_FILE, REQUESTS_CA_BUNDLE, NODE_EXTRA_CA_CERTS and CURL_CA_BUNDLE unless
+ *   the admin's 서버 설정 names one; with no bundle, nothing is mounted.
  * - The person's token is read from the file the caller names (T5 keeps it in the Office data volume) and goes only into
  *   claude's environment as TOKEN_ENV. The MCP config names it as `${TOKEN_ENV}` (claude expands it): for an image in
  *   the docker client's environment under the admin's 토큰을 넘길 이름, which `-e NAME` (no value) hands to the
@@ -26,9 +29,9 @@
  */
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import type { TrackerOfficeSettings } from "../hub/tracker-store.ts";
 import type { TrackerRecordEvent, TrackerShareInput } from "../hub/tracker-protocol.ts";
 import { verifyControllerBinary } from "../runners/codex-profile.ts";
@@ -38,8 +41,9 @@ import { pluginVerdict } from "../runners/claude-plugins.ts";
 import { runnerEnv } from "../runners/runner-discovery.ts";
 import { signalGroup, type CommandResult } from "../runners/command.ts";
 import { dockerClient } from "../runners/container-verifier.ts";
-import { CONTAINER_DOCKER, CONTAINER_DOCKER_SOCKET, claudeContainerEnv, inOfficeContainer } from "../runtime/container.ts";
+import { CONTAINER_DOCKER, CONTAINER_DOCKER_SOCKET, CONTAINER_FILES, CONTAINER_HOME, claudeContainerEnv, inOfficeContainer } from "../runtime/container.ts";
 import { officeVmDaemon } from "../runtime/qa-settings.ts";
+import { officeNames } from "./office-image.ts";
 
 /** A token check's failure when the tracker refused the token itself (T5): the Hub keeps it as `refused`. */
 export const TOKEN_REFUSED = "TOKEN_REFUSED";
@@ -104,6 +108,11 @@ export type TrackerRecordInput = {
   };
   /** Needed for an image server; default the Office VM's (only in the Office image). */
   docker?: TrackerDocker;
+  /**
+   * H10: the company CA bundle an image server's container gets read only; default the Office's (`officeTrackerCa`)
+   * when `docker` is the Office's too, else none. Null: none.
+   */
+  ca?: TrackerCa | null;
   timeoutMs?: number;
   signal?: AbortSignal;
   log?: (line: string) => void;
@@ -296,7 +305,7 @@ const unexpandable = (s: string) => !s.includes("${");
  */
 export function trackerMcpServer(
   server: TrackerServer,
-  o: { run: string; envFile: string; docker?: TrackerDocker["client"] },
+  o: { run: string; envFile: string; docker?: TrackerDocker["client"]; ca?: { volume: string; subpath: string } | null },
 ): { entry: Record<string, unknown>; envFile: string | null } {
   if (server.kind === "url") {
     if (!/^https:\/\//i.test(server.ref) || !unexpandable(server.ref))
@@ -318,6 +327,15 @@ export function trackerMcpServer(
     stop("SERVER_SETTING", "트래커 MCP 서버 이미지가 다이제스트로 고정되어 있지 않아 띄우지 않았습니다. 허브 관리자에게 확인해 달라고 하세요.");
   if (!o.docker) stop("NEEDS_CONTAINER", "작업 기록은 컨테이너로 도는 Office에서만 합니다.");
   const env = server.settings.filter((s) => s.name !== tokenName).map((s) => `${s.name}=${s.value}`);
+  // H10: the company CA bundle read only, named by the TLS variables the admin did not set (theirs stand).
+  const ca = o.ca
+    ? [
+        "--mount", `type=volume,src=${o.ca.volume},dst=${TRACKER_CA_MOUNT},readonly,volume-subpath=${o.ca.subpath}`,
+        ...trackerCaVariables(server).given.flatMap((n) => ["-e", `${n}=${TRACKER_CA_FILE}`]),
+      ]
+    : [];
+  if (o.ca && (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(o.ca.volume) || !/^[A-Za-z0-9._@+/-]+$/.test(o.ca.subpath) || o.ca.subpath.split("/").includes("..")))
+    stop("CA_MOUNT", "회사 인증서를 트래커 MCP 서버에 넘길 폴더가 올바르지 않습니다.");
   return {
     entry: {
       command: o.docker!.command,
@@ -325,12 +343,64 @@ export function trackerMcpServer(
         ...o.docker!.args,
         "run", "-i", "--rm", "--name", `pazmo-tracker-${o.run}`, "--label", `${TRACKER_LABEL}=${o.run}`,
         "--pull", "never", "--network", "bridge", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-        "--pids-limit", "256", "-e", tokenName!, "--env-file", o.envFile, server.ref,
+        "--pids-limit", "256", "-e", tokenName!, "--env-file", o.envFile, ...ca, server.ref,
       ],
       env: { [tokenName!]: `\${${TOKEN_ENV}}` },
     },
     envFile: env.length ? env.join("\n") + "\n" : "",
   };
+}
+
+// ---- the company CA (H10) ----
+
+/**
+ * The Office's company CA bundle for one image server's container: the bundle's text, and where a copy of it goes for
+ * the run, a folder of the docker volume `volume` (mounted at `volumeRoot` here) that holds nothing else.
+ */
+export type TrackerCa = { bundle: string; volume: string; volumeRoot: string; dir: string };
+/** Where the copy is in the tracker container, and the variables that name it there (the usual TLS stacks'). */
+export const TRACKER_CA_MOUNT = "/pazmo-tracker-ca";
+export const TRACKER_CA_FILE = `${TRACKER_CA_MOUNT}/ca-bundle.pem`;
+export const TRACKER_CA_VARIABLES = ["SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "CURL_CA_BUNDLE"] as const;
+/** The data volume's folder of the runs' copies: outside the Office's secrets folder, removed with each run. */
+export const TRACKER_CA_DIR = join(CONTAINER_HOME, ".pazmo-tracker-ca");
+
+/**
+ * The bundle the Office itself uses (the image's public roots and the Mac's company certificate, made by
+ * `prepareContainerCa`), or null outside the image or where the Office has no company certificate (no bundle).
+ */
+export function officeTrackerCa(env: NodeJS.ProcessEnv = process.env): TrackerCa | null {
+  if (!inOfficeContainer(env)) return null;
+  let bundle: string;
+  try {
+    const s = lstatSync(CONTAINER_FILES.caBundle);
+    if (!s.isFile() || s.size === 0 || s.size > 8 * 1024 * 1024) return null;
+    bundle = readFileSync(CONTAINER_FILES.caBundle, "utf8");
+  } catch {
+    return null;
+  }
+  return bundle.includes("-----BEGIN CERTIFICATE-----") ? { bundle, volume: officeNames(env).volume, volumeRoot: CONTAINER_HOME, dir: TRACKER_CA_DIR } : null;
+}
+
+/** The CA variables the container gets from the Office: none the admin's 서버 설정 or 토큰을 넘길 이름 already names. */
+export function trackerCaVariables(server: Pick<TrackerServer, "settings" | "tokenName">): { given: string[]; kept: string[] } {
+  const named = new Set([...server.settings.map((s) => s.name), ...(server.tokenName ? [server.tokenName] : [])]);
+  return { given: TRACKER_CA_VARIABLES.filter((n) => !named.has(n)), kept: TRACKER_CA_VARIABLES.filter((n) => named.has(n)) };
+}
+
+/** Writes the run's copy of the bundle in its own folder and gives the folder's path in the volume (its subpath). */
+function placeTrackerCa(ca: TrackerCa, run: string): { path: string; subpath: string } {
+  const path = join(ca.dir, run);
+  mkdirSync(path, { recursive: true, mode: 0o755 });
+  writeFileSync(join(path, "ca-bundle.pem"), ca.bundle, { mode: 0o644, flag: "wx" });
+  // Whatever user the admin's image runs as reads it, whatever this process's umask.
+  chmodSync(path, 0o755);
+  chmodSync(join(path, "ca-bundle.pem"), 0o644);
+  const r = relative(realpathSync(ca.volumeRoot), realpathSync(path));
+  // Only a folder of its own inside the volume: never the volume's root, the secrets folder or anything outside.
+  if (!r || r.startsWith("..") || isAbsolute(r) || r.split(sep).some((p) => !/^[A-Za-z0-9._@+-]+$/.test(p) || p === "." || p === "..") || r.split(sep).at(-1) !== run)
+    stop("CA_MOUNT", "회사 인증서를 트래커 MCP 서버에 넘길 폴더가 Office 데이터 밖에 있습니다.");
+  return { path, subpath: r.split(sep).join("/") };
 }
 
 /** The tracker token in `path`: a regular file of this user's, readable by no one else, one printable line. */
@@ -683,6 +753,7 @@ export async function recordTrackerEvent(input: TrackerRecordInput): Promise<Tra
   let token: string | null = null;
   let root: string | null = null;
   let docker: TrackerDocker | null = null;
+  let caDir: string | null = null;
   const what = input.event?.kind ?? "?";
   try {
     const problem = eventProblem(input.event);
@@ -700,7 +771,18 @@ export async function recordTrackerEvent(input: TrackerRecordInput): Promise<Tra
     const home = join(root, "home");
     const envFile = join(root, "settings.env");
     if (server!.kind === "image") docker = input.docker ?? officeTrackerDocker();
-    const { entry, envFile: envText } = trackerMcpServer(server!, { run, envFile, docker: docker?.client });
+    // H10: an image server's container gets the Office's company CA bundle (an address server is claude's own call,
+    // which already trusts it); none when the Office has no bundle.
+    const ca = server!.kind === "image" ? (input.ca !== undefined ? input.ca : input.docker ? null : officeTrackerCa()) : null;
+    let caMount: { volume: string; subpath: string } | null = null;
+    if (ca) {
+      caDir = join(ca.dir, run);
+      const placed = placeTrackerCa(ca, run);
+      caMount = { volume: ca.volume, subpath: placed.subpath };
+      const { kept } = trackerCaVariables(server!);
+      if (kept.length) log(`tracker: run ${run.slice(0, 8)} keeps the server's own ${kept.join(", ")} over the Office's company CA bundle`);
+    }
+    const { entry, envFile: envText } = trackerMcpServer(server!, { run, envFile, docker: docker?.client, ca: caMount });
     if (envText !== null) writeFileSync(envFile, envText, { mode: 0o600, flag: "wx" });
     if (docker) await ensureImage(docker, server!.ref, input.signal);
     const mcpConfig = join(root, "mcp.json");
@@ -747,5 +829,6 @@ export async function recordTrackerEvent(input: TrackerRecordInput): Promise<Tra
       if (errors.length) log(`tracker: run ${run.slice(0, 8)}: its container was not removed (${errors.length}); removed with the next cleanup`);
     }
     if (root) rmSync(root, { recursive: true, force: true });
+    if (caDir) rmSync(caDir, { recursive: true, force: true });
   }
 }

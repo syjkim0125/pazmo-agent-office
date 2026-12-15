@@ -230,3 +230,87 @@ test("S6, E2: trackerRow passes with the tracker user, says what to run for a re
   // What the Office last found stands while it is off: the token stays in its data.
   assert.equal(trackerRow({ state: "ok", user: "alice" }, rows("pass", "wait")).state, "pass");
 });
+
+// ---- T10: the final review's changes (H9 이슈 주소, H12 `${` refused on [저장]) ----
+
+test("tracker-records-kit-plans T10, H12, E1: a ${ in the MCP server or a server setting is refused on [저장] with the reason, nothing written", () => {
+  const { t, admin } = withProject();
+  const save = (o) => t.save(admin, { server: IMAGE, settings: "", tokenName: "JIRA_PERSONAL_TOKEN", guides: {}, ...o });
+  const refused = (o, re) => assert.throws(() => save(o), (e) => e.code === "INVALID" && re.test(e.message), JSON.stringify(o));
+  refused({ server: "https://mcp.example.com/${HOME}", tokenName: "" }, /트래커 MCP 서버에는 \$\{ 를 넣을 수 없습니다/);
+  refused({ settings: "JIRA_URL=https://jira.example.com\nSITE=${CLAUDE_CODE_OAUTH_TOKEN}" }, /서버 설정 2번째 줄\(SITE\)의 값에는 \$\{ 를 넣을 수 없습니다/);
+  refused({ server: "https://mcp.example.com/mcp", tokenName: "", settings: "X_Site=a${b}" }, /\$\{ 를 넣을 수 없습니다/);
+  assert.equal(t.team().server, "", "a refused save writes nothing");
+  // A lone $ or { is not an expansion: kept as typed.
+  save({ settings: "PRICE=$5\nJSON={a}" });
+  assert.deepEqual(t.team().settings, [{ name: "PRICE", value: "$5" }, { name: "JSON", value: "{a}" }]);
+});
+
+test("tracker-records-kit-plans T10, H9, E1: the 이슈 주소 takes an https address with {key} once after its host; anything else is refused", async () => {
+  const { t, admin, pl } = withProject();
+  const { issueUrlOf, trackerIssueHref } = await import("../src/hub/tracker-store.ts");
+  const save = (issueUrl) => t.save(admin, { server: IMAGE, settings: "", tokenName: "JIRA_PERSONAL_TOKEN", issueUrl, guides: {} });
+  assert.equal(t.team().issueUrl, "", "none until an admin sets one");
+  save(" https://jira.example.com/browse/{key} ");
+  assert.equal(t.team().issueUrl, "https://jira.example.com/browse/{key}");
+  assert.equal("issueUrl" in t.officeSettings(pl.id).server, false, "the Office needs no address");
+  for (const ok of ["https://linear.app/team/issue/{key}", "https://tracker.example.com/issues?id={key}", "https://www.notion.so/{key}"]) assert.equal(issueUrlOf(ok), ok);
+  const refused = (value, re) => assert.throws(() => save(value), (e) => e.code === "INVALID" && re.test(e.message), value);
+  refused("http://jira.example.com/browse/{key}", /https:\/\/로 시작/);
+  refused("jira.example.com/browse/{key}", /https:\/\/로 시작/);
+  refused("https://jira.example.com/browse/", /\{key\}가 한 번/);
+  refused("https://jira.example.com/{key}/{key}", /\{key\}가 한 번/);
+  refused("https://jira.example.com/browse/${key}", /\$\{ 를 넣을 수 없습니다/);
+  refused("https://user:pw@jira.example.com/browse/{key}", /사용자 정보/);
+  refused("https://{key}.example.com/", /호스트 뒤/);
+  refused("https://jira.example.com{key}", /호스트 뒤/);
+  refused("https://jira.example.com/browse/ {key}", /띄어쓰기/);
+  refused(`https://jira.example.com/${"a".repeat(500)}/{key}`, /500자/);
+  assert.equal(t.team().issueUrl, "https://jira.example.com/browse/{key}", "a refused save keeps the stored address");
+  // Emptied: keys show as text again (D12).
+  save("");
+  assert.equal(t.team().issueUrl, "");
+  // The link: the key URL-encoded in place of {key}; none without an address or for a key the records do not take.
+  assert.equal(trackerIssueHref("https://jira.example.com/browse/{key}", "EEVEE-1"), "https://jira.example.com/browse/EEVEE-1");
+  assert.equal(trackerIssueHref("https://t.example.com/i?id={key}", "a/b?c#d&e$&"), "https://t.example.com/i?id=a%2Fb%3Fc%23d%26e%24%26");
+  assert.equal(trackerIssueHref("", "EEVEE-1"), null);
+  assert.equal(trackerIssueHref("https://jira.example.com/browse/{key}", "EEVEE 1"), null);
+});
+
+test("tracker-records-kit-plans T10, H9, E1: the page has the 이슈 주소 field with its example; a member reads it; a refused save keeps it as typed", async (t) => {
+  const { admin, pl, projectId, get, post, board } = await hub(t);
+  const page = unline((await get("/tracker", admin)).text);
+  assert.ok(page.includes(`name="issueUrl" rows="2" maxlength="500" placeholder="예: https://jira.example.com/browse/{key}"`));
+  assert.ok(page.indexOf('name="tokenName"') < page.indexOf('name="issueUrl"') && page.indexOf('name="issueUrl"') < page.indexOf(`name="guide-${projectId}"`), "after 토큰을 넘길 이름, before the guides");
+  const fields = { server: IMAGE, settings: "JIRA_URL=https://jira.example.com", tokenName: "JIRA_PERSONAL_TOKEN", [`guide-${projectId}`]: GUIDE };
+  assert.equal((await post("/tracker", admin, { ...fields, issueUrl: "https://jira.example.com/browse/{key}" })).status, 303);
+  assert.ok(unline((await get("/tracker?saved=1", admin)).text).includes(">https://jira.example.com/browse/{key}</textarea>"));
+  const read = unline((await get("/tracker", pl)).text);
+  assert.ok(read.includes('<dt>이슈 주소</dt><dd><div class="kittext">https://jira.example.com/browse/{key}</div></dd>'));
+  assert.doesNotMatch(read, /name="issueUrl"/);
+  // Refused (H12 too): the reason, and every field as typed.
+  const res = await post("/tracker", admin, { ...fields, settings: "JIRA_URL=${HOME}", issueUrl: "https://jira.example.com/browse/<{key}>" });
+  assert.equal(res.status, 400);
+  const back = unline(res.text);
+  assert.match(back, /class="alert" role="alert">.*\$\{ 를 넣을 수 없습니다/);
+  assert.ok(back.includes(">JIRA_URL=${HOME}</textarea>"));
+  assert.ok(back.includes(">https://jira.example.com/browse/&#60;{key}&#62;</textarea>"));
+  assert.equal(board.tracker.team().settings[0].value, "https://jira.example.com", "nothing written");
+  // A member's post of the address is refused like the rest (H7).
+  assert.equal((await post("/tracker", pl, { ...fields, issueUrl: "" })).status, 403);
+  assert.equal(board.tracker.team().issueUrl, "https://jira.example.com/browse/{key}");
+});
+
+test("tracker-records-kit-plans T10, H9: a Hub whose tracker settings came before the 이슈 주소 gets it empty, its settings kept", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { TrackerSettings } = await import("../src/hub/tracker-store.ts");
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE hub_members(id TEXT PRIMARY KEY,name TEXT NOT NULL)");
+  db.exec("INSERT INTO hub_members VALUES ('m1','관리자')");
+  db.exec("CREATE TABLE hub_tracker_team(id INTEGER PRIMARY KEY CHECK(id=1),server TEXT NOT NULL,settings TEXT NOT NULL,token_name TEXT NOT NULL,updated_by TEXT NOT NULL REFERENCES hub_members(id),updated_at INTEGER NOT NULL)");
+  db.prepare("INSERT INTO hub_tracker_team VALUES (1,?,?,?,?,?)").run(IMAGE, "JIRA_URL=https://jira.example.com", "JIRA_PERSONAL_TOKEN", "m1", 1);
+  const team = new TrackerSettings(db).team();
+  assert.equal(team.server, IMAGE);
+  assert.equal(team.issueUrl, "");
+  new TrackerSettings(db); // a second start adds nothing
+});

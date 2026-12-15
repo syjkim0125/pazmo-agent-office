@@ -13,12 +13,13 @@ export const TRACKER_PLACEHOLDERS = {
   server: "예: ghcr.io/어느-팀/tracker-mcp@sha256:… 또는 https://mcp.도구.com/…",
   settings: "예: JIRA_URL=https://jira.example.com",
   tokenName: "예: JIRA_PERSONAL_TOKEN (주소로 붙는 서버는 비워 두면 Authorization 헤더로 넘깁니다)",
+  issueUrl: "예: https://jira.example.com/browse/{key}",
   guide: "예) 기획은 프로젝트 ABC의 Story, 레포 몫은 그 Story의 Task로 만들어 주세요. 시작일은 Target start, 끝난 날은 Target end 칸에 적고, 작업 시간은 log work로 남겨 주세요. 상태 이름: 할 일 → 진행 중 → 완료",
 } as const;
 export const TRACKER_SAVED = "저장했습니다.";
 
 /** What the admin typed, given back with the reason when saving failed (the quality bar's 저장 실패: 입력 유지). */
-export type TrackerTyped = { server: string; settings: string; tokenName: string; guides: Record<string, string> };
+export type TrackerTyped = { server: string; settings: string; tokenName: string; issueUrl: string; guides: Record<string, string> };
 export type TrackerPageView = {
   team: TrackerTeam;
   guides: Map<string, TrackerGuide>;
@@ -50,6 +51,7 @@ function teamForm(csrf: string, v: TrackerPageView, typed: TrackerTyped | undefi
     server: v.team.server,
     settings: settingsText(v.team),
     tokenName: v.team.tokenName,
+    issueUrl: v.team.issueUrl,
     guides: Object.fromEntries([...v.guides].map(([id, g]) => [id, g.guide])),
   };
   const P = TRACKER_PLACEHOLDERS;
@@ -58,7 +60,7 @@ function teamForm(csrf: string, v: TrackerPageView, typed: TrackerTyped | undefi
         .map((p) => `<label>${esc(p.name)} 기록 안내 글<textarea class="fit long" name="guide-${esc(p.id)}" rows="4" maxlength="${L.guide}" placeholder="${esc(P.guide)}" aria-describedby="guide-hint">${esc(value.guides[p.id] ?? "")}</textarea></label>`)
         .join("")}</fieldset>`
     : `<p class="muted">${say("아직 프로젝트가 없습니다. 프로젝트를 만들면 여기서 프로젝트마다 기록 안내 글을 넣습니다.")}</p>`;
-  return `<form method="post" action="/tracker">${csrfField(csrf)}<label>트래커 MCP 서버<textarea class="fit" name="server" rows="2" maxlength="${L.server}" placeholder="${esc(P.server)}" aria-describedby="server-hint" spellcheck="false" autocapitalize="off">${esc(value.server)}</textarea></label><p class="muted" id="server-hint">${say("sha256 다이제스트로 고정한 컨테이너 이미지나 https:// 주소 하나입니다. 비우면 모든 기록이 멈추고 일은 그대로 돕니다.")}</p><label>서버 설정 <span class="muted">(비밀이 아닌 값, 한 줄에 하나)</span><textarea class="fit" name="settings" rows="3" placeholder="${esc(P.settings)}" aria-describedby="settings-hint" spellcheck="false" autocapitalize="off">${esc(value.settings)}</textarea></label><p class="muted" id="settings-hint">${say("이름=값 형식입니다. 토큰·비밀번호는 넣지 마세요. 각자 Mac에서 넣습니다.")}</p><label>토큰을 넘길 이름<textarea class="fit" name="tokenName" rows="2" maxlength="${L.tokenName}" placeholder="${esc(P.tokenName)}" spellcheck="false" autocapitalize="off">${esc(value.tokenName)}</textarea></label>${guides}<button>저장</button></form>`;
+  return `<form method="post" action="/tracker">${csrfField(csrf)}<label>트래커 MCP 서버<textarea class="fit" name="server" rows="2" maxlength="${L.server}" placeholder="${esc(P.server)}" aria-describedby="server-hint" spellcheck="false" autocapitalize="off">${esc(value.server)}</textarea></label><p class="muted" id="server-hint">${say("sha256 다이제스트로 고정한 컨테이너 이미지나 https:// 주소 하나입니다. 비우면 모든 기록이 멈추고 일은 그대로 돕니다.")}</p><label>서버 설정 <span class="muted">(비밀이 아닌 값, 한 줄에 하나)</span><textarea class="fit" name="settings" rows="3" placeholder="${esc(P.settings)}" aria-describedby="settings-hint" spellcheck="false" autocapitalize="off">${esc(value.settings)}</textarea></label><p class="muted" id="settings-hint">${say("이름=값 형식입니다. 토큰·비밀번호는 넣지 마세요. 각자 Mac에서 넣습니다.")}</p><label>토큰을 넘길 이름<textarea class="fit" name="tokenName" rows="2" maxlength="${L.tokenName}" placeholder="${esc(P.tokenName)}" spellcheck="false" autocapitalize="off">${esc(value.tokenName)}</textarea></label><label>이슈 주소<textarea class="fit" name="issueUrl" rows="2" maxlength="${L.issueUrl}" placeholder="${esc(P.issueUrl)}" aria-describedby="issue-url-hint" spellcheck="false" autocapitalize="off">${esc(value.issueUrl)}</textarea></label><p class="muted" id="issue-url-hint">${say("이슈 키가 들어갈 자리를 {key}로 적은 https:// 주소입니다. 적으면 기획 화면의 트래커 키가 그 이슈로 가는 링크가 되고, 비워 두면 키만 보입니다.")}</p>${guides}<button>저장</button></form>`;
 }
 
 /** Everyone else: the same values, read only, with no [저장]. */
@@ -67,7 +69,7 @@ function teamRead(v: TrackerPageView): string {
   const guides = v.projects.length
     ? v.projects.map((p) => `<dt>${esc(p.name)} 기록 안내 글</dt><dd>${text(v.guides.get(p.id)?.guide ?? "")}</dd>`).join("")
     : `<dt>프로젝트마다 기록 안내 글</dt><dd>${empty}</dd>`;
-  return `<p class="muted">팀 설정은 허브 관리자만 바꿀 수 있습니다.</p><dl class="readonly"><dt>트래커 MCP 서버</dt><dd>${text(v.team.server)}</dd><dt>서버 설정</dt><dd>${text(settingsText(v.team))}</dd><dt>토큰을 넘길 이름</dt><dd>${text(v.team.tokenName)}</dd>${guides}</dl>`;
+  return `<p class="muted">팀 설정은 허브 관리자만 바꿀 수 있습니다.</p><dl class="readonly"><dt>트래커 MCP 서버</dt><dd>${text(v.team.server)}</dd><dt>서버 설정</dt><dd>${text(settingsText(v.team))}</dd><dt>토큰을 넘길 이름</dt><dd>${text(v.team.tokenName)}</dd><dt>이슈 주소</dt><dd>${text(v.team.issueUrl)}</dd>${guides}</dl>`;
 }
 
 /**
