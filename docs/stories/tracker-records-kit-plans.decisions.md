@@ -291,13 +291,19 @@ F1. Company certificate for the tracker MCP container (from T3)
 - What: the Office starts the admin's tracker MCP image without the company root certificate. A tracker whose TLS certificate comes from the company CA (likely the company Jira) fails with a connection or certificate reason.
 - Options: (a) mount the Office's CA bundle read-only into the tracker container and set SSL_CERT_FILE, REQUESTS_CA_BUNDLE and NODE_EXTRA_CA_CERTS; (b) say on the 작업 기록 연동 page that the admin's image must carry the CA itself; (c) leave it.
 - Blocks: no task; blocks the final review's real record on a company-CA tracker.
+- Answer (JongKun Kim, 2026-12-15 final review): (a) pass the Office's company CA bundle read-only into the tracker container (H10).
 
 F2. Tracker keys as links (S1) (from T4)
 - What: S1 and E3/E6 say the plan page shows `트래커: <key>` as a link. The recording run returns only keys, and none of E1's fields gives an issue address, so the keys show as text (D12).
 - Options: (a) add an "이슈 주소" field to E1's team settings, such as `https://jira.example.com/browse/{key}` (a change to E1); (b) have the recording claude report each issue's web address from the tracker's own tool results, taken only when it is https and appears in a result (no plan change; depends on each tracker MCP giving an address, and T2's fake tracker would need one); (c) keep text.
 - Blocks: the "링크로" part of E3 and E6; nothing else.
+- Answer (JongKun Kim, 2026-12-15 final review): (a) add an 이슈 주소 field to the team settings; keys link through it (H9).
 
 F3. The 예상 시간 field on the Mac entrance (from E3's QA)
 - What: a plan started from Mac claude ("허브에 올려줘") starts its split as proposed, with no confirm screen (mac-upload-starts-kit-plan S1), so the PL never sees or changes 예상 시간 there; the Tasks take the AI's estimate (D24). E3's first bullet (the PL changes 예상 시간 on the confirm screen) holds only on the web entrance.
 - Options: (a) accept: on the Mac entrance the AI's estimate stands, and E3's first bullet is read as the web entrance; (b) let the PL give or change estimates in the Mac conversation (claude asks, or "예상 시간은 레포마다 …"), which adds to E3 and the Mac guide; (c) a Mac plan waits on the web confirm screen when 작업 기록 is on (changes the Mac flow).
 - Blocks: nothing built; E3's Mac reading.
+- Answer (JongKun Kim, 2026-12-15 final review): (a) accept; a Mac-started plan keeps the AI's estimate (H11).
+
+
+R1. A `${` in the MCP server or server settings is refused on [저장] (review finding; JongKun Kim, 2026-12-15 final review, H12).

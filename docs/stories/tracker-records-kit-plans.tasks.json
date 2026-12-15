@@ -172,6 +172,18 @@
         "8ed6d1d"
       ],
       "note": null
+    },
+    {
+      "id": "T10",
+      "title": "Final review changes: 이슈 주소 field and key links (F2/H9), company CA into the tracker container (F1/H10), refuse ${ on save (H12)",
+      "serves": [
+        "E1",
+        "E3",
+        "E6"
+      ],
+      "status": "todo",
+      "commits": [],
+      "note": null
     }
   ]
 }
