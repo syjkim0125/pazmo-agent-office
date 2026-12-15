@@ -101,8 +101,9 @@ D11. The Hub keeps a plan's records in `hub_kit_records`, one row per (plan, sha
 - To reverse: costly (stored rows and events)
 - Kept true by: tests/hub-kit-records.test.mjs
 
-D12. The tracker keys show as text, not links: `트래커: <key>` in the plan head and each repo box     Status: proposed
+D12. The tracker keys show as text, not links: `트래커: <key>` in the plan head and each repo box     Status: changed
 - Chosen: the key in bold text (see F2 for the link).
+- Changed (JongKun Kim, 2026-12-15 final review, F2 (a), H9): keys link through the admin's 이슈 주소 (D35); bold text stays only while it is empty.
 - Instead of: a link built from 서버 설정 (a Jira-only guess such as JIRA_URL + /browse/; the product knows no tracker); a link the recording claude reports (not checked against any tracker yet).
 - Because: S1 needs an issue address, and the recording run returns keys only; no field of E1 gives an address.
 - You would notice it is wrong if: a person expects to click `트래커: EEVEE-12` to open the issue.
