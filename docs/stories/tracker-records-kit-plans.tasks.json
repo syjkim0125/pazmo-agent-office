@@ -181,8 +181,10 @@
         "E3",
         "E6"
       ],
-      "status": "todo",
-      "commits": [],
+      "status": "built",
+      "commits": [
+        "3369622"
+      ],
       "note": null
     }
   ]
