@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -473,4 +473,25 @@ test("tracker-records-kit-plans T10, H10: a TLS variable the admin set stays the
   const url = await fx.record({ kind: "whoami" }, { server: { kind: "url", ref: "https://127.0.0.1:9/mcp", settings: [], tokenName: null }, ca });
   assert.equal(url.kind, "failed");
   assert.deepEqual(readdirSync(ca.dir), []);
+});
+
+test("tracker-records-kit-plans T10, H10, D37: a copy left by a run the Office was stopped in is removed by a later run; a run still going keeps its copy", async () => {
+  const { sweepTrackerCa } = await import("../src/team/tracker-record.ts");
+  const fx = setup();
+  const dir = join(fx.root, ".pazmo-tracker-ca");
+  const stale = join(dir, "0b2f9c1e-1111-4a2b-8c3d-000000000001");
+  const going = join(dir, "0b2f9c1e-1111-4a2b-8c3d-000000000002");
+  const other = join(dir, "not-a-run");
+  for (const d of [stale, going, other]) {
+    mkdirSync(d, { recursive: true });
+    writeFileSync(join(d, "ca-bundle.pem"), "x");
+  }
+  const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  utimesSync(stale, old, old);
+  utimesSync(other, old, old);
+  const ca = { bundle: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n", volume: "pazmo-office-data", volumeRoot: fx.root, dir };
+  assert.equal((await fx.record({ kind: "whoami" }, { ca })).user, "alice");
+  assert.deepEqual(readdirSync(dir).sort(), ["0b2f9c1e-1111-4a2b-8c3d-000000000002", "not-a-run"]);
+  // No folder yet: nothing to do.
+  sweepTrackerCa(join(fx.root, "none"), 1);
 });

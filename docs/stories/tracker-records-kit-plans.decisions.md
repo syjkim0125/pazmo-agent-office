@@ -307,7 +307,7 @@ D37. An image tracker MCP container gets the Office's company CA bundle (`~/.paz
 - Because: H10 and F1 (a), the plan's Why (any tracker's MCP image, whatever its TLS stack) and E9 (nothing but the bundle reaches the admin's container).
 - You would notice it is wrong if: a company-CA tracker still fails with a certificate reason (an MCP server reading another variable, or a Java one that reads none), or a server's own SSL_CERT_FILE setting is overridden.
 - To reverse: cheap
-- Kept true by: tests/tracker-record.test.mjs "tracker-records-kit-plans T10, H10…" (2 tests)
+- Kept true by: tests/tracker-record.test.mjs "tracker-records-kit-plans T10, H10…" (3 tests; the third: a copy left by a run the Office was stopped in, older than twice the longest run, is removed by the next image run, from the round-2 code review)
 
 ## Flags
 

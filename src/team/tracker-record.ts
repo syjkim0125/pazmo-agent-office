@@ -29,7 +29,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
 import type { TrackerOfficeSettings } from "../hub/tracker-store.ts";
@@ -386,6 +386,29 @@ export function officeTrackerCa(env: NodeJS.ProcessEnv = process.env): TrackerCa
 export function trackerCaVariables(server: Pick<TrackerServer, "settings" | "tokenName">): { given: string[]; kept: string[] } {
   const named = new Set([...server.settings.map((s) => s.name), ...(server.tokenName ? [server.tokenName] : [])]);
   return { given: TRACKER_CA_VARIABLES.filter((n) => !named.has(n)), kept: TRACKER_CA_VARIABLES.filter((n) => named.has(n)) };
+}
+
+/**
+ * Removes the copies of runs that cannot still be going (older than `olderThanMs`): a run the Office was stopped in
+ * (an image update, `mac restart`) never reached its `finally`, and its copy would stay in the volume for good (D37).
+ * Only a run's own folder (a run id, a real folder, not a link) is removed; a run still going keeps its copy.
+ */
+export function sweepTrackerCa(dir: string, olderThanMs: number, now = Date.now()): void {
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(name)) continue;
+    try {
+      const s = lstatSync(join(dir, name));
+      if (s.isDirectory() && now - s.mtimeMs > olderThanMs) rmSync(join(dir, name), { recursive: true, force: true });
+    } catch {
+      // gone meanwhile, or not ours to read: the next run tries again
+    }
+  }
 }
 
 /** Writes the run's copy of the bundle in its own folder and gives the folder's path in the volume (its subpath). */
@@ -776,6 +799,8 @@ export async function recordTrackerEvent(input: TrackerRecordInput): Promise<Tra
     const ca = server!.kind === "image" ? (input.ca !== undefined ? input.ca : input.docker ? null : officeTrackerCa()) : null;
     let caMount: { volume: string; subpath: string } | null = null;
     if (ca) {
+      // A copy older than twice the longest run is a run's the Office was stopped in.
+      sweepTrackerCa(ca.dir, 2 * Math.max(input.timeoutMs ?? TRACKER_RECORD_MS, TRACKER_RECORD_MS));
       caDir = join(ca.dir, run);
       const placed = placeTrackerCa(ca, run);
       caMount = { volume: ca.volume, subpath: placed.subpath };
