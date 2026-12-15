@@ -1,3 +1,14 @@
+# 2026-12-15 켜 둔 사람의 Office가 kit 기획과 레포 몫을 팀의 트래커(Jira, Notion 등)에 기록합니다 ([Story](stories/tracker-records-kit-plans.md), [최종 리뷰](stories/tracker-records-kit-plans.review.md), [결정](stories/tracker-records-kit-plans.decisions.md))
+
+- 허브에 `작업 기록 연동` 페이지(`/tracker`)가 생겼습니다. 관리자가 트래커 MCP 서버(sha256 고정 이미지 또는 https 주소), 서버 설정, 토큰을 넘길 이름, 이슈 주소, 프로젝트마다 기록 안내 글을 넣고, 각자 "작업 기록 켜짐/꺼짐"을 고릅니다(기본 꺼짐). 제품 코드에는 특정 트래커가 없습니다.
+- 작업 기록을 켠 PL의 기획은 이대로 시작 때 트래커에 Story 하나와 레포 몫마다 Task가 생기고(기존 이슈 키를 주면 그 아래에 Task만), 몫을 맡은 사람의 Office가 맡을 때 담당·시작일·예상 시간·진행 중을, 머지 때 끝난 날·AI가 일한 시간(작업 로그)·완료를 자기 토큰으로 남깁니다. 기록은 kit 세션 밖에서 기록용 claude가 그 MCP 하나만 싣고 합니다. 기획 화면에 트래커 키 링크와 몫마다 기록 줄이 보입니다.
+- 레포 나누기 확인 화면에 AI가 제안한 `예상 시간`이 있고 PL이 고칩니다(Mac으로 시작한 기획은 AI 값 그대로). 토큰은 `~/.pazmo/bin/pazmo-office tracker login`으로 각자 Office에만 넣고, `/mac`에 "작업 기록 연결됨" 칸이 생겼습니다. Mac claude에게 "작업 기록 켜 줘"·"안내 글 보여 줘"를 말로 합니다.
+- 트래커가 안 되면 일은 계속되고 3일 동안 다시 시도합니다. 다시 돌아도 이슈를 두 번 만들지 않습니다(`pazmo:` 표식으로 찾음, 트래커 MCP에 검색 도구 필요). 회사 인증서는 트래커 MCP 컨테이너에 읽기 전용으로 넘깁니다.
+- story-to-dev 0.5.3 `/story`(큰 작업, Epic)로 만들었습니다. 최종 리뷰 1차는 고쳐서 수락(F1·F2·F3·`${`), 2차는 수락.
+- **확인:** QA 허브에서 가짜 트래커 MCP 이미지와 실제 모델(시험 토큰)로 E1~E9 모두 통과. 전체 시험 2635/2636(Node 24, 건너뜀 1), 실패 0. 타입 검사 오류 0. 보안 지적 없음. 리뷰 지적은 확인된 것 고침.
+- **남은 것:** 실제 회사 Jira 기록(사내망, 시험용 프로젝트)과 화면 낭독기는 사람이 확인합니다. 실제 Office 컨테이너 안의 기록, kit 세션 쪽 E9 두 줄, E8의 "권한 없음·칸 오류"는 실행하지 않았습니다. 바뀌지 않은 줄의 리뷰 지적 7건은 리뷰 파일에 남겼습니다. 회사 허브 배포는 머지 뒤 따로입니다.
+- **승인:** 사용자가 2026-12-15 최종 리뷰에 "수락"을 골랐습니다.
+
 # 2026-12-14 Mac의 Claude Code에 허브 주소를 말하면 컨테이너 Office가 설치됩니다 ([Story](stories/claude-plugin-installs-office.md), [최종 리뷰](stories/claude-plugin-installs-office.review.md), [결정](stories/claude-plugin-installs-office.decisions.md))
 
 - 이 공개 레포가 Claude Code 마켓플레이스 `pazmo-agent-office`이고, 플러그인 `pazmo-office`가 생겼습니다. 팀원이 "`https://<허브>` 허브에 Office 설치해줘"라고 하면 플러그인이 Apple Silicon·Homebrew·그 허브의 설치 한 줄을 확인한 뒤 새 터미널 창을 열어 지금과 똑같은 설치 한 줄을 돌립니다. 로그인 코드와 Mac 허용 주소는 그 창에만 나옵니다(S1a). 끝나면 설치 확인 네 칸을, 멈추면 멈춘 단계와 이유·고치는 법을 말하고, "다시 시작할까요?"에 그렇다고 할 때만 다시 엽니다.
