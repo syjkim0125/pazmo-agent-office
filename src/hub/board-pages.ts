@@ -326,7 +326,14 @@ export function waitingItems(me: Member, v: Pick<BoardView, "projects" | "plans"
     for (const ask of kitCardAsks(x))
       items.push({ rank: ask.tone === "stop" ? 0 : 1, tone: ask.tone, word: ask.word, why: ask.why, title: x.title, repo: ask.repo, story: null, path: `/plans/${x.id}`, since: ask.since });
   }
-  return items.sort((a, b) => a.rank - b.rank);
+  // The order the board shows them in (E2: the Mac lists them the same): by rank, then one row per kind (tone and word)
+  // standing where its first item falls, its items in the board's order.
+  const kinds = new Map<string, WaitItem[]>();
+  for (const w of items.sort((a, b) => a.rank - b.rank)) {
+    const key = `${w.tone} ${w.word}`;
+    kinds.set(key, [...(kinds.get(key) ?? []), w]);
+  }
+  return [...kinds.values()].flat();
 }
 
 /** A title in a row of 확인할 것: with its repo (a kit plan's ask) or Story (a Task), then how long it has waited. */
