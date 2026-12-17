@@ -230,6 +230,8 @@ case "$name" in
           *" container plan "*) if [ -n "\${FAKE_EXEC_OUT:-}" ]; then echo "$FAKE_EXEC_OUT"; fi ;;
           # tracker-records-kit-plans T9: the Office's lines for tracker on|off|status|guide.
           *" container tracker "*) if [ -n "\${FAKE_EXEC_OUT:-}" ]; then echo "$FAKE_EXEC_OUT"; fi ;;
+          # my-turn-on-hub: the Office's lines for mac waiting.
+          *" container mac-waiting") if [ -n "\${FAKE_EXEC_OUT:-}" ]; then echo "$FAKE_EXEC_OUT"; fi ;;
         esac ;;
       "exec -i")
         # What the Office printed for the Mac command's team upload, finish or plan.
@@ -1173,6 +1175,43 @@ const madeNothing = (w) => {
   assert.equal(w.calls().some((c) => /^(launchctl|brew) /.test(c)), false, w.calls().join("\n"));
   for (const f of startFiles(w)) assert.ok(existsSync(f), f);
 };
+
+// ---- my-turn-on-hub: mac waiting, what the plugin's new-conversation hook asks ----
+
+const WAITING_OUT = `허브에서 기다리는 것 1건:\n· 최종 리뷰 — 차단 API (app-be), 2일째 — ${PUBLIC}/plans/p1`;
+
+test("my-turn-on-hub E2, E4: mac waiting asks the Office that is on (or the earlier one while the Office changes version) and prints what it printed; an Office VM or container that is off ends it quietly, starting nothing", async (t) => {
+  const w = await installed(t);
+  const on = await command(w, ["mac", "waiting"], { FAKE_STATES: "pazmo-office=true", FAKE_EXEC_OUT: WAITING_OUT });
+  assert.equal(on.code, 0, on.text);
+  assert.equal(on.stdout, `${WAITING_OUT}\n`);
+  assert.equal(on.stderr, "");
+  assert.deepEqual(w.docker(), [
+    "docker version --format {{.Server.Version}}",
+    "docker container inspect --format {{.State.Running}} pazmo-office",
+    "docker exec pazmo-office pazmo-office container mac-waiting",
+  ]);
+  changedNothing(w);
+
+  const changing = await command(w, ["mac", "waiting"], { FAKE_STATES: "pazmo-office-update=true pazmo-office-previous=true", FAKE_EXEC_OUT: WAITING_OUT });
+  assert.equal(changing.code, 0, changing.text);
+  assert.ok(w.docker().includes("docker exec pazmo-office-previous pazmo-office container mac-waiting"), w.docker().join("\n"));
+  changedNothing(w);
+
+  // E4: nothing is started for it, unlike mac status, and nothing is said.
+  const off = await command(w, ["mac", "waiting"], { FAKE_STATES: "pazmo-office=false", FAKE_RUN_IMAGE: IMAGE, FAKE_RUN_OUT: WAITING_OUT });
+  assert.deepEqual([off.code, off.stdout, off.stderr], [1, "", ""]);
+  assert.equal(w.docker().some((c) => / (exec|run) /.test(c)), false, w.docker().join("\n"));
+  changedNothing(w);
+  const vmOff = await command(w, ["mac", "waiting"], { FAKE_FAIL_IN: "version --format", FAKE_STATES: "pazmo-office=true" });
+  assert.deepEqual([vmOff.code, vmOff.stdout, vmOff.stderr], [1, "", ""]);
+  assert.deepEqual(w.docker(), ["docker version --format {{.Server.Version}}"]);
+  changedNothing(w);
+  // The Office's own failure (a hub out of reach, an image from before mac-waiting) is its exit code.
+  const refused = await command(w, ["mac", "waiting"], { FAKE_STATES: "pazmo-office=true", FAKE_FAIL_IN: "container mac-waiting" });
+  assert.equal(refused.code, 1);
+  assert.equal(refused.stdout, "");
+});
 
 test("claude-plugin-installs-office T7, E9, D15: mac restart has an Office that is on restart its team Office in its container, waits for it, and ends with the hub's Office 켜짐 row", async (t) => {
   const w = await installed(t);

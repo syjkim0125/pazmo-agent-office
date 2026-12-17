@@ -441,6 +441,10 @@ const MAC_COMMAND = `#!/bin/sh
 #   ~/.pazmo/bin/pazmo-office mac restart
 #     Turns the Office on again: the Office VM when it is off, then the Office (restarted when it is on; a Task under way
 #     refuses that, and then nothing changes). Once the Office runs, its last line is the hub's Office 켜짐 row.
+#   ~/.pazmo/bin/pazmo-office mac waiting
+#     What waits on this Mac's member on the hub, as their board's 확인할 것 lists it: 허브에서 기다리는 것 N건: and a line
+#     per item; nothing when nothing waits. Only an Office that is on is asked: one that is off, or its VM, stays off and
+#     says nothing. What the pazmo-office plugin of the member's Claude Code runs when a new conversation starts.
 #   ~/.pazmo/bin/pazmo-office team upload --story <Story.md> --tasks <tasks.json> [--project <name or id>]
 #   ~/.pazmo/bin/pazmo-office team finish --story <Story number>
 #     The PL's hub upload of a Story in the older story-qa shape, which the PL runs by hand, and the result approval,
@@ -481,7 +485,7 @@ APPROVALS="$HOME/.pazmo/approvals"
 
 usage() {
   echo "사용법: ~/.pazmo/bin/pazmo-office mac disconnect | uninstall" >&2
-  echo "        ~/.pazmo/bin/pazmo-office mac status | restart" >&2
+  echo "        ~/.pazmo/bin/pazmo-office mac status | restart | waiting" >&2
   echo "        ~/.pazmo/bin/pazmo-office team upload --story <Story.md> --tasks <tasks.json> [--project <프로젝트 이름 또는 id>]" >&2
   echo "        ~/.pazmo/bin/pazmo-office team finish --story <Story 번호>" >&2
   echo "        ~/.pazmo/bin/pazmo-office team plan start --title <제목> --text <파일 또는 -> [--project <프로젝트 이름 또는 id>] [--direct] [--issue <기존 트래커 이슈 키>]" >&2
@@ -762,6 +766,22 @@ mac_status() {
   office_docker run --rm -v "$VOLUME:/home/node" "$IMAGE" pazmo-office container mac-status
 }
 
+# mac waiting (my-turn-on-hub E2, E4): what waits on this Mac's member on the hub, in the hub's words, as the Office in
+# its container asks it with this Mac's token; nothing when nothing waits. The pazmo-office plugin runs it when a new
+# Claude Code conversation starts, so it never waits on anything: an Office VM that is off, an Office container that is
+# not on (no container of its own is started for it, unlike mac status) or an Office from before it end it, exit 1,
+# and nothing is started or changed.
+mac_waiting() {
+  office_docker version --format '{{.Server.Version}}' >/dev/null 2>&1 || exit 1
+  for C in "$CONTAINER" "$CONTAINER-previous"; do
+    if [ "$(state "$C")" = true ]; then
+      office_docker exec "$C" pazmo-office container mac-waiting
+      return
+    fi
+  done
+  exit 1
+}
+
 # mac restart (claude-plugin-installs-office T7, E9, D15): the Office on again, for a person who asks for it (the
 # plugin's "Office 다시 켜줘"). The Office VM is started when its docker does not answer, as at login. An Office container
 # that is on restarts its team Office itself (its own mac restart: a Task under way refuses it, and then nothing has
@@ -873,6 +893,9 @@ case "$*" in
     exit ;;
   "mac restart")
     mac_restart
+    exit ;;
+  "mac waiting")
+    mac_waiting
     exit ;;
   "tracker login")
     tracker_login

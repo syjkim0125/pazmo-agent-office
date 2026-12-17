@@ -347,7 +347,32 @@ export type MacClient = {
   trackerRecords(): Promise<TrackerRecordsView>;
   /** tracker-records-kit-plans T9: turns the member's own 작업 기록 on or off; answers the view after it. */
   setTrackerRecords(on: boolean): Promise<TrackerRecordsView>;
+  /** my-turn-on-hub E2: what waits on the member, as their board's 확인할 것 lists it. A Hub from before it answers 404. */
+  waiting(): Promise<MacWaiting[]>;
 };
+
+/** One thing that waits on the member (my-turn-on-hub E2), in the Hub's words: printable, never markup. */
+export type MacWaiting = { word: string; title: string; repo: string | null; story: number | null; url: string; waited: string };
+/** At most this many items are taken from one answer: a board's 확인할 것 has far fewer. */
+const WAITING_MAX = 50;
+function parseWaiting(reply: unknown): MacWaiting[] {
+  if (!isObject(reply) || !Array.isArray(reply.items)) return badResponse();
+  const line = (v: unknown, max: number) => (isStr(v) ? printable(v).slice(0, max) : badResponse());
+  return reply.items.slice(0, WAITING_MAX).map((item: unknown): MacWaiting => {
+    if (!isObject(item)) return badResponse();
+    const story = item.story === null || item.story === undefined ? null : Number.isSafeInteger(item.story) ? (item.story as number) : badResponse();
+    const url = line(item.url, 2000);
+    if (!/^https?:\/\//.test(url)) return badResponse();
+    return {
+      word: line(item.word, 40),
+      title: line(item.title, 200),
+      repo: item.repo === null || item.repo === undefined ? null : line(item.repo, 200),
+      story,
+      url,
+      waited: line(item.waited, 20),
+    };
+  });
+}
 
 /** A heartbeat's version report as the Hub takes it (docs/stories/office-in-container.md E3). */
 function reportBody(r: HeartbeatReport): { office: { commit: string | null; auto: boolean }; update: HeartbeatReport["update"] } {
@@ -377,6 +402,9 @@ export function macClient(file: MacLinkFile, call: MacCall = macCall): MacClient
     },
     async setup() {
       return parseSetup(await send("GET", "/api/mac/setup"));
+    },
+    async waiting() {
+      return parseWaiting(await send("GET", "/api/mac/waiting"));
     },
     async link(repoId) {
       const reply = await send("POST", "/api/mac/link", { repoId });

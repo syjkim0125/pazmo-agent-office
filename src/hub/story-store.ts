@@ -49,6 +49,8 @@ export type BoardCard = {
   assignee: { id: string; name: string } | null;
   failure: string | null;
   heartbeatAt: number | null;
+  /** When the Task's stored state last changed (a failure is one; a heartbeat is not): since when a failed Task waits. */
+  stateAt: number;
 };
 export type BoardStory = {
   id: string;
@@ -544,6 +546,10 @@ export class StoryBoard {
   #now: () => number;
   /** tracker-records-kit-plans T1: the Hub's 작업 기록 settings, on the same db (its guides are per project). */
   readonly tracker: TrackerSettings;
+  /** The board's clock (my-turn-on-hub E1: how long 확인할 것's items waited is said by it). */
+  clock(): number {
+    return this.#now();
+  }
   constructor(db: DatabaseSync, now: () => number = Date.now) {
     this.#db = db;
     this.#now = now;
@@ -833,7 +839,7 @@ export class StoryBoard {
       repo: t.repo_id === null ? null : { id: t.repo_id, name: t.repo_name ?? "" },
       state: this.#viewState(t), stage: t.stage, column: this.#columnOf(t), columnAt: t.column_at,
       assignee: t.claimed_by === null ? null : { id: t.claimed_by, name: t.assignee_name ?? "" },
-      failure: t.failure, heartbeatAt: t.heartbeat_at,
+      failure: t.failure, heartbeatAt: t.heartbeat_at, stateAt: t.updated_at,
     };
   }
   /** A Story with its cards; of its merged cards it keeps the newest `doneMax`, most recent merge first. */

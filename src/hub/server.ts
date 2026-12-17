@@ -195,6 +195,21 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
     ...(kitBoard ? { beat: () => kitBoard.assignWaiting() } : {}),
     ...(c.board ? { tracker: c.board.tracker } : {}),
     ...(c.board ? { projects: (member: Member) => c.board!.projects({ member }).map((p) => ({ id: p.id, name: p.name })) } : {}),
+    // my-turn-on-hub E2: the member's 확인할 것, from the same view the Story board builds for them (every project, not
+    // only their own Stories, no cancelled ones).
+    ...(c.board
+      ? {
+          waiting: (member: Member) => {
+            const projects = c.board!.board({ member }, { mine: false, cancelled: false });
+            return boardPages.waitingItems(member, {
+              projects,
+              plans: c.plans ? projects.flatMap((p) => c.plans!.projectPlans(p.project.id)) : [],
+              kitPlans: c.kitPlans ? projects.flatMap((p) => c.kitPlans!.projectPlans(p.project.id)) : [],
+            });
+          },
+          now: () => c.board!.clock(),
+        }
+      : {}),
   });
   /** hub-setup-first: a hub that installs a Mac in one line holds a member at /mac until they pass the setup check. A hub
    * on its own certificate cannot pair a Mac, so it gates nobody. */
@@ -431,6 +446,7 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
             kitPlans: c.kitPlans ? projects.flatMap((p) => c.kitPlans!.projectPlans(p.project.id)) : [],
             ...(storyBoard ? { recentKitPlans: c.kitPlans?.recentPlans() ?? [], archived } : {}),
             badges: c.store.macBadges(),
+            now: board.clock(),
             mine: url.searchParams.get("mine") === "1",
             cancelled: url.searchParams.get("cancelled") === "1",
             project: url.searchParams.get("project"),

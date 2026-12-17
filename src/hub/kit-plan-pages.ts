@@ -97,8 +97,8 @@ const KIT_ASKS = {
   shareStopped: "레포 몫이 멈췄습니다. 기획 화면에서 다시 하기를 누르세요.",
   mergeStopped: "수락한 레포 몫의 머지가 실패했습니다. 기획 화면에서 이유를 읽고 다시 하기를 누르세요.",
 } as const;
-/** One thing a kit plan's PL must do, with its word and the repo it is in. */
-export type KitAsk = { tone: "need" | "stop"; why: string; word: string; repo: string | null };
+/** One thing a kit plan's PL must do, with its word, the repo it is in and since when it waits (my-turn-on-hub E1). */
+export type KitAsk = { tone: "need" | "stop"; why: string; word: string; repo: string | null; since: number };
 /** What the split or the running share asks of the PL, or that it stopped; null when nothing waits on the PL. */
 function stepAsk(c: KitPlanCard): Pick<KitAsk, "tone" | "why"> | null {
   if (c.state === "failed") return { tone: "stop", why: KIT_ASKS.splitStopped };
@@ -118,9 +118,12 @@ function stepAsk(c: KitPlanCard): Pick<KitAsk, "tone" | "why"> | null {
  */
 export function kitCardAsks(c: KitPlanCard): KitAsk[] {
   const asks: KitAsk[] = [];
-  if (c.mergeFailed) asks.push({ tone: "stop", why: KIT_ASKS.mergeStopped, word: KIT_MERGE_FAILED, repo: c.mergeFailed.repoName });
+  if (c.mergeFailed)
+    asks.push({ tone: "stop", why: KIT_ASKS.mergeStopped, word: KIT_MERGE_FAILED, repo: c.mergeFailed.repoName, since: c.mergeFailed.updatedAt });
   const step = stepAsk(c);
-  if (step) asks.push({ ...step, word: stageWord(c), repo: c.state === "running" && c.current ? c.current.repoName : null });
+  // The split's ask (이대로 시작, or it stopped) waits since the plan changed; a share's since that share's stage did.
+  const share = c.state === "running" ? c.current : null;
+  if (step) asks.push({ ...step, word: stageWord(c), repo: share ? share.repoName : null, since: share ? share.updatedAt : c.updatedAt });
   return asks;
 }
 /** The first thing a kit plan's PL must do (the card's tone), or null. */

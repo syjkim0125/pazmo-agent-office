@@ -34,7 +34,7 @@ import {
   rerunCommand,
   writeMacLink,
 } from "../team/mac.ts";
-import type { MacCall, MacLinkFile, MacSetup } from "../team/mac.ts";
+import type { MacCall, MacLinkFile, MacSetup, MacWaiting } from "../team/mac.ts";
 import { LINKED_ELSEWHERE_PROBLEM, reposDir, SYNC_BUSY, syncMacRepos } from "../team/mac-sync.ts";
 import type { MacRepoResult } from "../team/mac-sync.ts";
 import { macRestartPath } from "../team/mac-watch.ts";
@@ -752,6 +752,24 @@ export async function macSetupStatus(options: { dataDir?: string }, d: { call?: 
     throw setupFailure(error, file.hub);
   }
   return setupLines(file.hub, setup);
+}
+
+/**
+ * my-turn-on-hub E2: what waits on this Mac's member on the Hub, as their board's 확인할 것 lists it, in lines a person
+ * reads: `허브에서 기다리는 것 N건:`, then one line per item `· <word> — <title> (<repo or Story #N>), <waited> — <url>`.
+ * Nothing waits: no lines at all (E3). Asked with the Mac token in mac-link.json; changes nothing, here or on the Hub.
+ */
+export async function macWaitingLines(options: { dataDir?: string }, d: { call?: MacCall } = {}): Promise<string> {
+  const file = readMacLink(dataRoot(options.dataDir));
+  if (!file) fail("MAC_NOT_CONNECTED", "이 Mac은 아직 허브에 연결되지 않았습니다.");
+  const items = await macClient(file, d.call ?? macCall).waiting();
+  return waitingLines(items);
+}
+/** `macWaitingLines`'s words for the items (none: the empty string). */
+export function waitingLines(items: MacWaiting[]): string {
+  if (!items.length) return "";
+  const where = (w: MacWaiting) => (w.repo !== null ? ` (${w.repo})` : w.story !== null ? ` (Story #${w.story})` : "");
+  return `허브에서 기다리는 것 ${items.length}건:\n${items.map((w) => `· ${w.word} — ${w.title}${where(w)}, ${w.waited} — ${w.url}`).join("\n")}\n`;
 }
 
 /**
