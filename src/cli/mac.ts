@@ -32,6 +32,7 @@ import {
   readMacLink,
   removeMacLink,
   rerunCommand,
+  WAITING_MAX,
   writeMacLink,
 } from "../team/mac.ts";
 import type { MacCall, MacLinkFile, MacSetup, MacWaiting } from "../team/mac.ts";
@@ -762,14 +763,22 @@ export async function macSetupStatus(options: { dataDir?: string }, d: { call?: 
 export async function macWaitingLines(options: { dataDir?: string }, d: { call?: MacCall } = {}): Promise<string> {
   const file = readMacLink(dataRoot(options.dataDir));
   if (!file) fail("MAC_NOT_CONNECTED", "이 Mac은 아직 허브에 연결되지 않았습니다.");
-  const items = await macClient(file, d.call ?? macCall).waiting();
-  return waitingLines(items);
+  const { items, total } = await macClient(file, d.call ?? macCall).waiting();
+  return waitingLines(items, total);
 }
-/** `macWaitingLines`'s words for the items (none: the empty string). */
-export function waitingLines(items: MacWaiting[]): string {
+/**
+ * `macWaitingLines`'s words for the items (none: the empty string). `total`: how many the Hub listed; when it is more
+ * than WAITING_MAX, the header still says all of them and the last line counts the ones not listed, with the board's
+ * address, so the lines stay at most WAITING_MAX + 1 (the plugin hook's limit).
+ */
+export function waitingLines(items: MacWaiting[], total = items.length): string {
   if (!items.length) return "";
   const where = (w: MacWaiting) => (w.repo !== null ? ` (${w.repo})` : w.story !== null ? ` (Story #${w.story})` : "");
-  return `허브에서 기다리는 것 ${items.length}건:\n${items.map((w) => `· ${w.word} — ${w.title}${where(w)}, ${w.waited} — ${w.url}`).join("\n")}\n`;
+  const cut = total > items.length || items.length > WAITING_MAX;
+  const shown = cut ? items.slice(0, WAITING_MAX - 1) : items;
+  const lines = shown.map((w) => `· ${w.word} — ${w.title}${where(w)}, ${w.waited} — ${w.url}`);
+  if (cut) lines.push(`· 그 밖에 ${Math.max(total, items.length) - shown.length}건 — ${new URL(items[0].url).origin}/`);
+  return `허브에서 기다리는 것 ${Math.max(total, items.length)}건:\n${lines.join("\n")}\n`;
 }
 
 /**

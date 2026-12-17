@@ -49,7 +49,10 @@ export type BoardCard = {
   assignee: { id: string; name: string } | null;
   failure: string | null;
   heartbeatAt: number | null;
-  /** When the Task's stored state last changed (a failure is one; a heartbeat is not): since when a failed Task waits. */
+  /**
+   * The Task row's `updated_at`: a state change moves it, and so does a heartbeat (`heartbeat()`). A failed Task gets no
+   * heartbeat, so for it this is since when it waits; it is not a reliable since-time for a claimed or held Task.
+   */
   stateAt: number;
 };
 export type BoardStory = {

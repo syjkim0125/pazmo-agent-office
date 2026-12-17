@@ -64,5 +64,13 @@ D8. The hook passes on only the Office's own answer: its first line must be `허
 - To reverse: cheap
 - Kept true by: tests/office-plugin-install.test.mjs (my-turn-on-hub E3, E4)
 
+D9. More than 50 waiting items: the first line still counts all of them, 49 are listed, and a last line `· 그 밖에 N건 — <허브 주소>/` counts the rest   Status: proposed
+- Chosen: header with the hub's full count, 49 items and one rest line (51 lines at most, D8 unchanged)
+- Instead of: listing the first 50 and saying `50건` (what the build did: the count then differs from the board's 확인할 것)
+- Because: E2 "항목과 순서는 확인할 것과 같다" — the count must not say fewer than the board lists; found by the code review in step 3
+- You would notice it is wrong if: a person with more than 50 items hears a count other than the board's 확인할 것 count
+- To reverse: cheap
+- Kept true by: tests/team-mac-cli.test.mjs (my-turn-on-hub E2, E3)
+
 ## Flags
 - 없음

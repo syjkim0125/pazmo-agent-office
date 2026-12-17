@@ -1767,7 +1767,8 @@ test("share-pool-distribution E8, E9: two fixes that still conflict fail the mer
   assert.deepEqual([s.stage, s.merge.state, s.leased, s.conflict.fixing], ["accepted", "failed", false, false]);
   assert.equal(s.merge.reason, "두 번 맞춰도 먼저 머지된 Story와 충돌이 남았습니다(src/limit.ts, docs/a b.md). 손으로 풀고 다시 하기를 누르세요.");
   assert.equal(w.view(p1).state, "done");
-  assert.deepEqual(w.kitPlans.myPlans(w.pl.id)[0].mergeFailed, { repoName: "app-be" });
+  const { mergeFailed } = w.kitPlans.myPlans(w.pl.id)[0];
+  assert.deepEqual([mergeFailed.repoName, typeof mergeFailed.updatedAt], ["app-be", "number"], "my-turn-on-hub: with since when it waits");
   assert.equal(s.actions.retry, true);
   assert.deepEqual(conflictEvents(w, p1).map(([k, d]) => [k, d.round ?? d.rounds]), [["merge_conflict_fix", 1], ["merge_conflict_fix", 2], ["merge_conflict_gave_up", 2]]);
   // 다시 하기 is a merge again (Unchanged); a conflict then fails it again at once, with no third fix.

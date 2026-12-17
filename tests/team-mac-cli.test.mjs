@@ -756,6 +756,16 @@ test("my-turn-on-hub E2, E3: container mac-waiting asks the hub with the Mac tok
     `허브에서 기다리는 것 2건:\n· 최종 리뷰 — 차단  API (app-be), 2일째 — ${m.hub}/plans/p1\n· 멈춤(실패) — a 작업 (Story #7), 방금 — ${m.hub}/tasks/t1\n`,
   );
   assert.deepEqual(asked[0], ["GET", m.hub, "string"]);
+  // More than the 50 it takes: the header counts all of them; 49 are listed and the last line counts the rest, with
+  // the board's address, so the lines stay within the plugin hook's 51.
+  const many = Array.from({ length: 60 }, (_, i) => ({ ...item, title: `기획 ${i + 1}`, url: `${m.hub}/plans/p${i + 1}` }));
+  const cut = (await macWaitingLines({ dataDir: m.root }, { call: reply(many) })).split("\n");
+  assert.equal(cut.length, 52, "header, 49 items, the rest line, and the trailing line break");
+  assert.equal(cut[0], "허브에서 기다리는 것 60건:");
+  assert.equal(cut[49], `· 최종 리뷰 — 기획 49 (app-be), 2일째 — ${m.hub}/plans/p49`);
+  assert.equal(cut[50], `· 그 밖에 11건 — ${new URL(m.hub).origin}/`);
+  const fifty = (await macWaitingLines({ dataDir: m.root }, { call: reply(many.slice(0, 50)) })).split("\n");
+  assert.deepEqual([fifty.length, fifty[0], fifty[50]], [52, "허브에서 기다리는 것 50건:", `· 최종 리뷰 — 기획 50 (app-be), 2일째 — ${m.hub}/plans/p50`]);
   for (const bad of [{ ...item, url: "javascript:alert(1)" }, { ...item, title: "" }, { ...item, story: "7" }, "x"])
     assert.equal((await macWaitingLines({ dataDir: m.root }, { call: reply([bad]) }).catch((e) => e)).code, "HUB_BAD_RESPONSE", JSON.stringify(bad));
   assert.equal(readFileSync(macLinkPath(m.root), "utf8"), linkBefore, "it writes nothing");

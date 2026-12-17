@@ -347,18 +347,19 @@ export type MacClient = {
   trackerRecords(): Promise<TrackerRecordsView>;
   /** tracker-records-kit-plans T9: turns the member's own 작업 기록 on or off; answers the view after it. */
   setTrackerRecords(on: boolean): Promise<TrackerRecordsView>;
-  /** my-turn-on-hub E2: what waits on the member, as their board's 확인할 것 lists it. A Hub from before it answers 404. */
-  waiting(): Promise<MacWaiting[]>;
+  /** my-turn-on-hub E2: what waits on the member, as their board's 확인할 것 lists it (`total`: how many the Hub listed,
+   * `items`: the first of them, at most WAITING_MAX). A Hub from before it answers 404. */
+  waiting(): Promise<{ items: MacWaiting[]; total: number }>;
 };
 
 /** One thing that waits on the member (my-turn-on-hub E2), in the Hub's words: printable, never markup. */
 export type MacWaiting = { word: string; title: string; repo: string | null; story: number | null; url: string; waited: string };
-/** At most this many items are taken from one answer: a board's 확인할 것 has far fewer. */
-const WAITING_MAX = 50;
-function parseWaiting(reply: unknown): MacWaiting[] {
+/** At most this many items are taken from one answer: a board's 확인할 것 has far fewer; the rest are only counted. */
+export const WAITING_MAX = 50;
+function parseWaiting(reply: unknown): { items: MacWaiting[]; total: number } {
   if (!isObject(reply) || !Array.isArray(reply.items)) return badResponse();
   const line = (v: unknown, max: number) => (isStr(v) ? printable(v).slice(0, max) : badResponse());
-  return reply.items.slice(0, WAITING_MAX).map((item: unknown): MacWaiting => {
+  const items = reply.items.slice(0, WAITING_MAX).map((item: unknown): MacWaiting => {
     if (!isObject(item)) return badResponse();
     const story = item.story === null || item.story === undefined ? null : Number.isSafeInteger(item.story) ? (item.story as number) : badResponse();
     const url = line(item.url, 2000);
@@ -372,6 +373,7 @@ function parseWaiting(reply: unknown): MacWaiting[] {
       waited: line(item.waited, 20),
     };
   });
+  return { items, total: reply.items.length };
 }
 
 /** A heartbeat's version report as the Hub takes it (docs/stories/office-in-container.md E3). */

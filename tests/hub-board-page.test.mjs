@@ -1993,3 +1993,11 @@ test("E10: an approval that ends (the re-check after the merge failed) puts the 
   assert.ok(stageOf(text, "open").body.includes(`data-story="${m.number}"`), "back in 진행 중 with its stopped check");
   assert.ok(!needsOf(text).includes("승인 대기"), "what the PL is asked is the stopped check, as before");
 });
+
+test("my-turn-on-hub E2: waitingItems lists 확인할 것 in the board's row order, one row per kind where its first item falls, even when another kind stands between two of one kind", async () => {
+  const { waitingItems } = await import("../src/hub/board-pages.ts");
+  const me = { id: "m1", name: "PL" };
+  const plan = (id, state) => ({ id, title: id, state, leased: false, pl: me, updatedAt: 1 });
+  const items = waitingItems(me, { projects: [], plans: [plan("a", "questions"), plan("b", "draft"), plan("c", "questions"), plan("d", "failed")], kitPlans: [] });
+  assert.deepEqual(items.map((w) => w.title), ["d", "a", "c", "b"], "stopped first, then the two 질문 together where the first stands, then the draft");
+});
