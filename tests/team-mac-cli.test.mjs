@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync
 import { join } from "node:path";
 import test from "node:test";
 import { OfficeError, locate, packageRoot } from "../src/cli/project.ts";
-import { MAC_ACTIONS, macCommand, macSetupStatus, ttyGhLogin } from "../src/cli/mac.ts";
+import { MAC_ACTIONS, macCommand, macSetupStatus, macWaitingLines, ttyGhLogin } from "../src/cli/mac.ts";
 import { importMacLink } from "../src/cli/container-setup.ts";
 import { hubCall, readLinkConfig, writeLinkConfig } from "../src/runtime/hub-link.ts";
 import { launchAgentPath } from "../src/team/launch-agent.ts";
@@ -736,6 +736,39 @@ test("mac status shows member, repos, links, agent and team; a revoked Mac shows
   assert.equal(bad.connected, false);
   assert.match(bad.problem, /chmod 600/);
   assert.equal(bad.repos.length, 2);
+});
+
+test("my-turn-on-hub E2, E3: container mac-waiting asks the hub with the Mac token and says what waits on its member in lines; nothing when nothing does; an answer it cannot read is refused", async (t) => {
+  const m = await world(t, ["app-be"]);
+  assert.equal((await macWaitingLines({ dataDir: m.root }, { call: m.call }).catch((e) => e)).code, "MAC_NOT_CONNECTED");
+  await m.connect();
+  const linkBefore = readFileSync(macLinkPath(m.root), "utf8");
+  assert.equal(await macWaitingLines({ dataDir: m.root }, { call: m.call }), "", "the real hub: nothing waits on this member");
+  const asked = [];
+  const reply = (items) => async (link, method, path, body) => {
+    if (path !== "/api/mac/waiting") return m.call(link, method, path, body);
+    asked.push([method, link.hub, typeof link.token]);
+    return { items };
+  };
+  const item = { tone: "need", word: "최종 리뷰", why: "…", title: "차단\u001b API", repo: "app-be", story: null, url: `${m.hub}/plans/p1`, since: 1, waited: "2일째" };
+  assert.equal(
+    await macWaitingLines({ dataDir: m.root }, { call: reply([item, { ...item, word: "멈춤(실패)", title: "a 작업", repo: null, story: 7, url: `${m.hub}/tasks/t1`, waited: "방금" }]) }),
+    `허브에서 기다리는 것 2건:\n· 최종 리뷰 — 차단  API (app-be), 2일째 — ${m.hub}/plans/p1\n· 멈춤(실패) — a 작업 (Story #7), 방금 — ${m.hub}/tasks/t1\n`,
+  );
+  assert.deepEqual(asked[0], ["GET", m.hub, "string"]);
+  // More than the 50 it takes: the header counts all of them; 49 are listed and the last line counts the rest, with
+  // the board's address, so the lines stay within the plugin hook's 51.
+  const many = Array.from({ length: 60 }, (_, i) => ({ ...item, title: `기획 ${i + 1}`, url: `${m.hub}/plans/p${i + 1}` }));
+  const cut = (await macWaitingLines({ dataDir: m.root }, { call: reply(many) })).split("\n");
+  assert.equal(cut.length, 52, "header, 49 items, the rest line, and the trailing line break");
+  assert.equal(cut[0], "허브에서 기다리는 것 60건:");
+  assert.equal(cut[49], `· 최종 리뷰 — 기획 49 (app-be), 2일째 — ${m.hub}/plans/p49`);
+  assert.equal(cut[50], `· 그 밖에 11건 — ${new URL(m.hub).origin}/`);
+  const fifty = (await macWaitingLines({ dataDir: m.root }, { call: reply(many.slice(0, 50)) })).split("\n");
+  assert.deepEqual([fifty.length, fifty[0], fifty[50]], [52, "허브에서 기다리는 것 50건:", `· 최종 리뷰 — 기획 50 (app-be), 2일째 — ${m.hub}/plans/p50`]);
+  for (const bad of [{ ...item, url: "javascript:alert(1)" }, { ...item, title: "" }, { ...item, story: "7" }, "x"])
+    assert.equal((await macWaitingLines({ dataDir: m.root }, { call: reply([bad]) }).catch((e) => e)).code, "HUB_BAD_RESPONSE", JSON.stringify(bad));
+  assert.equal(readFileSync(macLinkPath(m.root), "utf8"), linkBefore, "it writes nothing");
 });
 
 test("claude-plugin-installs-office T1, D1: container mac-status says the hub's four setup checks, each 통과 or 아직 with why, and the Office version line, naming only the hub; it writes nothing", async (t) => {

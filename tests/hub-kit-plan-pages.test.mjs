@@ -727,7 +727,7 @@ test("F4: kit plans show on the board's 기획 중 column, in the PL's 확인할
   const card = (id, word, tone, repo) =>
     `<li class="scard draft"><p class="kind">웹 기획</p><a class="stitle" href="/plans/${id}">쿠폰 발급</a><p><span class="pill ${tone}">${word}</span></p>${repo ? `<p class="sprog">${repo} 레포 몫</p>` : ""}<p class="speople">`;
   const row = (id, word, tone, why, repo) =>
-    `<li><p class="ghead"><span class="pill ${tone}">${word}</span><span class="count">1</span><span class="gwhy">${why}</span></p><p class="glinks"><a href="/plans/${id}"><b>쿠폰 발급</b>${repo ? ` <span class="muted">${repo}</span>` : ""}</a></p></li>`;
+    `<li><p class="ghead"><span class="pill ${tone}">${word}</span><span class="count">1</span><span class="gwhy">${why}</span></p><p class="glinks"><a href="/plans/${id}"><b>쿠폰 발급</b>${repo ? ` <span class="muted">${repo}</span>` : ""} <span class="muted waited">· 방금</span></a></p></li>`;
   const mine = (id, word, tone, where) =>
     `<section><h2>내가 쓰는 Story</h2><ul class="work"><li><p><a href="/plans/${id}">쿠폰 발급</a> <span class="pill ${tone}">${word}</span></p><p class="muted">${where}</p></li></ul></section>`;
 
@@ -792,7 +792,7 @@ test("F4: kit plans show on the board's 기획 중 column, in the PL's 확인할
   assert.ok(text.includes(card(id, "멈춤", "stop", "app-be")));
   const box = needs(text);
   assert.ok(box.includes('<li><p class="ghead"><span class="pill stop">멈춤</span><span class="count">2</span></p>'), "one row, two reasons");
-  assert.ok(box.includes(`<a href="/plans/${id}"><b>쿠폰 발급</b> <span class="muted">app-be</span></a><a href="/plans/${split}"><b>쿠폰 발급</b></a>`));
+  assert.ok(box.includes(`<a href="/plans/${id}"><b>쿠폰 발급</b> <span class="muted">app-be</span> <span class="muted waited">· 방금</span></a><a href="/plans/${split}"><b>쿠폰 발급</b> <span class="muted waited">· 방금</span></a>`));
   assert.ok((await board(w.b)).includes(card(id, "멈춤", "stop", "app-be")));
 
   // A cancelled plan leaves the board and /me.
@@ -890,7 +890,7 @@ test("F7: a failed merge of an accepted share stays on the board, in the PL's �
   const card = (id, word, tone, repo) =>
     `<li class="scard draft"><p class="kind">웹 기획</p><a class="stitle" href="/plans/${id}">쿠폰 발급</a><p><span class="pill ${tone}">${word}</span></p><p class="sprog">${repo} 레포 몫</p><p class="speople">`;
   const row = (id, word, tone, why, repo) =>
-    `<li><p class="ghead"><span class="pill ${tone}">${word}</span><span class="count">1</span><span class="gwhy">${why}</span></p><p class="glinks"><a href="/plans/${id}"><b>쿠폰 발급</b> <span class="muted">${repo}</span></a></p></li>`;
+    `<li><p class="ghead"><span class="pill ${tone}">${word}</span><span class="count">1</span><span class="gwhy">${why}</span></p><p class="glinks"><a href="/plans/${id}"><b>쿠폰 발급</b> <span class="muted">${repo}</span> <span class="muted waited">· 방금</span></a></p></li>`;
   const mine = (id, word, tone, where) =>
     `<li><p><a href="/plans/${id}">쿠폰 발급</a> <span class="pill ${tone}">${word}</span></p><p class="muted">${where}</p></li>`;
   const MERGE = "수락한 레포 몫의 머지가 실패했습니다. 기획 화면에서 이유를 읽고 다시 하기를 누르세요.";

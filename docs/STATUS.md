@@ -1,3 +1,14 @@
+# 2026-12-17 Mac claude 새 대화의 첫 답이 허브에서 내 차례로 기다리는 것과 며칠째인지를 알려 줍니다 ([Story](stories/my-turn-on-hub.md), [최종 리뷰](stories/my-turn-on-hub.review.md), [결정](stories/my-turn-on-hub.decisions.md))
+
+- 허브 보드의 **확인할 것** 항목마다 기다린 시간(`방금`, `N시간째`, `N일째`)이 붙습니다. 버튼과 기존 문장은 그대로입니다.
+- 허브에 `GET /api/mac/waiting`(Mac 토큰, 그 사람의 확인할 것과 같은 항목·순서)이, Mac 명령에 `~/.pazmo/bin/pazmo-office mac waiting`이 생겼습니다. 켜진 Office에만 묻고, 꺼져 있으면 아무것도 켜지 않습니다.
+- pazmo-office 플러그인에 새 대화 시작 훅(SessionStart `startup`)이 생겼습니다. 기다리는 것이 있으면 Claude가 첫 답 맨 앞에서 `허브에서 기다리는 것 N건:`과 항목을 말하고, 없거나 4초 안에 답이 없으면 아무 말도 하지 않습니다. 이어 하는 대화·`/clear`·압축 뒤에는 묻지 않습니다. `claude -p`·Agent SDK 실행에서도 말합니다(사용자 결정).
+- 받으려면 팀원이 플러그인을 업데이트합니다. 허브와 Office는 재배포 뒤 지금처럼 따라갑니다.
+- story-to-dev 0.5.3 `/story`(중간 작업)로 만들었습니다. 메일·메신저·macOS 배너·Jira·다시 알림은 사용자가 범위에서 뺐습니다.
+- **확인:** E1~E6 모두 통과(실제 `claude -p --plugin-dir`로 첫 답 확인 포함). 전체 시험 2642/2643(Node 24, 건너뜀 1), 실패 0. 타입 검사 오류 0. 보안 지적 없음. 리뷰 지적 2건 고침.
+- **남은 것:** 대화형 터미널과 데스크톱 앱 Code 탭에서의 첫 답, 실제 Office 컨테이너의 `mac waiting`(머지·재배포 뒤), 화면 낭독기는 사람이 확인합니다. 다른 팀원이 지은 제목 속 지시를 Claude가 따르지 않는지는 확인하지 않았습니다.
+- **승인:** 사용자가 2026-12-17 최종 리뷰에 "수락"(사람이 정할 것 둘 다 (a))을 골랐습니다.
+
 # 2026-12-15 켜 둔 사람의 Office가 kit 기획과 레포 몫을 팀의 트래커(Jira, Notion 등)에 기록합니다 ([Story](stories/tracker-records-kit-plans.md), [최종 리뷰](stories/tracker-records-kit-plans.review.md), [결정](stories/tracker-records-kit-plans.decisions.md))
 
 - 허브에 `작업 기록 연동` 페이지(`/tracker`)가 생겼습니다. 관리자가 트래커 MCP 서버(sha256 고정 이미지 또는 https 주소), 서버 설정, 토큰을 넘길 이름, 이슈 주소, 프로젝트마다 기록 안내 글을 넣고, 각자 "작업 기록 켜짐/꺼짐"을 고릅니다(기본 꺼짐). 제품 코드에는 특정 트래커가 없습니다.

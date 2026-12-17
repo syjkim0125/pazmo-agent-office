@@ -202,10 +202,16 @@ export type KitPlanCard = {
   state: KitPlanState;
   /** A live lease on the split step: the PL's Office is proposing now. */
   leased: boolean;
-  /** The share running now, if any; `leased`: its executor's Office is on it. */
-  current: { repoName: string; stage: KitShareStage; waitingOn: KitWaitingOn | null; leased: boolean } | null;
-  /** The first accepted share whose merge failed and waits for the PL's 다시 하기 (F7), in a running or done plan. */
-  mergeFailed: { repoName: string } | null;
+  /**
+   * The share running now, if any; `leased`: its executor's Office is on it. `updatedAt`: when its stage last changed
+   * (an Office's heartbeat or lease does not change it): since when what it asks of the PL waits (my-turn-on-hub E1).
+   */
+  current: { repoName: string; stage: KitShareStage; waitingOn: KitWaitingOn | null; leased: boolean; updatedAt: number } | null;
+  /**
+   * The first accepted share whose merge failed and waits for the PL's 다시 하기 (F7), in a running or done plan;
+   * `updatedAt`: since when it waits.
+   */
+  mergeFailed: { repoName: string; updatedAt: number } | null;
   updatedAt: number;
 };
 /**
@@ -360,7 +366,7 @@ type PlanInput = { projectId: unknown; title: unknown; intent: unknown; direct: 
 type CheckedPlan = { projectId: string; title: string; intent: string; direct: boolean; trackerIssue: string | null };
 /** The accepted shares of plan `plan` (an SQL term) whose merge failed (F7): the PL retries them from the plan page, even after the plan is done. */
 const mergeFailedIn = (plan: string) =>
-  `SELECT s.repo_name FROM hub_kit_shares s WHERE s.plan_id=${plan} AND s.stage='accepted' AND json_extract(s.merge,'$.state')='failed'`;
+  `SELECT s.repo_name,s.updated_at FROM hub_kit_shares s WHERE s.plan_id=${plan} AND s.stage='accepted' AND json_extract(s.merge,'$.state')='failed'`;
 /** The plans the board and /me show: unfinished ones, and done ones with a failed merge to do again (F7). */
 const ON_BOARD = `(p.state NOT IN ('done','cancelled') OR (p.state='done' AND EXISTS(${mergeFailedIn("p.id")})))`;
 /**
@@ -1299,7 +1305,7 @@ export class KitPlanBoard {
     );
     const mergeFailed =
       row.state === "running" || row.state === "done"
-        ? this.#get<{ repo_name: string }>(`${mergeFailedIn("?")} ORDER BY s.position LIMIT 1`, row.id)
+        ? this.#get<{ repo_name: string; updated_at: number }>(`${mergeFailedIn("?")} ORDER BY s.position LIMIT 1`, row.id)
         : undefined;
     return {
       id: row.id,
@@ -1317,9 +1323,10 @@ export class KitPlanBoard {
             // A share about to start over on another Office (S6c) asks nothing of the PL.
             waitingOn: this.#handover(current, row) ? "office" : current.waiting_on,
             leased: this.#live(current),
+            updatedAt: current.updated_at,
           }
         : null,
-      mergeFailed: mergeFailed ? { repoName: mergeFailed.repo_name } : null,
+      mergeFailed: mergeFailed ? { repoName: mergeFailed.repo_name, updatedAt: mergeFailed.updated_at } : null,
       updatedAt: row.updated_at,
     };
   }

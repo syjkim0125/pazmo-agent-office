@@ -499,16 +499,68 @@ test("확인할 것 lists what waits on the viewer, and is gone when nothing doe
   assert.match(pl, /^<h2 id="needs">확인할 것 <span class="count">3<\/span><\/h2>/);
   assert.ok(!page.includes("나를 기다리는 일"), "the old title is gone from the page");
   // D44: each kind is one row (word, count, shared reason) with its titles as links.
-  assert.ok(unline(pl).includes(`<p class="ghead"><span class="pill need">승인 대기</span><span class="count">1</span><span class="gwhy">${AWAITING_G4_BOARD}</span></p><p class="glinks"><a href="/stories/${g4.storyId}"><b>승인 Story</b></a></p>`), "the Story waiting for its result approval");
+  assert.ok(unline(pl).includes(`<p class="ghead"><span class="pill need">승인 대기</span><span class="count">1</span><span class="gwhy">${AWAITING_G4_BOARD}</span></p><p class="glinks"><a href="/stories/${g4.storyId}"><b>승인 Story</b> <span class="muted waited">· 방금</span></a></p>`), "the Story waiting for its result approval");
   // C's Task, read by the PL: what stopped it and who can retry (U49).
-  assert.ok(unline(pl).includes(`<p class="ghead"><span class="pill stop">멈춤(실패)</span><span class="count">1</span><span class="gwhy">AI 사용 한도가 6시간 안에 풀리지 않았습니다. 맡은 사람이 다시 시도할 수 있습니다.</span></p><p class="glinks"><a href="/tasks/${claim.taskId}"><b>a 작업</b> <span class="muted">Story #${s.number}</span></a></p>`), "a stopped Task of the PL's Story");
-  assert.ok(pl.includes(`<p class="ghead"><span class="pill need">초안</span><span class="count">1</span>`) && pl.includes(`<a href="/plans/${planId}"><b>초안 기획</b></a>`), "the PL's draft to read");
+  assert.ok(unline(pl).includes(`<p class="ghead"><span class="pill stop">멈춤(실패)</span><span class="count">1</span><span class="gwhy">AI 사용 한도가 6시간 안에 풀리지 않았습니다. 맡은 사람이 다시 시도할 수 있습니다.</span></p><p class="glinks"><a href="/tasks/${claim.taskId}"><b>a 작업</b> <span class="muted">Story #${s.number}</span> <span class="muted waited">· 방금</span></a></p>`), "a stopped Task of the PL's Story");
+  assert.ok(pl.includes(`<p class="ghead"><span class="pill need">초안</span><span class="count">1</span>`) && pl.includes(`<a href="/plans/${planId}"><b>초안 기획</b> <span class="muted waited">· 방금</span></a>`), "the PL's draft to read");
 
   const mine = needsOf((await h.get("/", h.c)).text);
   assert.ok(mine.includes(`href="/tasks/${claim.taskId}"`), "C holds the stopped Task");
   assert.ok(!mine.includes(g4.storyId) && !mine.includes(planId), "not C's Story or plan");
   assert.equal(needsOf((await h.get("/", h.b)).text), null, "nothing waits on B: no box");
   assert.ok(needsOf((await h.get("/?mine=1", h.pl)).text), "the box stays under 내 Story만");
+});
+
+test("my-turn-on-hub E1, E2, E6: 확인할 것 says how long each item waited by the board's clock, and /api/mac/waiting gives a Mac's member the same items, nobody else's", async (t) => {
+  const h = await team(t);
+  const g4 = h.open(h.publish("승인 Story", ["a"]));
+  advance(h, g4, "awaiting_g4");
+  const s = h.open(h.publish("쿠폰 발급", ["a"]));
+  const c = h.cBe();
+  const claim = h.board.claimNext(c);
+  h.board.reportFailed(c, claim.taskId, claim.claimId, "RUNNER_LIMIT claude: usage limit");
+  const HOLDER = "b".repeat(32);
+  const planId = h.plans.createPlan(h.pl.member, { projectId: h.projectId, title: "초안 기획", intent: "쿠폰 만료를 알리고 싶다", risk: "normal" }).planId;
+  const l = h.plans.next(h.plBe, HOLDER);
+  h.plans.result(h.plBe, HOLDER, planId, l.leaseId, l.revision, { kind: "draft", text: "# Story: 초안 기획\n", story: { title: "초안 기획" } });
+  const waitedIn = async (who) => [...needsOf((await h.get("/", who)).text).matchAll(/<span class="muted waited">· ([^<]*)<\/span><\/a>/g)].map((m) => m[1]);
+
+  assert.deepEqual(await waitedIn(h.pl), ["방금", "방금", "방금"], "under an hour");
+  h.clock.board += 59 * 60_000;
+  assert.deepEqual(await waitedIn(h.pl), ["방금", "방금", "방금"], "59 minutes is still 방금");
+  h.clock.board += 60_000;
+  assert.deepEqual(await waitedIn(h.pl), ["1시간째", "1시간째", "1시간째"], "an hour");
+  h.clock.board += 22 * 3_600_000 + 59 * 60_000;
+  assert.deepEqual(await waitedIn(h.pl), ["23시간째", "23시간째", "23시간째"]);
+  h.clock.board += 60_000 + 24 * 3_600_000;
+  assert.deepEqual(await waitedIn(h.pl), ["2일째", "2일째", "2일째"], "whole days");
+
+  const token = (who) => {
+    const started = h.store.startMac("내 Mac");
+    h.store.approveMac(who.member, started.userCode);
+    return h.store.pollMac(started.deviceCode).macToken;
+  };
+  const waiting = async (macToken) => {
+    const res = await h.api("GET", "/api/mac/waiting", { protocol: "4", token: macToken });
+    assert.equal(res.status, 200, res.text);
+    return res.json.items.map((i) => ({ ...i, url: new URL(i.url).pathname, https: new URL(i.url).protocol === "https:" }));
+  };
+  const items = await waiting(token(h.pl));
+  assert.deepEqual(
+    items.map((i) => [i.tone, i.word, i.title, i.repo, i.story, i.url, i.waited, i.https]),
+    [
+      ["stop", "멈춤(실패)", "a 작업", null, s.number, `/tasks/${claim.taskId}`, "2일째", true],
+      ["need", "초안", "초안 기획", null, null, `/plans/${planId}`, "2일째", true],
+      ["need", "승인 대기", "승인 Story", null, null, `/stories/${g4.storyId}`, "2일째", true],
+    ],
+    "the PL's 확인할 것, in its order, with full addresses",
+  );
+  assert.equal(items[2].why, AWAITING_G4_BOARD, "in the board's words");
+  // E6: C holds the stopped Task and sees it alone; nothing waits on B.
+  assert.deepEqual((await waiting(token(h.c))).map((i) => i.url), [`/tasks/${claim.taskId}`]);
+  assert.deepEqual(await waiting(token(h.b)), []);
+  assert.equal((await h.api("GET", "/api/mac/waiting", { protocol: "4" })).status, 401, "a Mac token is needed");
+  assert.equal((await h.api("POST", "/api/mac/waiting", { protocol: "4", token: token(h.pl), body: {} })).status, 405, "read only");
 });
 
 test("a lane says how many of its Tasks are done", async (t) => {
@@ -708,8 +760,8 @@ test("확인할 것 also lists a held Task, my stopped plan and which Story a Ta
   h.plans.result(h.plBe, HOLDER, planId, l.leaseId, l.revision, { kind: "failed", reason: "모델이 멈췄습니다." });
   const box = needsOf((await h.get("/", h.pl)).text);
   // D44: one row per kind, the reason once, the titles as links.
-  assert.ok(unline(box).includes(`<li><p class="ghead"><span class="pill stop">멈춤(Mac 소식 없음)</span><span class="count">1</span><span class="gwhy">맡은 사람의 Mac이 10분 넘게 조용합니다.</span></p><p class="glinks"><a href="/tasks/${k.taskId}"><b>a 작업</b> <span class="muted">Story #${s.number}</span></a></p></li>`));
-  assert.ok(unline(box).includes(`<li><p class="ghead"><span class="pill stop">멈춤</span><span class="count">1</span><span class="gwhy">기획이 멈췄습니다. 기획 화면에서 다시 시도하세요.</span></p><p class="glinks"><a href="/plans/${planId}"><b>멈춘 기획</b></a></p></li>`));
+  assert.ok(unline(box).includes(`<li><p class="ghead"><span class="pill stop">멈춤(Mac 소식 없음)</span><span class="count">1</span><span class="gwhy">맡은 사람의 Mac이 10분 넘게 조용합니다.</span></p><p class="glinks"><a href="/tasks/${k.taskId}"><b>a 작업</b> <span class="muted">Story #${s.number}</span> <span class="muted waited">· 방금</span></a></p></li>`));
+  assert.ok(unline(box).includes(`<li><p class="ghead"><span class="pill stop">멈춤</span><span class="count">1</span><span class="gwhy">기획이 멈췄습니다. 기획 화면에서 다시 시도하세요.</span></p><p class="glinks"><a href="/plans/${planId}"><b>멈춘 기획</b> <span class="muted waited">· 방금</span></a></p></li>`));
   assert.ok(needsOf((await h.get("/tasks", h.pl)).text), "the box is on the Task board too");
 });
 
@@ -910,11 +962,11 @@ test("확인할 것 groups rows of the same word into one row, hides none and pu
   assert.deepEqual(groups.map((g) => g.word), ["stop 멈춤(실패)", "need 초안", "need 승인 대기"], "stopped, then plans waiting for an answer, then approvals");
   const nameOf = (taskId) => `${Object.entries(s.tasks).find(([, id]) => id === taskId)[0]} 작업`;
   assert.equal(groups[0].head, '<span class="pill stop">멈춤(실패)</span><span class="count">2</span>', "two different reasons: none on the row, each on its Task page");
-  for (const k of [one, two]) assert.ok(groups[0].links.includes(`<a href="/tasks/${k.taskId}"><b>${nameOf(k.taskId)}</b> <span class="muted">Story #${s.number}</span></a>`));
+  for (const k of [one, two]) assert.ok(groups[0].links.includes(`<a href="/tasks/${k.taskId}"><b>${nameOf(k.taskId)}</b> <span class="muted">Story #${s.number}</span> <span class="muted waited">· 방금</span></a>`));
   assert.equal(groups[0].links.match(/<a /g).length, 2);
-  assert.ok(groups[1].links === `<a href="/plans/${planId}"><b>초안 기획</b></a>`);
+  assert.ok(groups[1].links === `<a href="/plans/${planId}"><b>초안 기획</b> <span class="muted waited">· 방금</span></a>`);
   assert.equal(unline(groups[2].head), `<span class="pill need">승인 대기</span><span class="count">2</span><span class="gwhy">${AWAITING_G4_BOARD}</span>`, "one shared reason, said once");
-  assert.equal(groups[2].links, g4.map((x, i) => `<a href="/stories/${x.storyId}"><b>${["승인 하나", "승인 둘"][i]}</b></a>`).join(""), "no row hidden");
+  assert.equal(groups[2].links, g4.map((x, i) => `<a href="/stories/${x.storyId}"><b>${["승인 하나", "승인 둘"][i]}</b> <span class="muted waited">· 방금</span></a>`).join(""), "no row hidden");
   assert.equal(unline(box).split(AWAITING_G4_BOARD).length, 2);
 });
 
@@ -1940,4 +1992,12 @@ test("E10: an approval that ends (the re-check after the merge failed) puts the 
   assert.ok(!text.includes("머지 중"), "no 머지 중 without an approval");
   assert.ok(stageOf(text, "open").body.includes(`data-story="${m.number}"`), "back in 진행 중 with its stopped check");
   assert.ok(!needsOf(text).includes("승인 대기"), "what the PL is asked is the stopped check, as before");
+});
+
+test("my-turn-on-hub E2: waitingItems lists 확인할 것 in the board's row order, one row per kind where its first item falls, even when another kind stands between two of one kind", async () => {
+  const { waitingItems } = await import("../src/hub/board-pages.ts");
+  const me = { id: "m1", name: "PL" };
+  const plan = (id, state) => ({ id, title: id, state, leased: false, pl: me, updatedAt: 1 });
+  const items = waitingItems(me, { projects: [], plans: [plan("a", "questions"), plan("b", "draft"), plan("c", "questions"), plan("d", "failed")], kitPlans: [] });
+  assert.deepEqual(items.map((w) => w.title), ["d", "a", "c", "b"], "stopped first, then the two 질문 together where the first stands, then the draft");
 });

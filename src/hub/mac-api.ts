@@ -1,4 +1,5 @@
 import type { IncomingMessage } from "node:http";
+import { waitedFor, type WaitItem } from "./board-pages.ts";
 import { officeVersionText } from "./pages.ts";
 import { HUB_MAC_PROTOCOL } from "./protocol.ts";
 import type { RateLimit } from "./rate-limit.ts";
@@ -42,6 +43,7 @@ const ROUTES: Record<string, readonly Method[]> = {
   "/api/mac/tracker": ["GET"],
   "/api/mac/tracker-token": ["POST"],
   "/api/mac/tracker-records": ["GET", "POST"],
+  "/api/mac/waiting": ["GET"],
 };
 const TOKEN_STATES = ["ok", "refused", "missing"] as const;
 
@@ -68,6 +70,11 @@ export function macApi(
     /** tracker-records-kit-plans T9: the Hub's projects (id and name), each with its 기록 안내 글 on
      * `/api/mac/tracker-records`. Absent: none are listed. */
     projects?: (member: Member) => { id: string; name: string }[];
+    /** my-turn-on-hub E2: what waits on the member, as their board's 확인할 것 lists it. Absent (a hub without the
+     * Story board): `/api/mac/waiting` answers no items. */
+    waiting?: (member: Member) => WaitItem[];
+    /** The clock `/api/mac/waiting` says how long each item waited by; tests set it. */
+    now?: () => number;
   },
 ): LinkHandler {
   return async (req, res, url) => {
@@ -107,6 +114,23 @@ export function macApi(
     let mac = authorize();
     if (!mac) return unauthorized();
     if (path === "/api/mac/repos") return json(res, 200, { repos: store.macRepos(mac) });
+    // my-turn-on-hub E2, E6: what waits on this Mac's member, the items of their board's 확인할 것 in its order, each
+    // with the page's full address and how long it waited in the board's words. Only that member's; read only.
+    if (path === "/api/mac/waiting") {
+      const now = (o.now ?? Date.now)();
+      const items = (o.waiting?.(mac.member) ?? []).map((w) => ({
+        tone: w.tone,
+        word: w.word,
+        why: w.why,
+        title: w.title,
+        repo: w.repo,
+        story: w.story,
+        url: `${o.base()}${w.path}`,
+        since: w.since,
+        waited: waitedFor(w.since, now),
+      }));
+      return json(res, 200, { items });
+    }
     // claude-plugin-installs-office D1: the member's four setup rows and the Office version line, in /mac's own words,
     // for the Mac's `mac status`. Read only.
     if (path === "/api/mac/setup") {

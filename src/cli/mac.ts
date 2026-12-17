@@ -32,9 +32,10 @@ import {
   readMacLink,
   removeMacLink,
   rerunCommand,
+  WAITING_MAX,
   writeMacLink,
 } from "../team/mac.ts";
-import type { MacCall, MacLinkFile, MacSetup } from "../team/mac.ts";
+import type { MacCall, MacLinkFile, MacSetup, MacWaiting } from "../team/mac.ts";
 import { LINKED_ELSEWHERE_PROBLEM, reposDir, SYNC_BUSY, syncMacRepos } from "../team/mac-sync.ts";
 import type { MacRepoResult } from "../team/mac-sync.ts";
 import { macRestartPath } from "../team/mac-watch.ts";
@@ -752,6 +753,32 @@ export async function macSetupStatus(options: { dataDir?: string }, d: { call?: 
     throw setupFailure(error, file.hub);
   }
   return setupLines(file.hub, setup);
+}
+
+/**
+ * my-turn-on-hub E2: what waits on this Mac's member on the Hub, as their board's 확인할 것 lists it, in lines a person
+ * reads: `허브에서 기다리는 것 N건:`, then one line per item `· <word> — <title> (<repo or Story #N>), <waited> — <url>`.
+ * Nothing waits: no lines at all (E3). Asked with the Mac token in mac-link.json; changes nothing, here or on the Hub.
+ */
+export async function macWaitingLines(options: { dataDir?: string }, d: { call?: MacCall } = {}): Promise<string> {
+  const file = readMacLink(dataRoot(options.dataDir));
+  if (!file) fail("MAC_NOT_CONNECTED", "이 Mac은 아직 허브에 연결되지 않았습니다.");
+  const { items, total } = await macClient(file, d.call ?? macCall).waiting();
+  return waitingLines(items, total);
+}
+/**
+ * `macWaitingLines`'s words for the items (none: the empty string). `total`: how many the Hub listed; when it is more
+ * than WAITING_MAX, the header still says all of them and the last line counts the ones not listed, with the board's
+ * address, so the lines stay at most WAITING_MAX + 1 (the plugin hook's limit).
+ */
+export function waitingLines(items: MacWaiting[], total = items.length): string {
+  if (!items.length) return "";
+  const where = (w: MacWaiting) => (w.repo !== null ? ` (${w.repo})` : w.story !== null ? ` (Story #${w.story})` : "");
+  const cut = total > items.length || items.length > WAITING_MAX;
+  const shown = cut ? items.slice(0, WAITING_MAX - 1) : items;
+  const lines = shown.map((w) => `· ${w.word} — ${w.title}${where(w)}, ${w.waited} — ${w.url}`);
+  if (cut) lines.push(`· 그 밖에 ${Math.max(total, items.length) - shown.length}건 — ${new URL(items[0].url).origin}/`);
+  return `허브에서 기다리는 것 ${Math.max(total, items.length)}건:\n${lines.join("\n")}\n`;
 }
 
 /**

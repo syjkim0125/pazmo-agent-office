@@ -58,6 +58,8 @@ export type BoardView = {
   kitPlans?: KitPlanCard[];
   /** kit-plans-done-archive E1: the done kit plans that finished in the last 7 days, every project's; the Story board's 완료 column. */
   recentKitPlans?: FinishedKitPlan[];
+  /** my-turn-on-hub E1: the board's clock, which 확인할 것 says how long each item waited by (absent: Date.now). */
+  now?: number;
   /** kit-plans-done-archive E2: how many things each project has on /archive, by project id; the Story board's "보관함 보기(<n>)". */
   archived?: Map<string, number>;
   badges: Map<string, MacBadge>;
@@ -252,26 +254,50 @@ function prLinks(x: FinishedKitPlan): string {
 const kitDoneCard = (x: FinishedKitPlan) =>
   `<li class="scard done" data-plan="${esc(x.id)}"><p class="kind">웹 기획</p><a class="stitle" href="/plans/${esc(x.id)}">${esc(x.title)}</a><p>${pill("완료", "done")}</p>${prLinks(x)}<p class="speople"><span class="lead">${avatar(x.pl)}PL ${esc(x.pl.name)}</span></p></li>`;
 
-/** One thing that waits on the viewer: its kind (rank, tone, word), why it waits and the link to where they act. */
-type Wait = { rank: number; tone: Tone; word: string; why: string; link: string };
-/** A title in a row of 확인할 것, with its Story for a Task. */
-const waitLink = (href: string, title: string, story?: number) =>
-  `<a href="${esc(href)}"><b>${esc(title)}</b>${story === undefined ? "" : ` <span class="muted">Story #${story}</span>`}</a>`;
+/**
+ * One thing that waits on the viewer (my-turn-on-hub): its kind (rank, tone, word), why it waits, what it is (its title,
+ * the repo of a kit plan's ask, the Story number of a Task), the page where the person acts and since when it waits.
+ * The board's 확인할 것 and the Mac's `mac waiting` (`GET /api/mac/waiting`) say the same items in the same order.
+ */
+export type WaitItem = {
+  rank: number;
+  tone: Tone;
+  word: string;
+  why: string;
+  title: string;
+  repo: string | null;
+  story: number | null;
+  path: string;
+  since: number;
+};
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+/**
+ * How long something has waited (my-turn-on-hub E1): under an hour 방금, under a day N시간째, after that N일째 (whole
+ * hours and days, rounded down). A time ahead of the clock counts as 방금.
+ */
+export function waitedFor(since: number, now: number): string {
+  const ms = Math.max(0, now - since);
+  if (ms < HOUR_MS) return "방금";
+  if (ms < DAY_MS) return `${Math.floor(ms / HOUR_MS)}시간째`;
+  return `${Math.floor(ms / DAY_MS)}일째`;
+}
 
 /**
  * What waits on the viewer, from what the board already shows, in every project whatever chip is chosen: a Story of
- * theirs waiting for its result approval (not one already approved and being merged, E10), a stopped Task they hold or that belongs to a Story they lead, and a plan of
- * theirs waiting for their answer or stopped. Nothing is cut (D44): things with the same state word share one row
- * (the word, how many, and why once when they all wait for the same reason) with their titles as links; stopped ones
- * first, then plans waiting for an answer, then approvals. Read-only: each link only leads to the page where the
- * person acts.
+ * theirs waiting for its result approval (not one already approved and being merged, E10), a stopped Task they hold or
+ * that belongs to a Story they lead, a plan of theirs waiting for their answer or stopped, and what a kit plan of
+ * theirs asks (F4, F7). Stopped ones first, then plans waiting for an answer, then approvals; a stable sort keeps the
+ * board's order inside a rank. Read-only. Since when each waits: a Story's last change, the stopped Task's
+ * Mac's last heartbeat (held) or its failure, a web plan's last change, and a kit plan's ask as `kitCardAsks` gives it.
  */
-function waitingOnMe(me: Member, v: BoardView, f: Filters): string {
-  const items: Wait[] = [];
+export function waitingItems(me: Member, v: Pick<BoardView, "projects" | "plans" | "kitPlans">): WaitItem[] {
+  const items: WaitItem[] = [];
   for (const p of v.projects)
     for (const s of p.stories) {
       const lead = s.pl.id === me.id;
-      if (lead && awaitsApproval(s)) items.push({ rank: 2, tone: "need", word: storyStateLabel(s.state), why: AWAITING_G4_BOARD, link: waitLink(`/stories/${s.id}`, s.title) });
+      if (lead && awaitsApproval(s))
+        items.push({ rank: 2, tone: "need", word: storyStateLabel(s.state), why: AWAITING_G4_BOARD, title: s.title, repo: null, story: null, path: `/stories/${s.id}`, since: s.updatedAt });
       for (const c of s.cards)
         if (STOPPED.has(c.state) && (lead || c.assignee?.id === me.id))
           items.push({
@@ -279,33 +305,59 @@ function waitingOnMe(me: Member, v: BoardView, f: Filters): string {
             tone: "stop",
             word: taskStateLabel(c.state, c.stage),
             why: stoppedReason(c, me, lead),
-            link: waitLink(`/tasks/${c.taskId}`, c.title, s.number),
+            title: c.title,
+            repo: null,
+            story: s.number,
+            path: `/tasks/${c.taskId}`,
+            // A held Task waits since its Mac went quiet; a failed one since it failed.
+            since: c.state === "held" ? (c.heartbeatAt ?? c.stateAt) : c.stateAt,
           });
     }
   for (const x of v.plans) {
     const t = tone("plan", x.state);
     const why = t === "stop" ? STOPPED_PLAN : planStateText({ state: x.state, leased: x.leased, isPl: true, story: null });
-    if (x.pl.id === me.id && (t === "need" || t === "stop")) items.push({ rank: t === "stop" ? 0 : 1, tone: t, word: planStateLabel(x.state, x.leased), why, link: waitLink(`/plans/${x.id}`, x.title) });
+    if (x.pl.id === me.id && (t === "need" || t === "stop"))
+      items.push({ rank: t === "stop" ? 0 : 1, tone: t, word: planStateLabel(x.state, x.leased), why, title: x.title, repo: null, story: null, path: `/plans/${x.id}`, since: x.updatedAt });
   }
   // A kit plan of theirs whose split waits for 이대로 시작, whose share waits for their answer, 계획 승인 or final review, or that stopped (F4),
   // and one with a failed merge of an accepted share (F7), done or not, beside what its running share asks.
   for (const x of v.kitPlans ?? []) {
     if (x.pl.id !== me.id) continue;
-    for (const ask of kitCardAsks(x)) {
-      const link = `<a href="/plans/${esc(x.id)}"><b>${esc(x.title)}</b>${ask.repo ? ` <span class="muted">${esc(ask.repo)}</span>` : ""}</a>`;
-      items.push({ rank: ask.tone === "stop" ? 0 : 1, tone: ask.tone, word: ask.word, why: ask.why, link });
-    }
+    for (const ask of kitCardAsks(x))
+      items.push({ rank: ask.tone === "stop" ? 0 : 1, tone: ask.tone, word: ask.word, why: ask.why, title: x.title, repo: ask.repo, story: null, path: `/plans/${x.id}`, since: ask.since });
   }
-  if (!items.length) return "";
-  // A stable sort keeps the board's order inside a kind; a kind's row stands where its first item falls.
-  const kinds = new Map<string, Wait[]>();
+  // The order the board shows them in (E2: the Mac lists them the same): by rank, then one row per kind (tone and word)
+  // standing where its first item falls, its items in the board's order.
+  const kinds = new Map<string, WaitItem[]>();
   for (const w of items.sort((a, b) => a.rank - b.rank)) {
+    const key = `${w.tone} ${w.word}`;
+    kinds.set(key, [...(kinds.get(key) ?? []), w]);
+  }
+  return [...kinds.values()].flat();
+}
+
+/** A title in a row of 확인할 것: with its repo (a kit plan's ask) or Story (a Task), then how long it has waited. */
+const waitLink = (w: WaitItem, now: number) =>
+  `<a href="${esc(w.path)}"><b>${esc(w.title)}</b>${w.repo === null ? "" : ` <span class="muted">${esc(w.repo)}</span>`}${w.story === null ? "" : ` <span class="muted">Story #${w.story}</span>`} <span class="muted waited">· ${waitedFor(w.since, now)}</span></a>`;
+
+/**
+ * 확인할 것 (D44): `waitingItems`, nothing cut. Things with the same state word share one row (the word, how many, and
+ * why once when they all wait for the same reason) with their titles as links, each with how long it has waited
+ * (my-turn-on-hub E1). Each link only leads to the page where the person acts.
+ */
+function waitingOnMe(me: Member, v: BoardView, f: Filters): string {
+  const now = v.now ?? Date.now();
+  const items = waitingItems(me, v);
+  if (!items.length) return "";
+  // A kind's row stands where its first item falls.
+  const kinds = new Map<string, WaitItem[]>();
+  for (const w of items) {
     const key = `${w.tone} ${w.word}`;
     kinds.set(key, [...(kinds.get(key) ?? []), w]);
   }
   const rows = [...kinds.values()].map((k) => {
     const why = k.every((w) => w.why === k[0].why) ? `<span class="gwhy">${say(k[0].why)}</span>` : "";
-    return `<li><p class="ghead">${tonePill(k[0].tone, k[0].word)}<span class="count">${k.length}</span>${why}</p><p class="glinks">${k.map((w) => w.link).join("")}</p></li>`;
+    return `<li><p class="ghead">${tonePill(k[0].tone, k[0].word)}<span class="count">${k.length}</span>${why}</p><p class="glinks">${k.map((w) => waitLink(w, now)).join("")}</p></li>`;
   });
   return `<section class="needs" aria-labelledby="needs"><h2 id="needs">확인할 것 <span class="count">${items.length}</span></h2>${f.project ? `<p class="muted">${ALL_PROJECTS}</p>` : ""}<ul>${rows.join("")}</ul></section>`;
 }

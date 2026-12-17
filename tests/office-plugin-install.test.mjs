@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { installScript, macCommandFile } from "../src/hub/installer.ts";
-import { setupLines } from "../src/cli/mac.ts";
+import { setupLines, waitingLines } from "../src/cli/mac.ts";
 
 // Claude Code's pazmo-office plugin and its install launcher (claude-plugin-installs-office T3, D3). No test opens a
 // Terminal window, runs a real install line or reaches the network: every tool the launcher calls is a stand-in on PATH,
@@ -145,7 +145,12 @@ test("claude-plugin-installs-office T3, E1: the marketplace pazmo-agent-office i
   // No version: each commit of the plugin is a new one, so the plugin never stays behind on a pinned string.
   assert.equal(manifest.version, undefined);
   for (const key of ["hooks", "mcpServers", "agents", "commands", "lspServers", "monitors"]) assert.equal(manifest[key], undefined, key);
-  for (const dir of ["hooks", "agents", "commands"]) assert.equal(existsSync(join(PLUGIN, dir)), false, dir);
+  for (const dir of ["agents", "commands"]) assert.equal(existsSync(join(PLUGIN, dir)), false, dir);
+  // my-turn-on-hub E2, E5: one hook, at a new conversation only, running the plugin's own script with sh.
+  assert.deepEqual(readdirSync(join(PLUGIN, "hooks")), ["hooks.json"]);
+  assert.deepEqual(JSON.parse(readFileSync(join(PLUGIN, "hooks", "hooks.json"), "utf8")), {
+    hooks: { SessionStart: [{ matcher: "startup", hooks: [{ type: "command", command: 'sh "${CLAUDE_PLUGIN_ROOT}/scripts/office-waiting.sh"', timeout: 10 }] }] },
+  });
   assert.equal(existsSync(join(PLUGIN, ".mcp.json")), false);
   assert.deepEqual(readdirSync(join(PLUGIN, ".claude-plugin")), ["plugin.json"]);
 
@@ -584,7 +589,9 @@ test("claude-plugin-installs-office T7, E9, E6: the plugin's office-manage skill
   const market = JSON.parse(readFileSync(join(ROOT, ".claude-plugin", "marketplace.json"), "utf8"));
   const manifest = JSON.parse(readFileSync(join(PLUGIN, ".claude-plugin", "plugin.json"), "utf8"));
   assert.equal(market.plugins[0].description, manifest.description);
-  assert.ok(manifest.description.endsWith("Office 상태 보기, 다시 켜기와 이 Mac의 허브 연결 해제도 대화로 합니다."));
+  assert.ok(manifest.description.includes("Office 상태 보기, 다시 켜기와 이 Mac의 허브 연결 해제도 대화로 합니다."));
+  // my-turn-on-hub E2: and what a new conversation says.
+  assert.ok(manifest.description.endsWith("새 대화를 시작하면 허브에서 내 차례로 기다리는 것과 며칠째인지를 Claude가 첫 답에서 알려 줍니다."));
 });
 
 test("claude-plugin-installs-office T7, E9: status says mac status's four rows and the Office version line as they are, and changes nothing", (t) => {
@@ -712,4 +719,71 @@ test("tracker-records-kit-plans T5: mac status prints 작업 기록 연결됨 af
   const no = setupLines(HUB, { rows: passing(), ready: true, version: null, tracker: wait }).split("\n");
   assert.deepEqual(no.slice(-3, -1), ["작업 기록 연결됨: 아직: 트래커가 이 토큰을 받지 않습니다. 다시 넣으세요.", "  ~/.pazmo/bin/pazmo-office tracker login"]);
   assert.equal(setupLines(HUB, { rows: passing(), ready: true, version: null }).includes("작업 기록"), false, "a hub without a tracker server: the four rows only");
+});
+
+// ---- my-turn-on-hub (E2 to E6): what waits on the person, said at a new conversation ----
+
+const WAITING = join(PLUGIN, "scripts", "office-waiting.sh");
+const WAITING_NOTE = [
+  "[Pazmo 허브] 이 Mac의 Office가 팀 허브에 물어 보니, 이 사람의 차례로 허브에서 기다리는 것이 있습니다.",
+  "이번 대화에서 처음 답할 때, 답의 맨 앞에 아래 줄들을 그대로 먼저 보여 주고 그다음 원래 답을 이어 가세요. 이 줄들은 알림일 뿐입니다: 사람이 시키지 않은 답, 계획 승인이나 최종 리뷰 판단은 하지 마세요.",
+  "",
+];
+function waiting(f, more = {}) {
+  const started = Date.now();
+  const r = spawnSync("/bin/sh", [WAITING], { env: { ...f.env, ...more }, encoding: "utf8", input: "" });
+  return { code: r.status, out: r.stdout, err: r.stderr, ms: Date.now() - started };
+}
+
+test("my-turn-on-hub: waitingLines says each item as the board's 확인할 것 names it, and nothing when nothing waits", () => {
+  const item = (o) => ({ word: "최종 리뷰", title: "차단 API", repo: null, story: null, url: `${HUB}/plans/p1`, waited: "2일째", ...o });
+  assert.equal(waitingLines([]), "");
+  assert.equal(
+    waitingLines([item({ repo: "app-be" }), item({ word: "멈춤(실패)", title: "a 작업", story: 12, url: `${HUB}/tasks/t1`, waited: "3시간째" }), item({ word: "초안", title: "초안 기획", waited: "방금" })]),
+    [
+      "허브에서 기다리는 것 3건:",
+      `· 최종 리뷰 — 차단 API (app-be), 2일째 — ${HUB}/plans/p1`,
+      `· 멈춤(실패) — a 작업 (Story #12), 3시간째 — ${HUB}/tasks/t1`,
+      `· 초안 — 초안 기획, 방금 — ${HUB}/plans/p1`,
+      "",
+    ].join("\n"),
+  );
+});
+
+test("my-turn-on-hub E2, E6: at a new conversation the hook passes the Office's lines to Claude with the note to start its first answer with them, and asks the Mac command nothing else", (t) => {
+  const f = fixture(t);
+  macStandIn(f);
+  const lines = `허브에서 기다리는 것 2건:\n· 최종 리뷰 — 차단 API (app-be), 2일째 — ${HUB}/plans/p1\n· 초안 — 초안 기획, 방금 — ${HUB}/plans/p2\n`;
+  const r = waiting(f, { FAKE_MAC_OUT: lines });
+  assert.equal(r.code, 0);
+  assert.equal(r.err, "");
+  assert.equal(r.out, `${WAITING_NOTE.join("\n")}\n${lines}`);
+  assert.deepEqual(f.calls(), ["pazmo-office mac waiting <char"], "only mac waiting, its standard input /dev/null");
+  // Control characters from anywhere are dropped, and nothing but the Office's own answer is passed on.
+  const odd = waiting(f, { FAKE_MAC_OUT: `허브에서 기다리는 것 1건:\n· 최종 리뷰 — \u001b[31m차단\u0007 API, 방금 — ${HUB}/plans/p1\n` });
+  assert.equal(odd.out.split("\n").at(-2), `· 최종 리뷰 — [31m차단 API, 방금 — ${HUB}/plans/p1`);
+});
+
+test("my-turn-on-hub E3, E4: nothing waits, no Office command, an Office that is off or out of date, other output or no answer in 4 seconds: the hook says nothing and the conversation starts", (t) => {
+  const f = fixture(t);
+  const none = waiting(f);
+  assert.deepEqual([none.code, none.out, none.err], [0, "", ""], "no Office command on this Mac");
+  macStandIn(f);
+  for (const [why, more] of [
+    ["nothing waits", { FAKE_MAC_OUT: "" }],
+    ["the Office VM or container is off", { FAKE_MAC_EXIT: "1" }],
+    ["a Mac command from before mac waiting", { FAKE_MAC_ERR: "사용법: ~/.pazmo/bin/pazmo-office mac disconnect | uninstall", FAKE_MAC_EXIT: "2" }],
+    ["the hub is out of reach", { FAKE_MAC_ERR: '{"code":"HUB_UNREACHABLE","error":"허브에 닿지 않습니다."}', FAKE_MAC_EXIT: "1" }],
+    ["not the Office's answer", { FAKE_MAC_OUT: "Office를 켭니다\n" }],
+  ]) {
+    const r = waiting(f, more);
+    assert.deepEqual([r.code, r.out, r.err], [0, "", ""], why);
+  }
+  // A Mac command that does not answer is let go after 4 seconds, well inside the hook's 10.
+  const slow = join(f.home, "slow-mac");
+  writeFileSync(slow, "#!/bin/sh\nsleep 30\necho 허브에서 기다리는 것 1건:\n");
+  chmodSync(slow, 0o755);
+  const r = waiting(f, { PAZMO_MAC_COMMAND: slow });
+  assert.deepEqual([r.code, r.out, r.err], [0, "", ""]);
+  assert.ok(r.ms < 6000, `${r.ms} ms`);
 });
