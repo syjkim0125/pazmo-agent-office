@@ -84,6 +84,13 @@ if [ -n "\${FAKE_FAIL_IN:-}" ]; then
   esac
 fi
 case "$name" in
+  sleep)
+    # The start script's looks ten minutes apart after its first half hour (mac-command-follows-hub): the first
+    # FAKE_LONG_LOOKS of them pass, then a later run of the script takes over, as at the next login, and this one ends.
+    if [ "$1" = 600 ]; then
+      n=$(( $(cat "$FAKE_LOG.long-n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE_LOG.long-n"
+      if [ "$n" -gt "\${FAKE_LONG_LOOKS:-0}" ]; then echo 1 > "$HOME/.pazmo/office-start.pid"; fi
+    fi ;;
   uname)
     case "$1" in
       -s) echo Darwin ;;
@@ -169,6 +176,11 @@ case "$name" in
     # FAKE_LOG.file.<mac-command|start-script> when a test wrote one; without it the image is one from before them, which
     # does not know the action.
     if [ "$1" = exec ] && [ "$4" = container ] && { [ "$5" = mac-command ] || [ "$5" = start-script ]; }; then
+      # FAKE_LATER_AFTER=<n>: once the Office was asked for its image more than n times, FAKE_LOG.later.<file> is what
+      # it prints, as the later image it changed to has (mac-command-follows-hub).
+      if [ -n "\${FAKE_LATER_AFTER:-}" ] && [ "$(cat "$FAKE_LOG.image-n" 2>/dev/null || echo 0)" -gt "$FAKE_LATER_AFTER" ] && [ -f "$FAKE_LOG.later.$5" ]; then
+        cat "$FAKE_LOG.later.$5"; exit 0
+      fi
       if [ -f "$FAKE_LOG.file.$5" ]; then cat "$FAKE_LOG.file.$5"; exit 0; fi
       echo '{"code":"ARGUMENT","error":"container needs an action"}' >&2; exit 1
     fi
@@ -837,7 +849,8 @@ test("E6: at login the start script starts the Office VM when its docker does no
   // Then half an hour of looks, a minute apart, for an Office container that runs (T5, E9): this fake one never says it
   // does, so nothing is put in place and nothing else runs.
   assert.deepEqual(docker.slice(4), Array(30).fill("docker container inspect --format {{.State.Running}} pazmo-office"));
-  assert.deepEqual(calls.filter((c) => c.startsWith("sleep ")), Array(29).fill("sleep 60"));
+  // Then ten minutes apart until the logout (mac-command-follows-hub): the fake sleep ends it at the first.
+  assert.deepEqual(calls.filter((c) => c.startsWith("sleep ")), [...Array(29).fill("sleep 60"), "sleep 600"]);
   // The Office VM's own docker, never ~/.docker (E8).
   assert.ok(calls.filter((c) => c.startsWith("docker ")).every((c) => c.startsWith(`docker --host ${w.socket} `)));
   const env = [...new Set(readFileSync(`${w.log}.env`, "utf8").split("\n").filter(Boolean))];
@@ -1723,7 +1736,7 @@ test("mac-upload-starts-kit-plan T5, T7, E9: at login, once the Office container
     "docker exec pazmo-office pazmo-office team upload --guide",
   ]);
   assert.equal(docker.filter((c) => c === "docker container inspect --format {{.Config.Image}} pazmo-office").length, 30);
-  assert.deepEqual(w.calls().filter((c) => c.startsWith("sleep ")), Array(29).fill("sleep 60"));
+  assert.deepEqual(w.calls().filter((c) => c.startsWith("sleep ")), [...Array(29).fill("sleep 60"), "sleep 600"]);
   assert.equal(w.calls().some((c) => c.startsWith("launchctl ") || c.startsWith("colima ")), false, w.calls().join("\n"));
   // The hub is asked once for this image, and each file written is a line of the record, the guide the PL changed none.
   assert.deepEqual(w.calls().filter((c) => c.startsWith("curl ")), [SUMS_CALL]);
@@ -3077,4 +3090,119 @@ test("tracker-records-kit-plans T9, S7, E2: tracker on, off, status and guide ha
     assert.match(usage.stderr, /tracker on \| off \| status \| guide \[--project <프로젝트 이름 또는 id>\]/);
     assert.deepEqual(w.calls(), [], `${args.join(" ")} touches nothing`);
   }
+});
+
+// ---- mac-command-follows-hub: the start script goes on looking until the logout ----
+
+test("mac-command-follows-hub E1, E2: past the first half hour the start script looks every ten minutes; when the Office has changed to the hub's later version it puts that version's Mac command and start script in place, and while nothing changes it asks the hub nothing and writes nothing", async (t) => {
+  const w = await installed(t);
+  const next = `ghcr.io/syjkim0125/pazmo-office:${"e".repeat(40)}`;
+  // The image the Office came on in prints what the install line wrote; the later one, after the hub was redeployed,
+  // prints the later files, which the hub vouches for.
+  writeFileSync(`${w.log}.file.mac-command`, macCommandFile(NAMES));
+  writeFileSync(`${w.log}.file.start-script`, startScriptFile(START_NAMES));
+  writeFileSync(`${w.log}.later.mac-command`, LATER_COMMAND);
+  writeFileSync(`${w.log}.later.start-script`, LATER_START);
+  vouch(w, { "mac-command": LATER_COMMAND, "start-script": LATER_START });
+  // 30 looks a minute apart and one ten minutes later on the image it came on in, then the later image at the next
+  // look, ten minutes after that, and three more looks.
+  const r = await login(w, {
+    FAKE_STATES: "pazmo-office=true",
+    FAKE_RUN_IMAGES: `${Array(31).fill(IMAGE).join(" ")} ${next}`,
+    FAKE_LATER_AFTER: "31",
+    FAKE_LONG_LOOKS: "4",
+  });
+  assert.equal(r.code, 0, r.log);
+  const sleeps = w.calls().filter((c) => c.startsWith("sleep "));
+  assert.deepEqual(sleeps, [...Array(29).fill("sleep 60"), ...Array(5).fill("sleep 600")]);
+  assert.equal(w.docker().filter((c) => c === "docker container inspect --format {{.Config.Image}} pazmo-office").length, 34);
+  // E1: the later version's files are in place, said in the log after its image was seen.
+  assert.equal(readFileSync(commandPath(w), "utf8"), LATER_COMMAND);
+  assert.equal(readFileSync(startPath(w), "utf8"), LATER_START);
+  assert.match(
+    r.log,
+    new RegExp(
+      `Office\\(${regex(next)}\\)가 이 Mac에 둘 것을 확인합니다\\n` +
+        "Mac 명령 ~/\\.pazmo/bin/pazmo-office를 Office의 버전으로 바꿨습니다\\n" +
+        "로그인 스크립트 ~/\\.pazmo/office-start\\.sh를 Office의 버전으로 바꿨습니다\\. 다음 로그인부터 씁니다\\n",
+    ),
+  );
+  assert.equal(r.log.match(/가 이 Mac에 둘 것을 확인합니다\n/g).length, 2, "once for each image");
+  // E2: the hub is asked once, for the later image; the record has its two files only; the Office is asked for the
+  // Mac's files once for each image.
+  assert.deepEqual(w.calls().filter((c) => c.startsWith("curl ")), [SUMS_CALL]);
+  const lines = records(w);
+  assert.equal(lines.length, 2, lines.join("\n"));
+  assert.match(lines[0], recordLine("~/.pazmo/bin/pazmo-office", WROTE, sha256(LATER_COMMAND), sha256(LATER_COMMAND), next));
+  assert.match(lines[1], recordLine("~/.pazmo/office-start.sh", WROTE, sha256(LATER_START), sha256(LATER_START), next));
+  assert.deepEqual(w.docker().filter((c) => c === macFileCall("mac-command")), [macFileCall("mac-command"), macFileCall("mac-command")]);
+  // It never started anything past the login, and left no temporary file.
+  assert.equal(w.calls().some((c) => c.startsWith("colima ") || c.startsWith("launchctl ") || / (start|run|pull) /.test(c)), false, w.calls().join("\n"));
+  assert.equal(readdirSync(join(w.home, ".pazmo")).some((f) => f.endsWith(".tmp")), false);
+});
+
+test("mac-command-follows-hub E2: with the same Office for hours past the first half hour, each look ten minutes apart is one docker inspect of its image: no ask of the Office or the hub, and no line added to either log", async (t) => {
+  const w = await installed(t);
+  writeFileSync(`${w.log}.file.mac-command`, macCommandFile(NAMES));
+  writeFileSync(`${w.log}.file.start-script`, startScriptFile(START_NAMES));
+  const r = await login(w, { ...ON_AT_LOGIN, FAKE_LONG_LOOKS: "12" });
+  assert.equal(r.code, 0, r.log);
+  assert.equal(w.calls().filter((c) => c === "sleep 600").length, 13);
+  const looks = w.docker().filter((c) => c.startsWith("docker container inspect "));
+  assert.equal(looks.filter((c) => c.endsWith("{{.Config.Image}} pazmo-office")).length, 42);
+  assert.equal(r.log.match(/가 이 Mac에 둘 것을 확인합니다\n/g).length, 1, r.log);
+  assert.match(r.log, /Mac 명령 ~\/\.pazmo\/bin\/pazmo-office는 이미 최신입니다\n/);
+  assert.equal(w.docker().filter((c) => c === macFileCall("mac-command")).length, 1);
+  assert.equal(w.calls().some((c) => c.startsWith("curl ")), false);
+  assert.deepEqual(records(w), []);
+});
+
+test("mac-command-follows-hub E3: when the hub is out of reach at the later image's first looks, the files stay and the record says so once for each file; at the look the hub answers they go in", async (t) => {
+  const w = await installed(t);
+  const next = `ghcr.io/syjkim0125/pazmo-office:${"e".repeat(40)}`;
+  writeFileSync(`${w.log}.file.mac-command`, macCommandFile(NAMES));
+  writeFileSync(`${w.log}.file.start-script`, startScriptFile(START_NAMES));
+  writeFileSync(`${w.log}.later.mac-command`, LATER_COMMAND);
+  writeFileSync(`${w.log}.later.start-script`, LATER_START);
+  vouch(w, { "mac-command": LATER_COMMAND, "start-script": LATER_START });
+  const r = await login(w, {
+    FAKE_STATES: "pazmo-office=true",
+    FAKE_RUN_IMAGES: `${Array(31).fill(IMAGE).join(" ")} ${next}`,
+    FAKE_LATER_AFTER: "31",
+    FAKE_LONG_LOOKS: "5",
+    FAKE_HUB_AWAY: "3",
+  });
+  assert.equal(r.code, 0, r.log);
+  assert.equal(readFileSync(commandPath(w), "utf8"), LATER_COMMAND);
+  assert.equal(readFileSync(startPath(w), "utf8"), LATER_START);
+  assert.equal(w.calls().filter((c) => c.startsWith("curl ")).length, 4, "three looks out of reach, then the one it answered");
+  const lines = records(w);
+  assert.deepEqual(
+    lines.map((l) => l.split(" ").slice(1, 3).join(" ")),
+    ["~/.pazmo/bin/pazmo-office 허브가", "~/.pazmo/office-start.sh 허브가", "~/.pazmo/bin/pazmo-office 허브가", "~/.pazmo/office-start.sh 허브가"],
+  );
+  assert.match(lines[0], recordLine("~/.pazmo/bin/pazmo-office", UNSAID, sha256(LATER_COMMAND), "-", next));
+  assert.match(lines[1], recordLine("~/.pazmo/office-start.sh", UNSAID, sha256(LATER_START), "-", next));
+  assert.match(lines[2], recordLine("~/.pazmo/bin/pazmo-office", WROTE, sha256(LATER_COMMAND), sha256(LATER_COMMAND), next));
+  assert.match(lines[3], recordLine("~/.pazmo/office-start.sh", WROTE, sha256(LATER_START), sha256(LATER_START), next));
+});
+
+test("mac-command-follows-hub E4, E5: past the first half hour a stopped Office stays stopped; the looks end when a later run of the script takes over, or when the script is gone (mac disconnect, uninstall)", async (t) => {
+  const w = await installed(t);
+  // E4: the Office was started at the login and stopped since: nothing is started again, however long it waits.
+  const off = await login(w, { FAKE_STATES: "pazmo-office=false", FAKE_LONG_LOOKS: "6" });
+  assert.equal(off.code, 0, off.log);
+  assert.deepEqual(w.docker().filter((c) => /^docker (start|run|rename|pull) /.test(c)), ["docker start pazmo-office"], "only at the login");
+  assert.equal(w.calls().some((c) => c.startsWith("colima ")), false);
+  assert.equal(w.calls().filter((c) => c === "sleep 600").length, 7);
+  // E5: this run named itself the one that looks, and ended once a later run did (the fake sleep is that run).
+  assert.equal(readFileSync(join(w.home, ".pazmo", "office-start.pid"), "utf8"), "1\n");
+  // The script gone: the run that started from it ends at its next look, before any ten-minute wait.
+  const running = join(w.root, "office-start-running.sh");
+  copyFileSync(startPath(w), running);
+  rmSync(startPath(w));
+  const gone = await login(w, { ...ON_AT_LOGIN, FAKE_LONG_LOOKS: "6" }, running);
+  assert.equal(gone.code, 0, gone.log);
+  assert.deepEqual(w.calls().filter((c) => c.startsWith("sleep ")), ["sleep 60"]);
+  assert.equal(existsSync(startPath(w)), false);
 });

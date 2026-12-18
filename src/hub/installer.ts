@@ -184,8 +184,8 @@ const START_SCRIPT = `#!/bin/sh
 # this script, and the claude guides of the hub upload and the result approval (a guide the person changed stays; where
 # Claude Code's pazmo-office plugin carries them, none goes in and the ones put there before go).
 # Each goes in only when the hub, asked over HTTPS, gives the same sha256 for it; every file written or left that way
-# is a line of ~/.pazmo/mac-files.log, which this script only adds to. So a later hub version reaches this Mac at its
-# next login.
+# is a line of ~/.pazmo/mac-files.log, which this script only adds to. It goes on looking until the logout, so a later
+# hub version reaches this Mac while the person stays logged in too (mac-command-follows-hub).
 BREW="\${PAZMO_BREW_PREFIX:-/opt/homebrew}"
 PROFILE=__NAME__
 CONTAINER=__NAME__
@@ -201,8 +201,12 @@ SOCKET="unix://$COLIMA_HOME/$PROFILE/docker.sock"
 START="$HOME/.pazmo/office-start.sh"
 MAC_COMMAND="$HOME/.pazmo/bin/pazmo-office"
 MAC_FILES_LOG="$HOME/.pazmo/mac-files.log"
+# The run of this script that goes on looking: the last one started (mac-command-follows-hub E5). An earlier run that
+# finds another one named here ends at its next look.
+OWNER="$HOME/.pazmo/office-start.pid"
 # The lines of the last login only.
 exec >"$HOME/.pazmo/office-start.log" 2>&1 </dev/null
+if echo "$$" >"$OWNER.$$.tmp"; then mv -f "$OWNER.$$.tmp" "$OWNER" || rm -f "$OWNER.$$.tmp"; fi
 
 office_docker() {
   "$BREW/bin/docker" --host "$SOCKET" "$@"
@@ -397,8 +401,11 @@ for TRY in 1 2 3 4 5; do
 done
 
 # The Office may change to the hub's version minutes after it came on (office-in-container T6): for half an hour, every
-# minute, the files are put in place from each image the Office container is seen running. An image is done once each
-# of its files is settled; until then the next look tries those that are not.
+# minute, the files are put in place from each image the Office container is seen running. After that the Office still
+# follows the hub whenever it is redeployed, so the looks go on every ten minutes until the logout (mac-command-follows-
+# hub E1); a look at an image that is done is one docker inspect, and asks the hub nothing (E2). An image is done once
+# each of its files is settled; until then the next look tries those that are not. The looks end when this script is
+# gone (mac disconnect, uninstall) or a later run of it took over (E5).
 NL='
 '
 # "<file> <image>" lines, each between newlines: the files settled for an image, and those whose record already says
@@ -416,9 +423,13 @@ while :; do
       if [ -z "$LOOK_AGAIN" ]; then DONE="$IMAGE"; fi
     fi
   fi
-  [ "$LOOK" -lt 30 ] || exit 0
+  if [ "$LOOK" -lt 30 ]; then sleep 60; else sleep 600; fi
   LOOK=$((LOOK + 1))
-  sleep 60
+  [ -f "$START" ] || exit 0
+  case "$(cat "$OWNER" 2>/dev/null)" in
+    "" | "$$") ;;
+    *) exit 0 ;;
+  esac
 done
 `;
 
@@ -908,7 +919,7 @@ esac
 # The Office no more at login. A job launchd still holds has no script left to run.
 drop_autostart() {
   "$LAUNCHCTL" bootout "gui/$(id -u </dev/null)/$AGENT_LABEL" >/dev/null 2>&1 </dev/null || :
-  rm -f "$AGENT" "$START" "$HOME/.pazmo/office-start.log"
+  rm -f "$AGENT" "$START" "$HOME/.pazmo/office-start.log" "$HOME/.pazmo/office-start.pid"
 }
 
 if ! office_docker version --format '{{.Server.Version}}' >/dev/null 2>&1; then
