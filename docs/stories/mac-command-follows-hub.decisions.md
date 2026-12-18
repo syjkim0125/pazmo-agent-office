@@ -16,8 +16,8 @@ D2. Ten minutes between looks past the first half hour   Status: proposed
 - To reverse: cheap
 - Kept true by: tests/hub-installer.test.mjs "mac-command-follows-hub E2"
 
-D3. One run looks: the last one started, named in ~/.pazmo/office-start.pid; an earlier run that finds another named, or its script gone, ends after its next wait   Status: proposed
-- Chosen: newest wins, checked after each wait; a file that cannot be read or written does not stop the run
+D3. One run looks: the last one that started the Office and began its looks, named in ~/.pazmo/office-start.pid; an earlier run that finds another named, or none once it named itself, or its script gone, ends after its next wait   Status: proposed
+- Chosen: newest wins, claimed just before the looks (a run that cannot start the Office ends without taking over), checked after each wait; a run that could not write the file does not stop on its absence; one that wrote it stops when it is gone (mac disconnect or uninstall, then the install line again, starts no run: without that the earlier run would look on with the hub it started with)
 - Instead of: oldest wins with a liveness check of the named process (a script replaced by a later hub version would keep the earlier one looking); no check (two loops after a launchctl kickstart, each cutting the other's log)
 - Because: E5; a later run may be a later version of the script
 - You would notice it is wrong if: `ps` shows two office-start.sh runs of one Mac user for more than ten minutes

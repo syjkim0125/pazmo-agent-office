@@ -89,7 +89,10 @@ case "$name" in
     # FAKE_LONG_LOOKS of them pass, then a later run of the script takes over, as at the next login, and this one ends.
     if [ "$1" = 600 ]; then
       n=$(( $(cat "$FAKE_LOG.long-n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE_LOG.long-n"
-      if [ "$n" -gt "\${FAKE_LONG_LOOKS:-0}" ]; then echo 1 > "$HOME/.pazmo/office-start.pid"; fi
+      # FAKE_LONG_DROP: the record of the run is removed instead (mac disconnect, then the install line again).
+      if [ "$n" -gt "\${FAKE_LONG_LOOKS:-0}" ]; then
+        if [ -n "\${FAKE_LONG_DROP:-}" ]; then rm -f "$HOME/.pazmo/office-start.pid"; else echo 1 > "$HOME/.pazmo/office-start.pid"; fi
+      fi
     fi ;;
   uname)
     case "$1" in
@@ -3205,4 +3208,15 @@ test("mac-command-follows-hub E4, E5: past the first half hour a stopped Office 
   assert.equal(gone.code, 0, gone.log);
   assert.deepEqual(w.calls().filter((c) => c.startsWith("sleep ")), ["sleep 60"]);
   assert.equal(existsSync(startPath(w)), false);
+  copyFileSync(running, startPath(w));
+  // Its record removed while the script is back (mac disconnect, then the install line again, which starts no run):
+  // the run that named itself ends at its next look instead of looking on with the hub it started with.
+  const dropped = await login(w, { ...ON_AT_LOGIN, FAKE_LONG_LOOKS: "6", FAKE_LONG_DROP: "1" });
+  assert.equal(dropped.code, 0, dropped.log);
+  assert.deepEqual(w.calls().filter((c) => c === "sleep 600"), ["sleep 600"]);
+  // A run that cannot start the Office ends before its looks and leaves the run that looks as it was.
+  writeFileSync(join(w.home, ".pazmo", "office-start.pid"), "4242\n");
+  const none = await login(w, { FAKE_STATES: "" });
+  assert.equal(none.code, 1, none.log);
+  assert.equal(readFileSync(join(w.home, ".pazmo", "office-start.pid"), "utf8"), "4242\n");
 });

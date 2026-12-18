@@ -201,12 +201,12 @@ SOCKET="unix://$COLIMA_HOME/$PROFILE/docker.sock"
 START="$HOME/.pazmo/office-start.sh"
 MAC_COMMAND="$HOME/.pazmo/bin/pazmo-office"
 MAC_FILES_LOG="$HOME/.pazmo/mac-files.log"
-# The run of this script that goes on looking: the last one started (mac-command-follows-hub E5). An earlier run that
-# finds another one named here ends at its next look.
+# The run of this script that goes on looking: the last one that started the Office and began its looks
+# (mac-command-follows-hub E5). An earlier run that finds another one named here, or none once it named itself (the
+# Mac command's mac disconnect and uninstall remove it), ends at its next look.
 OWNER="$HOME/.pazmo/office-start.pid"
 # The lines of the last login only.
 exec >"$HOME/.pazmo/office-start.log" 2>&1 </dev/null
-if echo "$$" >"$OWNER.$$.tmp"; then mv -f "$OWNER.$$.tmp" "$OWNER" || rm -f "$OWNER.$$.tmp"; fi
 
 office_docker() {
   "$BREW/bin/docker" --host "$SOCKET" "$@"
@@ -414,6 +414,8 @@ SETTLED="$NL"
 UNSAID="$NL"
 DONE=""
 LOOK=1
+CLAIMED=""
+if echo "$$" >"$OWNER.$$.tmp" && mv -f "$OWNER.$$.tmp" "$OWNER"; then CLAIMED=1; else rm -f "$OWNER.$$.tmp"; fi
 while :; do
   if [ "$(state "$CONTAINER")" = true ]; then
     IMAGE="$(office_docker container inspect --format '{{.Config.Image}}' "$CONTAINER" 2>/dev/null)" || IMAGE=""
@@ -427,7 +429,8 @@ while :; do
   LOOK=$((LOOK + 1))
   [ -f "$START" ] || exit 0
   case "$(cat "$OWNER" 2>/dev/null)" in
-    "" | "$$") ;;
+    "$$") ;;
+    "") [ -z "$CLAIMED" ] || exit 0 ;;
     *) exit 0 ;;
   esac
 done
