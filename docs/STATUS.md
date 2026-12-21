@@ -1,3 +1,14 @@
+# 2026-12-21 로그인한 채로 있는 Mac도 허브가 바뀌면 Mac 명령과 로그인 스크립트가 따라 바뀝니다 ([Story](stories/mac-command-follows-hub.md), [최종 리뷰](stories/mac-command-follows-hub.review.md), [결정](stories/mac-command-follows-hub.decisions.md))
+
+- 로그인 스크립트 `~/.pazmo/office-start.sh`가 첫 30분(1분 간격) 뒤에도 로그아웃할 때까지 10분 간격으로 Office 이미지를 봅니다. 이미지가 바뀌면 Mac 명령·로그인 스크립트·claude 안내를 지금과 같은 sha256 확인을 거쳐 그 버전으로 바꿉니다. mac-upload-starts-kit-plan D15의 "30분 뒤 멈춤"을 바꾼 것입니다(사용자 승인).
+- 이미지가 그대로면 `docker inspect`만 하고 허브에 묻지 않으며 로그도 늘지 않습니다. VM이나 컨테이너를 켜지 않습니다. 허브에 닿지 않으면 10분마다 다시 해 봅니다.
+- Office를 켜고 보기 시작한 마지막 실행 하나만 봅니다(`~/.pazmo/office-start.pid`). `mac disconnect`·`uninstall`이 이 파일도 지웁니다.
+- 받으려면: 2026-12-12 이전에 설치한 Mac은 설치 한 줄을 한 번 다시 실행합니다. 그 뒤 Mac은 다음 로그인에 새 스크립트를 받고, 그다음 로그인부터 계속 봅니다.
+- story-to-dev 0.5.3 `/story`(중간 작업)로 만들었습니다.
+- **확인:** E1~E5 모두 통과(실제 로그인 스크립트, router-mode 허브, 시험 시계). 전체 시험 2645/2647(Node 24, 건너뜀 1), 새로 깨짐 0(실패 1건은 부하 때의 `runtime-state` 시험, 따로 18/18 통과). 타입 검사 오류 0. 보안 지적 없음. 리뷰 지적 2건 고침.
+- **남은 것:** 실제 Mac의 launchd 아래 몇 시간 로그인한 경우와 에너지 사용은 머지·재배포 뒤 사람이 확인합니다. 허브를 `container mac-command`를 모르는 옛 이미지로 되돌리면 로그아웃까지 10분마다 다시 해 봅니다(사용자 결정 (a)).
+- **승인:** 사용자가 2026-12-21 최종 리뷰에 "수락"(사람이 정할 것 (a))을 골랐습니다.
+
 # 2026-12-17 Mac claude 새 대화의 첫 답이 허브에서 내 차례로 기다리는 것과 며칠째인지를 알려 줍니다 ([Story](stories/my-turn-on-hub.md), [최종 리뷰](stories/my-turn-on-hub.review.md), [결정](stories/my-turn-on-hub.decisions.md))
 
 - 허브 보드의 **확인할 것** 항목마다 기다린 시간(`방금`, `N시간째`, `N일째`)이 붙습니다. 버튼과 기존 문장은 그대로입니다.
