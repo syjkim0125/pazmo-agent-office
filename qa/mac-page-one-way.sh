@@ -16,6 +16,10 @@ AGAIN="다시 설치하거나 Mac 바꾸기"
 DOES="이 명령이 하는 일"
 CLAUDE="Claude Code로 설치하기"
 ALLOWED="허용했습니다. 터미널로 돌아가세요"
+CONNECTING="확인 중: 허용했습니다. Mac 터미널이 이어서 연결하는 중입니다."
+STARTING="확인 중: Office가 켜지기를 기다리는 중입니다."
+OFF="아직: Office가 꺼져 있습니다. Mac 터미널에서 설치 명령을 다시 실행하세요."
+TURN_ON="Mac에서 설치 명령을 다시 실행하면 켜집니다."
 pass() { echo "PASS $1: $2"; }
 fail() { echo "FAIL $1: $2"; failed=1; }
 
@@ -28,6 +32,11 @@ get() {
 # html <id> <text of the page's HTML that must appear>; no_html: must not appear.
 html() { if grep -qF -- "$2" "$PAGE"; then pass "$1" "$(basename "$PAGE" .html) shows $2"; else fail "$1" "$(basename "$PAGE" .html) lacks $2"; fi; }
 no_html() { if grep -qF -- "$2" "$PAGE"; then fail "$1" "$(basename "$PAGE" .html) shows $2"; else pass "$1" "$(basename "$PAGE" .html) has no $2"; fi; }
+# no_rerun <id>: nothing on the page asks for the install line again (or for the first time), in or out of a fold.
+no_rerun() {
+  local hit; hit=$(sed 's/<[^>]*>/ /g' "$PAGE" | grep -oE '.{0,30}(설치 명령을 다시|설치 한 줄을 다시|위의 한 줄을|Office가 꺼져 있습니다).{0,20}' | head -2)
+  if [ -z "$hit" ]; then pass "$1" "$(basename "$PAGE" .html) never says to run the install line again"; else fail "$1" "$(basename "$PAGE" .html) says $hit"; fi
+}
 # order <id> <text>...: the texts are on the page, one after another.
 order() {
   local id=$1 out; shift
@@ -70,17 +79,22 @@ allowed_page() {
 e2() {
   local to; to=$(cat "$QA_STATE/pending.to")
   same E2 "$to" "303 /mac?approved=1" "[이 Mac 허용] sends the browser to /mac?approved=1 ($to)"
-  allowed_page E2 pending
-  allowed_page E2 fresh
+  allowed_page E2 pending; html E2 "$CONNECTING"; no_rerun E2
+  # The same without approved=1 in the address.
+  get E2 pending /mac 200 && { html E2 "<h2>$ALLOWED</h2>"; html E2 "$CONNECTING"; no_rerun E2; folds E2 "$UNDER"; }
+  allowed_page E2 fresh; html E2 "$STARTING"; no_rerun E2
   allowed_page E2 half
   allowed_page E2 again
   # D3: an allow no Mac took by the end of its code.
   get E2 expired "/mac?approved=1" 200 || return
   no_html E2 "$ALLOWED"
+  no_html E2 "$CONNECTING"
   folds E2 "$INSIDE"
   html E2 "<h1>이 Mac 연결</h1>"
 }
-e2_taken() { allowed_page E2 pending; html E2 "Mac 연결됨: QA pending Mac"; }
+e2_taken() { allowed_page E2 pending; html E2 "Mac 연결됨: QA pending Mac"; no_html E2 "$CONNECTING"; html E2 "$STARTING"; no_rerun E2; }
+# again, whose first Mac is off by now, has just allowed a new one.
+e2_swap() { allowed_page E2 again; html E2 "$CONNECTING"; no_rerun E2; }
 e3() {
   get E3 "done" "/mac?approved=1" 200 || return
   no_html E3 "허용했습니다"
@@ -90,17 +104,27 @@ e3() {
 }
 e4_starting() {
   get E4 fresh /mac 200 || return
-  html E4 "확인 중: Office가 켜지기를 기다리는 중입니다."
+  html E4 "$STARTING"
   folds E4 "$UNDER"
+  no_rerun E4
 }
-e4_locked() { get E4 locked /mac 200 || return; folds E4 "$UNDER_OPEN"; }
-e4_off() {
-  get E4 gone /mac 200 || return
-  html E4 "아직: Office가 꺼져 있습니다. Mac 터미널에서 설치 명령을 다시 실행하세요."
-  folds E4 "$UNDER_OPEN"
-  html E4 "$LINE"
-  html U "Mac에서 설치 명령을 다시 실행하면 켜집니다."
+e4_locked() { get E4 locked "/mac?approved=1" 200 || return; folds E4 "$UNDER_OPEN"; no_html E4 "$ALLOWED"; }
+# fresh, paired 14 minutes ago and never heard from.
+e4_14min() { allowed_page E4 fresh; html E4 "$STARTING"; no_rerun E4; }
+# off_page <id> <member>: E4's page of a Mac whose Office is off.
+off_page() {
+  get "$1" "$2" "/mac?approved=1" 200 || return
+  html "$1" "$OFF"
+  folds "$1" "$UNDER_OPEN"
+  html "$1" "$LINE"
+  no_html "$1" "허용했습니다"
+  html U "$TURN_ON"
 }
+# fresh, after 15 minutes.
+e4_15min() { off_page E4 fresh; }
+# gone: heard from 170 s ago is still on; 185 s ago is off.
+e4_heard() { get U gone /mac 200 || return; html U "<p>Office 켜짐</p>"; no_html U "꺼져 있습니다"; }
+e4_off() { off_page E4 gone; }
 e8() {
   get E8 none /mac 200 || return
   pre copy-prompt >"$W/page.prompt"
@@ -325,9 +349,13 @@ for c in "$@"; do
     E1) e1 ;;
     E2) e2 ;;
     E2-taken) e2_taken ;;
+    E2-swap) e2_swap ;;
     E3) e3 ;;
     E4-starting) e4_starting ;;
     E4-locked) e4_locked ;;
+    E4-14min) e4_14min ;;
+    E4-15min) e4_15min ;;
+    E4-heard) e4_heard ;;
     E4-off) e4_off ;;
     E5-plugin) e5_plugin ;;
     E5-not-joined) e5_not_joined ;;

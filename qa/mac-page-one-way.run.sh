@@ -14,8 +14,11 @@ set -u
 #        expired  the same, but its code is over        fresh    paired, its Office not heard from yet (E2, E4 확인 중)
 #        half     paired, claude login missing (E2)     done     the setup check passed (E3)
 #        again    done, and a second Mac just allowed   locked   its Office takes no work (E4)
-#        gone     paired, its Office silent for over 180 s (E4)
-#      The code of `expired` is ended in the test hub's database; the 180 s of `gone` are waited for.
+#        gone     its Office was heard from, then nothing for over 180 s (E4)
+#      Then `fresh` is moved to 14 minutes after its pairing (still 확인 중) and to over 15 (off; E4, H2), and the first Mac
+#      of `again` goes off while its new one is allowed (E2). Neither 180 s nor 15 minutes is waited for: the code of
+#      `expired` is ended and the Macs' times are moved back in the test hub's database. The hub takes ten new Macs in
+#      ten minutes from one address, and these with E5's make ten: reuse a member rather than pair another Mac.
 #   3. A throwaway HOME where the plugin commands of the prompt in docs/INSTALL-WITH-CLAUDE.md run for real (from
 #      GitHub), and the plugin's launcher with scripts/qa-fake-terminal. The hub's real install line is never run: a TLS
 #      front (its own test CA, reached through that HOME's .curlrc) answers https://hub.example.test/install.sh with a
@@ -95,6 +98,14 @@ const allow = async (who, name) => {
 };
 const link = (who) => c.macCall(t, S.mac[who].macToken, "POST", "/api/mac/link", { repoId: S.repoId });
 const trackerForm = (server) => ({ server, settings: server ? "JIRA_URL=https://jira.example.com" : "", tokenName: server ? "JIRA_PERSONAL_TOKEN" : "", issueUrl: server ? "https://jira.example.com/browse/{key}" : "" });
+// Moves a time of that member's Mac back in the test hub's database: `heard` (its last heartbeat) or `paired`.
+const age = (who, what, seconds, data) => {
+  const column = { heard: "last_seen", paired: "created_at" }[what] ?? c.refuse(`no time ${what}`);
+  const db = new DatabaseSync(join(data, "team-hub", "hub.sqlite"));
+  const moved = db.prepare(`UPDATE hub_macs SET ${column}=? WHERE id=? AND revoked_at IS NULL${what === "heard" ? " AND last_seen IS NOT NULL" : " AND last_seen IS NULL"}`).run(Date.now() - Number(seconds) * 1000, S.mac[who].macId);
+  db.close();
+  if (moved.changes !== 1) c.refuse(`the Mac of ${who} was not found`);
+};
 const steps = {
   async admin() {
     S.session.admin = await accept(JSON.parse(readFileSync(join(dir, "first.json"), "utf8")).adminInvite, "qa-admin@example.test");
@@ -106,7 +117,6 @@ const steps = {
     for (const who of ["none", "pending", "expired", "fresh", "half", "done", "again", "locked", "gone"]) await invite(who);
     await pair("gone");
     await beat("gone");
-    S.goneAt = Date.now();
     await pair("done");
     await beat("done");
     await page("done", "/mac");
@@ -133,6 +143,7 @@ const steps = {
     S.pendingCode = p.deviceCode;
     await pair("fresh");
   },
+  async age() { age(args[0], args[1], args[2], args[3]); },
   async take() {
     const poll = await c.hubRequest(t, "POST", "/api/mac/token", { body: { deviceCode: S.pendingCode }, protocol: c.MAC_PROTOCOL });
     if (poll.json?.state !== "approved") c.refuse(`the pending Mac: ${c.apiReason(poll)}`);
@@ -255,12 +266,13 @@ test_home() {
 
 if [ "${1:-}" = "--serve" ]; then
   router_hub; fixture admin; fixture members "$T/hub"; fixture moment
+  fixture age gone heard 185 "$T/hub"
   # shellcheck disable=SC2086
   proxies $MEMBERS admin
   echo "Serving $BASE_URL (Host: hub.example.test), fixture and sessions in $QA_STATE"
   for w in $MEMBERS; do echo "  $w: http://127.0.0.1:$(cat "$QA_STATE/proxy.$w")/mac?approved=1"; done
   echo "  admin: http://127.0.0.1:$(cat "$QA_STATE/proxy.admin")/members"
-  echo "  a step: node $T/fixture.mjs $ROOT $BASE_URL $QA_STATE take | beat <member> <state> [detail]"
+  echo "  a step: node $T/fixture.mjs $ROOT $BASE_URL $QA_STATE take | beat <member> <state> [detail] | age <member> heard|paired <seconds> $T/hub"
   wait "$APP_PID"; exit 0
 fi
 
@@ -299,10 +311,13 @@ else
   bash qa/mac-page-one-way.sh E1 E2 E3 E4-starting E4-locked E8 E9 E6 E7-docs U A11y-E1 A11y-E2 A11y-E3 || status=1
   fixture take
   bash qa/mac-page-one-way.sh E2-taken E5-plugin || status=1
-  # An Office is off 180 s after it was last heard from.
-  now=$(date +%s); at=$(($(node -p "JSON.parse(require('fs').readFileSync('$QA_STATE/state.json','utf8')).goneAt") / 1000))
-  if [ $((at + 185 - now)) -gt 0 ]; then sleep $((at + 185 - now)); fi
-  bash qa/mac-page-one-way.sh E4-off A11y-E4 || status=1
+  # A Mac never heard from has 15 minutes; one heard from once is off after 3 minutes.
+  fixture age fresh paired 840 "$T/hub"; fixture age gone heard 170 "$T/hub"
+  bash qa/mac-page-one-way.sh E4-14min E4-heard || status=1
+  fixture age fresh paired 905 "$T/hub"; fixture age gone heard 185 "$T/hub"
+  bash qa/mac-page-one-way.sh E4-15min E4-off A11y-E4 || status=1
+  fixture age again heard 185 "$T/hub"
+  bash qa/mac-page-one-way.sh E2-swap || status=1
 fi
 
 cleanup; trap - EXIT
