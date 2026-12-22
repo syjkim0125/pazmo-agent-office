@@ -550,7 +550,7 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
         const tracker = c.board?.tracker;
         const setup =
           checked && tracker && tracker.team().kind !== null ? { ...checked, tracker: trackerRow(tracker.token(me.id), checked.rows) } : checked;
-        return html(res, 200, page.mac(me, s.csrf, { macs: c.store.macs(me.id), install, approved: url.searchParams.get("approved") === "1", setup, officeCommit, hub: base }, live()));
+        return html(res, 200, page.mac(me, s.csrf, { macs: c.store.macs(me.id), install, approved: url.searchParams.get("approved") === "1", pending: c.store.macPending(me.id), setup, officeCommit, hub: base }, live()));
       }
       if (path === "/mac/approve") {
         // Checked before the lookup, so a member who is over the limit cannot tell a live code from a dead one.
@@ -613,7 +613,7 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
     if (path === "/invites") {
       const raw = c.store.createInvite(me, f("name"), f("email"), form.getAll("repo"));
       // claude-plugin-installs-office E7 (D11): where the hub gives the install line, the words to send with the link.
-      const more = install === null ? "" : page.sendWith(base);
+      const more = install === null ? "" : page.SEND_WITH;
       return html(res, 200, page.created(me, "초대 링크", `받는 사람에게만 전달하세요.${fingerprintNote}`, `${base}/invite/${raw}`, chrome(), "72시간 동안 한 번만 쓸 수 있습니다.", more));
     }
     if ((m = new RegExp(`^/members/${ID}/password-reset$`).exec(path))) {

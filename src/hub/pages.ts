@@ -1,4 +1,5 @@
 import { HUB_ANSWERABLE } from "./protocol.ts";
+import { installPrompt } from "./install-prompt.ts";
 import type { MacBadge, MacOffice, MacView, Member, MemberView, RepoView, RequestRow, RequestView } from "./store.ts";
 import type { SetupRow, SetupView } from "./setup.ts";
 import type { OpenTaskRef } from "./story-store.ts";
@@ -617,41 +618,55 @@ function setupPanel(me: Member, csrf: string, v: SetupView): string {
     : "";
   return `<section aria-labelledby="setup-title"><h2 id="setup-title">설치 확인</h2>${head}<ul class="work">${rows}</ul>${self}</section>`;
 }
-/**
- * claude-plugin-installs-office E1: the two commands that add this repository's marketplace and install its plugin, as
- * `.claude-plugin/marketplace.json` and `plugins/pazmo-office` name them (D8).
- */
-export const PLUGIN_INSTALL = "claude plugin marketplace add syjkim0125/pazmo-agent-office\nclaude plugin install pazmo-office@pazmo-agent-office";
-/** claude-plugin-installs-office E1, E7: the sentence a member gives their Mac's Claude Code to install this hub's Office. */
+/** claude-plugin-installs-office E1: the sentence that installs this hub's Office on a Mac whose Claude Code has the plugin. */
 export const officeAsk = (hub: string) => `${hub} 허브에 Office 설치해줘`;
 /** A copy button for the `<pre>` `target`, which also describes it, so a screen reader tells this page's 복사 buttons apart. */
 const copyButton = (target: string) =>
   `<p><span aria-live="polite"><button type="button" class="secondary" data-copy-target="${target}" aria-describedby="${target}">복사</button></span></p>`;
 /**
- * claude-plugin-installs-office E7 (D11): what an admin sends along with an invite link, so the invitee asks their Mac's
- * Claude Code with the sentence /mac gives. The backticks stay in what is copied: a messenger shows the sentence as code.
+ * mac-page-one-way E9: what an admin sends along with an invite link. The invitee lands on /mac, which gives the prompt;
+ * the sentence for the plugin's skill would do nothing on a Mac whose Claude Code does not have the plugin yet.
  */
-export const inviteNote = (hub: string) => `초대 링크로 들어온 뒤 Mac의 Claude Code에서 \`${officeAsk(hub)}\`라고 하면 설치됩니다.`;
-/** E7: the invite link page's 함께 보낼 말 under the link, with its own 복사 (described by what it copies, as on /mac). */
-export const sendWith = (hub: string) => `<p>함께 보낼 말:</p><pre id="copy-with">${esc(inviteNote(hub))}</pre>${copyButton("copy-with")}`;
-/** claude-plugin-installs-office E1 (D10): installing through the Mac's Claude Code, under the install line it starts. */
+export const INVITE_NOTE = "초대 링크로 들어온 뒤 내 Mac 화면의 'Claude Code로 설치하기'에서 프롬프트를 복사해 Claude Code에 붙여 넣으세요.";
+/** The invite link page's 함께 보낼 말 under the link, with its own 복사 (described by what it copies, as on /mac). */
+export const SEND_WITH = `<p>함께 보낼 말:</p><pre id="copy-with">${esc(INVITE_NOTE)}</pre>${copyButton("copy-with")}`;
+/** mac-page-one-way E8: the one prompt that installs through the Mac's Claude Code. The sentence stays, uncopied, for a
+ * Mac that has the plugin: the plugin's own words send people to it on /mac. */
 const claudeInstall = (hub: string) =>
-  `<section aria-labelledby="claude-install-title"><h2 id="claude-install-title">Claude Code로 설치하기</h2><p>${say("Mac에서 Claude Code를 쓴다면 위 한 줄 대신 Claude에게 설치를 부탁할 수 있습니다. Claude가 새 터미널 창을 열어 같은 설치를 시작하고, 로그인은 그 창에서 합니다.")}</p><p>${say("먼저 터미널에서 아래 두 줄로 플러그인을 설치하세요. 처음 한 번이면 됩니다.")}</p><pre id="copy-plugin">${esc(PLUGIN_INSTALL)}</pre>${copyButton("copy-plugin")}<p>${say("그다음 Claude Code를 새로 시작해 아래 문장을 붙여 넣으세요.")}</p><pre id="copy-ask">${esc(officeAsk(hub))}</pre>${copyButton("copy-ask")}</section>`;
+  `<details><summary>Claude Code로 설치하기</summary><p>${say("위 한 줄 대신 Claude에게 맡길 수 있습니다. 아래 프롬프트를 Mac의 Claude Code 새 대화에 붙여 넣으세요. Claude가 새 터미널 창을 열어 같은 설치를 시작하고, 로그인은 그 창에서 합니다.")}</p><pre id="copy-prompt" tabindex="0" role="region" aria-label="Claude Code에 붙여 넣을 프롬프트">${esc(installPrompt(hub))}</pre>${copyButton("copy-prompt")}<p class="muted">${lns("pazmo-office 플러그인이 이미 있으면 이 문장만 말해도 됩니다.", `<code>${esc(officeAsk(hub))}</code>`)}</p></details>`;
+/** The install line with its 복사, and what goes with it folded (mac-page-one-way E1, E3). */
+const installBlock = (install: string, hub: string | null) =>
+  `<p>Apple Silicon Mac의 터미널에서 아래 한 줄을 실행하세요.${info("info-install", "설치 명령 설명", "처음 한 번이면 되고, 관리자 암호는 필요 없습니다.")}</p><pre id="copy-value">${esc(install)}</pre><p><span aria-live="polite"><button type="button" data-copy-target="copy-value">복사</button></span></p><p class="muted">${say("연결된 Mac은 한 사람에 하나입니다. 새 Mac을 연결하면 이전 Mac 연결은 해제됩니다.")}</p><details><summary>이 명령이 하는 일</summary><ol><li>${say("필요한 프로그램(Colima, Docker)을 설치합니다. 이미 있으면 건너뛰고, Homebrew가 먼저 있어야 합니다.")}</li><li>${say("Office 전용 가상 머신을 켜고 이 허브와 같은 버전의 Office를 받아 켭니다. Office는 그 안에서 돌고, 이 Mac의 claude·git·GitHub 설정을 쓰지 않습니다.")}</li><li>${say("Claude에 로그인합니다. 터미널에 나온 주소를 브라우저에서 열어 승인하고, 브라우저에 나온 코드를 터미널에 붙여넣으세요.")}</li><li>${say("내가 담당하는 레포가 있는 GitHub(회사 GitHub 포함)에 로그인합니다. 처음 설치할 때는 다음 단계에서 이 Mac을 허브에 연결한 뒤에 합니다. 터미널에 나온 코드를 브라우저의 GitHub 화면에 넣으세요.")}</li><li>${say("터미널에 코드와 이 허브의 허용 주소가 나옵니다. 그 주소를 브라우저에서 열고, 터미널의 코드와 같은지 확인한 뒤 허용하세요.")}</li><li>내가 담당하는 레포를 Office에 clone합니다.</li><li>이 Mac에 로그인할 때마다 Office가 자동으로 켜집니다.</li></ol></details>${hub ? claudeInstall(hub) : ""}`;
 /**
+ * The member's own Mac: what to do now first, the rest folded (mac-page-one-way). Without a Mac the install line is on
+ * top (E1); from the moment a Mac is allowed it goes under 다시 설치하거나 Mac 바꾸기 at the bottom (E2, E3), open while
+ * that Mac's Office is off or takes no work, which only running the line again fixes (E4).
+ * `approved`: the address the allow page leads to. `pending`: a Mac I allowed has not taken its answer yet.
  * `setup`: the member's setup check, on a hub that installs a Mac in one line; null elsewhere (nothing is gated there).
- * `hub`: this hub's address, for the sentence the Claude Code section gives (shown with the install line only).
+ * `hub`: this hub's address, for the prompt (shown with the install line only).
  * On a phone each row of the Mac table stacks, its cells named by `data-label` like /team's (H7).
  */
 export function mac(
   me: Member,
   csrf: string,
-  o: { macs: MacView[]; install: string | null; approved: boolean; setup?: SetupView | null; officeCommit?: string | null; hub?: string | null },
+  o: { macs: MacView[]; install: string | null; approved: boolean; pending?: boolean; setup?: SetupView | null; officeCommit?: string | null; hub?: string | null },
   chrome: Chrome = {},
 ) {
-  const done = o.approved ? `<section role="status"><h2>허용했습니다. 터미널로 돌아가세요</h2><p>설치가 끝나고 Office가 켜지면 아래 표에서 내 Mac의 상태를 볼 수 있습니다.</p></section>` : "";
-  const connect = o.install
-    ? `<section><h1>이 Mac 연결</h1>${o.setup && !o.setup.passed ? "<p><b>설치가 확인되면 허브를 쓸 수 있습니다.</b></p>" : ""}<p>Apple Silicon Mac의 터미널에서 아래 한 줄을 실행하세요.${info("info-install", "설치 명령 설명", "처음 한 번이면 되고, 관리자 암호는 필요 없습니다.")}</p><pre id="copy-value">${esc(o.install)}</pre><p><span aria-live="polite"><button type="button" data-copy-target="copy-value">복사</button></span></p><h3>이 명령이 하는 일</h3><ol><li>${say("필요한 프로그램(Colima, Docker)을 설치합니다. 이미 있으면 건너뛰고, Homebrew가 먼저 있어야 합니다.")}</li><li>${say("Office 전용 가상 머신을 켜고 이 허브와 같은 버전의 Office를 받아 켭니다. Office는 그 안에서 돌고, 이 Mac의 claude·git·GitHub 설정을 쓰지 않습니다.")}</li><li>${say("Claude에 로그인합니다. 터미널에 나온 주소를 브라우저에서 열어 승인하고, 브라우저에 나온 코드를 터미널에 붙여넣으세요.")}</li><li>${say("내가 담당하는 레포가 있는 GitHub(회사 GitHub 포함)에 로그인합니다. 처음 설치할 때는 다음 단계에서 이 Mac을 허브에 연결한 뒤에 합니다. 터미널에 나온 코드를 브라우저의 GitHub 화면에 넣으세요.")}</li><li>${say("터미널에 코드와 이 허브의 허용 주소가 나옵니다. 그 주소를 브라우저에서 열고, 터미널의 코드와 같은지 확인한 뒤 허용하세요.")}</li><li>내가 담당하는 레포를 Office에 clone합니다.</li><li>이 Mac에 로그인할 때마다 Office가 자동으로 켜집니다.</li></ol><p class="muted">${say("연결된 Mac은 한 사람에 하나입니다. 새 Mac을 연결하면 이전 Mac 연결은 해제됩니다.")}</p></section>${o.hub ? claudeInstall(o.hub) : ""}<script src="/copy.js" defer></script>`
-    : `<section><h1>이 Mac 연결</h1><p>${lns("이 허브는 사내 인증서를 써서 설치 한 줄을 쓸 수 없습니다.", '지금처럼 <a href="/start">내 Office 연결</a>(/start)로 레포마다 연결하세요.')}</p></section>`;
+  // The address keeps approved=1 after the install is over, so it alone does not say that the terminal is still waiting.
+  const installed = !!o.setup && (o.setup.ready || o.setup.verified);
+  const allowed = o.approved && (!!o.pending || (o.macs.length > 0 && !installed));
+  const done = allowed ? `<section role="status"><h2>허용했습니다. 터미널로 돌아가세요</h2><p>설치가 끝나고 Office가 켜지면 아래 표에서 내 Mac의 상태를 볼 수 있습니다.</p></section>` : "";
+  const first = o.install === null || (o.macs.length === 0 && !allowed);
+  const starting = !!o.setup?.rows.some((r) => r.key === "office" && r.state === "checking");
+  const rerun = !starting && o.macs.some((k) => k.state === "off" || k.state === "locked");
+  const connect = !first
+    ? ""
+    : o.install
+      ? `<section><h1>이 Mac 연결</h1>${o.setup && !o.setup.passed ? "<p><b>설치가 확인되면 허브를 쓸 수 있습니다.</b></p>" : ""}${installBlock(o.install, o.hub ?? null)}</section>`
+      : `<section><h1>이 Mac 연결</h1><p>${lns("이 허브는 사내 인증서를 써서 설치 한 줄을 쓸 수 없습니다.", '지금처럼 <a href="/start">내 Office 연결</a>(/start)로 레포마다 연결하세요.')}</p></section>`;
+  const again = o.install && !first
+    ? `<section><details${rerun ? " open" : ""}><summary>다시 설치하거나 Mac 바꾸기</summary>${installBlock(o.install, o.hub ?? null)}</details></section>`
+    : "";
   const off = o.macs.some((k) => k.state === "off");
   const table = o.macs.length
     ? `<div class="scroll"><table class="stack"><thead><tr><th>이름</th><th>상태</th><th>마지막 확인</th><th></th></tr></thead><tbody>${o.macs
@@ -659,7 +674,9 @@ export function mac(
         .join("")}</tbody></table></div>${off ? '<p class="muted">Mac에서 설치 명령을 다시 실행하면 켜집니다.</p>' : ""}`
     : '<p class="muted">연결된 Mac이 없습니다.</p>';
   const setup = o.setup ? setupPanel(me, csrf, o.setup) : "";
-  return layout("내 Mac", me, `${done}${connect}${setup}<section><h2>내 Mac</h2>${table}</section>`, chrome);
+  // One h1 whichever section comes first.
+  const title = first ? "<h2>내 Mac</h2>" : "<h1>내 Mac</h1>";
+  return layout("내 Mac", me, `${done}${connect}${setup}<section>${title}${table}</section>${again}${o.install ? '<script src="/copy.js" defer></script>' : ""}`, chrome);
 }
 const macForm = (action: string, csrf: string, code: string, label: string, cls = "") =>
   `<form class="inline" method="post" action="${action}">${csrfField(csrf)}<input type="hidden" name="code" value="${esc(code)}"><button${cls ? ` class="${cls}"` : ""}>${label}</button></form>`;

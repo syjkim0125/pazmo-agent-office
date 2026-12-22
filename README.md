@@ -116,6 +116,10 @@ Since 2026-10-30 (D33) the default launcher opens the minimal Office, and the ea
 
 See [status and next steps](docs/STATUS.md), [the team Story design](docs/understanding/team-story-board-decision.md), [Hub verification](docs/verification/2026-10-22-team-story-board-hub.md) [minimal Office verification](docs/verification/2026-10-21-lean-office-phase1.md) and [default switch verification](docs/verification/2026-10-30-lean-office-default.md).
 
+## Join a team Hub
+
+If your team already runs a Hub, install its Office on your Mac by pasting one prompt into Claude Code: [Claude Code로 팀 Office 설치하기](docs/INSTALL-WITH-CLAUDE.md) (in Korean). It also covers what the Hub admin sets up first.
+
 ## Run locally
 
 Live execution currently supports **Apple Silicon macOS**. Prepare Node **24.19+ within 24.x**, Git, Python 3, Colima, Docker and at least one installed, logged-in codex or Claude Code CLI. Follow the [setup and login guide](docs/LOCAL-PREVIEW.md) first.

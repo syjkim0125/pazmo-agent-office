@@ -7,6 +7,7 @@ import { HubStore, MAC_CODE_TTL } from "../src/hub/store.ts";
 import { StoryBoard } from "../src/hub/story-store.ts";
 import { startHubServer } from "../src/hub/server.ts";
 import { linkApi } from "../src/hub/link-api.ts";
+import { installPrompt } from "../src/hub/install-prompt.ts";
 import { createRateLimit } from "../src/hub/rate-limit.ts";
 import { FIXTURE_PASSWORD, linkForm, startTestHub } from "./hub-fixture.mjs";
 
@@ -53,9 +54,9 @@ async function lan(t, options) {
   return harness({ store: h.store, board: h.board, origin: h.hub.url, call: h.call, api: h.api });
 }
 /** A hub behind the OpenShift router: plain HTTP on the public host, with the installer when given. */
-async function openshift(t, installer) {
+async function openshift(t, installer, now) {
   const db = new DatabaseSync(":memory:");
-  const store = new HubStore(db);
+  const store = now ? new HubStore(db, now) : new HubStore(db);
   const hub = await startHubServer(
     { store, listen: { kind: "proxy", publicUrl: PUBLIC, host: "127.0.0.1", port: 0 }, ...(installer ? { installer } : {}) },
     linkApi(store, new StoryBoard(db)),
@@ -382,7 +383,7 @@ test("/mac in OpenShift mode shows curl -fsSL <origin>/install.sh | sh with a co
   for (const part of [/Homebrew/, /브라우저/, /코드/, /clone/, /로그인할 때마다/, /이전.*해제/])
     assert.match(res.text, part, String(part));
   // What the command does, in the order of its steps (office-in-container E1, E6): the Mac gets Colima and Docker only.
-  const does = /<h3>이 명령이 하는 일<\/h3><ol>(.*?)<\/ol>/.exec(res.text)?.[1] ?? "";
+  const does = /<details><summary>이 명령이 하는 일<\/summary><ol>(.*?)<\/ol><\/details>/.exec(res.text)?.[1] ?? "";
   const items = [...does.matchAll(/<li>(.*?)<\/li>/g)].map((m) => m[1].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim());
   assert.equal(items.length, 7, does);
   for (const [i, part] of [/필요한 프로그램\(Colima, Docker\)/, /Office 전용 가상 머신.*같은 버전의 Office/, /Claude에 로그인/, /GitHub\(회사 GitHub 포함\)에 로그인/, /허용 주소/, /레포를 Office에 clone/, /로그인할 때마다 Office가 자동으로 켜집니다/].entries())
@@ -403,50 +404,119 @@ test("/mac in OpenShift mode shows curl -fsSL <origin>/install.sh | sh with a co
   }
 });
 
-test("claude-plugin-installs-office T4, E1, D10: under the install line and what it does, /mac shows Claude Code로 설치하기 with the plugin's two install commands and the sentence for Claude, each with its own 복사; a hub without the install line shows neither", async (t) => {
+/** The <summary> of each fold on the page with whether it is open, in order. */
+const folds = (page) => [...page.matchAll(/<details( open)?><summary>([^<]*)<\/summary>/g)].map((m) => `${m[2]}${m[1] ?? ""}`);
+const INSTALL_FOLDS = ["이 명령이 하는 일", "Claude Code로 설치하기"];
+const AGAIN = "다시 설치하거나 Mac 바꾸기";
+const ALLOWED = /허용했습니다\. 터미널로 돌아가세요/;
+const unescape = (s) => s.replace(/&#(\d+);/g, (_, n) => String.fromCharCode(n));
+
+test("mac-page-one-way E1, E8: without a Mac /mac shows the install line on top with 이 명령이 하는 일 and Claude Code로 설치하기 folded, and the second gives one prompt with this hub's address and one 복사; a hub without the install line shows none of it", async (t) => {
   const os = await openshift(t, INSTALLER);
   const admin = await os.enter(os.store.bootstrapAdmin());
   const page = (await os.get("/mac", admin)).text;
-  // A member before the setup check (E1's state); the install line, its 복사 and what it does stay as they were.
-  assert.match(page, /<p><b>설치가 확인되면 허브를 쓸 수 있습니다\.<\/b><\/p>/);
-  assert.ok(page.includes(`<pre id="copy-value">curl -fsSL ${PUBLIC}/install.sh | sh</pre><p><span aria-live="polite"><button type="button" data-copy-target="copy-value">복사</button></span></p><h3>이 명령이 하는 일</h3>`));
+  assert.match(page, /<h1>이 Mac 연결<\/h1><p><b>설치가 확인되면 허브를 쓸 수 있습니다\.<\/b><\/p>/);
+  assert.ok(page.includes(`<pre id="copy-value">curl -fsSL ${PUBLIC}/install.sh | sh</pre><p><span aria-live="polite"><button type="button" data-copy-target="copy-value">복사</button></span></p>`));
+  assert.deepEqual(folds(page), INSTALL_FOLDS, "both folded, nothing under 다시 설치하거나 Mac 바꾸기");
+  assert.ok(page.indexOf('id="copy-value"') < page.indexOf('<h2 id="setup-title">설치 확인</h2>'));
 
-  const section = /<section aria-labelledby="claude-install-title">([\s\S]*?)<\/section>/.exec(page)?.[1] ?? "";
-  assert.match(section, /^<h2 id="claude-install-title">Claude Code로 설치하기<\/h2>/);
-  const at = (part) => page.indexOf(part);
-  assert.ok(at("이 명령이 하는 일") < at("Claude Code로 설치하기"), "under what the install line does");
-  assert.ok(at("Claude Code로 설치하기") < at('<h2 id="setup-title">설치 확인</h2>'), "above the setup check");
-
-  // The commands name the marketplace and plugin as this repository publishes them (T3, D8).
-  const market = JSON.parse(readFileSync(new URL("../.claude-plugin/marketplace.json", import.meta.url), "utf8"));
-  const plugin = JSON.parse(readFileSync(new URL("../plugins/pazmo-office/.claude-plugin/plugin.json", import.meta.url), "utf8"));
-  const repo = new URL(plugin.repository).pathname.slice(1);
-  assert.deepEqual(market.plugins.map((p) => p.name), [plugin.name]);
-  const commands = `claude plugin marketplace add ${repo}\nclaude plugin install ${plugin.name}@${market.name}`;
-  assert.equal(commands, "claude plugin marketplace add syjkim0125/pazmo-agent-office\nclaude plugin install pazmo-office@pazmo-agent-office", "E1's two lines");
-  const pres = [...section.matchAll(/<pre id="([^"]+)">([^<]*)<\/pre><p><span aria-live="polite"><button type="button" class="secondary" data-copy-target="([^"]+)" aria-describedby="([^"]+)">복사<\/button><\/span><\/p>/g)];
-  assert.deepEqual(
-    pres.map(([, id, text, target, described]) => ({ id, text, target, described })),
-    [
-      { id: "copy-plugin", text: commands, target: "copy-plugin", described: "copy-plugin" },
-      { id: "copy-ask", text: `${PUBLIC} 허브에 Office 설치해줘`, target: "copy-ask", described: "copy-ask" },
-    ],
-    "each block with its own 복사, which a screen reader hears with what it copies",
-  );
-  assert.equal((section.match(/<button/g) ?? []).length, 2);
-  assert.match(section, /Claude가 새 터미널 창을 열어 같은 설치를 시작하고, 로그인은 그 창에서 합니다\./);
+  const section = /<summary>Claude Code로 설치하기<\/summary>([\s\S]*?)<\/details>/.exec(page)?.[1] ?? "";
+  const pres = [...section.matchAll(/<pre id="([^"]+)"[^>]*>([^<]*)<\/pre>/g)];
+  assert.deepEqual(pres.map((m) => m[1]), ["copy-prompt"], "one thing to copy");
+  assert.equal(unescape(pres[0][2]), installPrompt(PUBLIC));
+  assert.match(section, /<pre id="copy-prompt" tabindex="0" role="region" aria-label="[^"]+">/, "the box scrolls, so a keyboard must reach it");
+  assert.deepEqual([...section.matchAll(/<button[^>]*data-copy-target="([^"]+)"[^>]*>복사</g)].map((m) => m[1]), ["copy-prompt"]);
+  // The plugin's own words send a person to this sentence on /mac.
+  assert.ok(section.includes(`<code>${PUBLIC} 허브에 Office 설치해줘</code>`));
   const ids = [...page.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
   assert.equal(new Set(ids).size, ids.length, `ids are unique on the page: ${ids}`);
+  assert.equal((page.match(/<h1>/g) ?? []).length, 1);
   assert.equal((page.match(/<script/g) ?? []).length, 2, "still /live.js and /copy.js only");
 
   for (const [label, h] of [["self-CA", await lan(t)], ["router without an installer", await openshift(t)]]) {
     const who = await h.enter(h.store.bootstrapAdmin());
     const other = (await h.get("/mac", who)).text;
-    assert.doesNotMatch(other, /Claude Code로 설치하기|claude plugin|허브에 Office 설치해줘/, `${label}: the plugin needs the hub's install line (E4)`);
+    assert.doesNotMatch(other, /Claude Code로 설치하기|claude plugin|허브에 Office 설치해줘|다시 설치하거나/, `${label}: the plugin needs the hub's install line`);
+    assert.match(other, /<h1>이 Mac 연결<\/h1>/, label);
   }
 });
 
-test("claude-plugin-installs-office T5, E7, D11: under the invite link the page shows 함께 보낼 말 with /mac's sentence for Claude Code and its own 복사; the reset link and a hub without the install line show none", async (t) => {
+test("mac-page-one-way E2, E3: from the allow until the setup check passes /mac says to go back to the terminal and folds the install line at the bottom; after that the words are gone though the address keeps approved=1; an allow no Mac took leaves the install line on top", async (t) => {
+  let skew = 0;
+  const h = await openshift(t, INSTALLER, () => Date.now() + skew);
+  const b = await h.enter(h.store.bootstrapAdmin());
+  const order = (page) => ["허용했습니다", 'id="setup-title"', "<h1>내 Mac</h1>", AGAIN].map((x) => page.indexOf(x));
+  const { deviceCode, userCode } = h.store.startMac("새 Mac");
+  const res = await h.post("/mac/approve", b, { code: userCode });
+  assert.equal(res.headers.location, "/mac?approved=1");
+
+  // The Mac has not asked for its answer yet: nothing in the table, and still not "install".
+  for (const [label, step] of [["before the Mac asks", () => {}], ["paired, its Office starting", () => assert.equal(h.store.pollMac(deviceCode).state, "approved")]]) {
+    step();
+    const page = (await h.get("/mac?approved=1", b)).text;
+    assert.match(page, ALLOWED, label);
+    assert.deepEqual(folds(page), [AGAIN, ...INSTALL_FOLDS], `${label}: folded`);
+    const at = order(page);
+    assert.ok(at.every((x) => x >= 0) && at.join() === [...at].sort((x, y) => x - y).join(), `${label}: ${at}`);
+    assert.equal((page.match(/<h1>/g) ?? []).length, 1, label);
+  }
+
+  // Another allow nobody takes, once the code is over: the person needs the line again.
+  const lost = await openshift(t, INSTALLER, () => Date.now() + skew);
+  const c = await lost.enter(lost.store.bootstrapAdmin());
+  lost.store.approveMac(c.member, lost.store.startMac("닫힌 터미널").userCode);
+  assert.match((await lost.get("/mac?approved=1", c)).text, ALLOWED);
+  skew = 600_001;
+  const over = (await lost.get("/mac?approved=1", c)).text;
+  assert.doesNotMatch(over, ALLOWED);
+  assert.deepEqual(folds(over), INSTALL_FOLDS);
+  assert.match(over, /<h1>이 Mac 연결<\/h1>/);
+  skew = 0;
+
+  const macToken = h.pair(b.member, "내 맥").macToken;
+  h.store.macHeartbeat(h.store.mac(macToken), "idle", null);
+  const done = (await h.get("/mac?approved=1", b)).text;
+  assert.match(done, /설치 확인 완료/);
+  assert.doesNotMatch(done, ALLOWED);
+  assert.deepEqual(folds(done), [AGAIN, ...INSTALL_FOLDS]);
+  assert.ok(done.includes(`<pre id="copy-value">curl -fsSL ${PUBLIC}/install.sh | sh</pre>`), "still there, folded");
+});
+
+test("mac-page-one-way E4: the install line is open at the bottom while the Mac's Office is off or locked, folded while it starts, works or waits", async (t) => {
+  let skew = 0;
+  const h = await openshift(t, INSTALLER, () => Date.now() + skew);
+  const b = await h.enter(h.store.bootstrapAdmin());
+  const macToken = h.pair(b.member, "내 맥").macToken;
+  const again = async () => folds((await h.get("/mac", b)).text)[0];
+  assert.equal(await again(), AGAIN, "starting");
+  for (const [state, open] of [["idle", ""], ["working", ""], ["limited", ""], ["locked", " open"]]) {
+    h.store.macHeartbeat(h.store.mac(macToken), state, null);
+    assert.equal(await again(), `${AGAIN}${open}`, state);
+  }
+  h.store.macHeartbeat(h.store.mac(macToken), "idle", null);
+  skew = 180_001;
+  assert.equal(await again(), `${AGAIN} open`, "off");
+});
+
+test("mac-page-one-way E5, E7: the prompt names the plugin as this repository publishes it, runs its launcher, and leaves logins, tokens and approvals to the person; docs/INSTALL-WITH-CLAUDE.md holds the same words", () => {
+  const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+  const market = JSON.parse(read(".claude-plugin/marketplace.json"));
+  const plugin = JSON.parse(read("plugins/pazmo-office/.claude-plugin/plugin.json"));
+  const repo = new URL(plugin.repository).pathname.slice(1);
+  const prompt = installPrompt(PUBLIC);
+  for (const line of [`claude plugin marketplace add ${repo}`, `claude plugin install ${plugin.name}@${market.name}`, `scripts/office-install.sh" launch '${PUBLIC}'`, "scripts/office-install.sh\" status --since"])
+    assert.ok(prompt.includes(line), line);
+  assert.ok(read("plugins/pazmo-office/scripts/office-install.sh").includes("office-install.sh status [--since <UTC time>]"));
+  assert.match(prompt, /비밀번호, 로그인 코드, 토큰, 초대 링크는 채팅으로 묻거나 받지 마세요/);
+  assert.match(prompt, /tracker login은 직접 실행하지 마세요/);
+  assert.match(prompt, /기획 승인이나 수락은 대신 하지 마세요/);
+  // The words it looks for are the ones the commands print.
+  assert.ok(read("src/team/tracker-switch.ts").includes("트래커 MCP 서버가 비어 있어"));
+  assert.ok(prompt.includes("트래커 MCP 서버가 비어 있어"));
+  assert.ok(read("docs/INSTALL-WITH-CLAUDE.md").includes(`\`\`\`text\n${installPrompt("<허브 주소>")}\n\`\`\``));
+});
+
+test("claude-plugin-installs-office T5, E7, D11: under the invite link the page shows 함께 보낼 말, which sends the invitee to /mac's prompt (mac-page-one-way E9), and its own 복사; the reset link and a hub without the install line show none", async (t) => {
   const os = await openshift(t, INSTALLER);
   const admin = await os.enter(os.store.bootstrapAdmin());
   os.store.setSetupExempt(admin.member, admin.member.id, true);
@@ -459,11 +529,10 @@ test("claude-plugin-installs-office T5, E7, D11: under the invite link the page 
   assert.ok(link, "the link and its 복사 as before");
   assert.match(link[1], /^https:\/\/pazmo-hub\.apps\.example\.com\/invite\/[A-Za-z0-9_-]{43}$/);
 
-  const sentence = `초대 링크로 들어온 뒤 Mac의 Claude Code에서 \`${PUBLIC} 허브에 Office 설치해줘\`라고 하면 설치됩니다.`;
+  const sentence = "초대 링크로 들어온 뒤 내 Mac 화면의 &#39;Claude Code로 설치하기&#39;에서 프롬프트를 복사해 Claude Code에 붙여 넣으세요.";
   const withLink = `<p>함께 보낼 말:</p><pre id="copy-with">${sentence}</pre><p><span aria-live="polite"><button type="button" class="secondary" data-copy-target="copy-with" aria-describedby="copy-with">복사</button></span></p>`;
   assert.ok(page.includes(`${link[0]}${withLink}<p><a href="/">돌아가기</a></p>`), "under the link, a neutral 복사 a screen reader hears with what it copies");
-  const ask = /<pre id="copy-ask">([^<]*)<\/pre>/.exec((await os.get("/mac", admin)).text)?.[1];
-  assert.ok(ask && sentence.includes(`\`${ask}\``), "the sentence /mac gives, word for word");
+  assert.match((await os.get("/mac", admin)).text, /<title>내 Mac[^<]*<\/title>[\s\S]*<summary>Claude Code로 설치하기<\/summary>/, "the place the words name");
   assert.ok(!sentence.includes(link[1].split("/invite/")[1]), "the words to send hold no invite code");
   const ids = [...page.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
   assert.equal(new Set(ids).size, ids.length, `ids are unique on the page: ${ids}`);

@@ -476,7 +476,8 @@ test("tracker-records-kit-plans S6, E2: /mac shows 작업 기록 연결됨 after
   const mac = h.pair(b.member);
   h.store.macHeartbeat(mac.auth, "idle", null);
   const before = (await h.get("/mac", b)).text;
-  assert.doesNotMatch(before, /작업 기록 연결됨/, "no row on a hub without a tracker server (Unchanged)");
+  // The row, not the words: the prompt of Claude Code로 설치하기 on the same page names it too (mac-page-one-way).
+  assert.doesNotMatch(before, /<b>작업 기록 연결됨<\/b>/, "no row on a hub without a tracker server (Unchanged)");
 
   const t1 = h.board.tracker;
   t1.save(h.admin.member, { server: `ghcr.io/team/tracker-mcp@sha256:${"a".repeat(64)}`, settings: "", tokenName: "JIRA_PERSONAL_TOKEN", guides: {} });
@@ -497,7 +498,7 @@ test("tracker-records-kit-plans S6, E2: /mac shows 작업 기록 연결됨 after
   t1.setTokenState(b.member.id, "ok", "b.kim");
   page = (await h.get("/mac", b)).text;
   assert.deepEqual(row(page, "작업 기록 연결됨"), { tone: "done", state: "통과", text: "작업 기록 연결됨: b.kim" });
-  assert.doesNotMatch(page, /pazmo-office tracker login/);
+  assert.doesNotMatch(page, /<pre class="mono">[^<]*tracker login/);
 
   // A member who has not passed the four yet reads that the fifth is not what holds them.
   const c = await h.enter(h.store.createInvite(h.admin.member, "C", "c@example.com"));

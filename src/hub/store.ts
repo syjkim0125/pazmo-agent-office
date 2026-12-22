@@ -1151,6 +1151,10 @@ export class HubStore {
   approveMac(by: Member, userCode: string) {
     this.#decideMac(by, userCode, "approved");
   }
+  /** Whether a Mac this member allowed has yet to take its answer (it asks every few seconds until its code expires). */
+  macPending(memberId: string): boolean {
+    return !!this.#get(`SELECT 1 FROM hub_mac_codes WHERE member_id=? AND decision='approved' AND ${MAC_CODE_LIVE}`, memberId, this.#now());
+  }
   denyMac(by: Member, userCode: string) {
     this.#decideMac(by, userCode, "denied");
   }

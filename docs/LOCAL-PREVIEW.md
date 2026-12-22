@@ -114,7 +114,7 @@ security add-trusted-cert -r trustRoot -p ssl -k ~/Library/Keychains/login.keych
 
 팀원이 설치 명령 한 줄과 웹의 "이 Mac 허용" 한 번으로 자기 Mac을 **사람 단위**로 허브에 연결하는 흐름이다. 연결하면 Office가 내가 담당하는 repo를 스스로 clone·등록·연결하고, Mac에 로그인할 때마다 저절로 켜지고, 허브 머리글에 내 Mac의 상태가 보인다. 결정은 [hub-web-team-flow-decision.md](understanding/hub-web-team-flow-decision.md)(D41·V19)이고, 구현 판정과 검증은 [Mac 연결 검증 기록](verification/2026-11-04-mac-connect.md)이다.
 
-**자동 시험만 마쳤다. 실제 Mac과 사내 OpenShift 허브로는 돌려 보지 않았으므로, 팀원에게 쓰라고 안내하지 않는다.**
+실제 Mac과 사내 OpenShift 허브에서 설치부터 설치 확인 네 칸 통과까지 해 봤다(2026-12-22, 이미 설치한 적이 있는 Mac 한 대: Office VM과 Homebrew는 남아 있었다). 팀원에게는 [Claude Code로 팀 Office 설치하기](INSTALL-WITH-CLAUDE.md)를 준다.
 
 **대상과 준비**
 
@@ -124,7 +124,7 @@ security add-trusted-cert -r trustRoot -p ssl -k ~/Library/Keychains/login.keych
 
 **한 줄**
 
-허브 웹의 **이 Mac 연결**(머리글의 "내 Mac"을 누르면 열리는 `/mac`)에서 명령을 복사해 Mac 터미널에 붙여넣는다. 연결된 Mac이 없는 팀원의 "내 Office 연결" 화면(초대로 들어오면 처음 열리는 화면) 위에는 `/mac`으로 가라는 안내만 나온다. 명령은 `/mac`에서 복사한다.
+허브 웹의 **이 Mac 연결**(머리글의 "내 Mac"을 누르면 열리는 `/mac`)에서 명령을 복사해 Mac 터미널에 붙여넣는다. 연결된 Mac이 없는 팀원의 "내 Office 연결" 화면(초대로 들어오면 처음 열리는 화면) 위에는 `/mac`으로 가라는 안내만 나온다. 명령은 `/mac`에서 복사한다. 연결된 Mac이 있으면 명령은 화면 맨 아래 "다시 설치하거나 Mac 바꾸기"에 접혀 있고, 그 Mac의 Office가 꺼져 있거나 잠겨 있으면 펼쳐져 있다.
 
 ```sh
 curl -fsSL https://<허브 주소>/install.sh | sh
@@ -141,7 +141,7 @@ curl -fsSL https://<허브 주소>/install.sh | sh
 
 **Claude Code로 설치하기**
 
-같은 한 줄을 Mac의 Claude Code 대화로 시작할 수도 있다([Story](stories/claude-plugin-installs-office.md) T3, D3·D8·D9). 플러그인은 이 레포의 마켓플레이스 `pazmo-agent-office`(`.claude-plugin/marketplace.json`)에 있는 `pazmo-office`(`plugins/pazmo-office`)이고, 설치 스킬(`office-install`)과 그 실행기 `scripts/office-install.sh`, 허브 올리기·결과 승인 안내 스킬(`pazmo-hub-upload`·`pazmo-hub-finish`, T6), 그리고 Office 관리 스킬(`office-manage`)과 그 실행기 `scripts/office-manage.sh`(T7)가 있다. 버전 문자열이 없어 플러그인 폴더의 커밋이 곧 버전이다.
+`/mac`의 "Claude Code로 설치하기"가 주는 프롬프트 하나로 설치부터 작업 기록까지 이어서 할 수 있다([설치 문서](INSTALL-WITH-CLAUDE.md), [Story](stories/mac-page-one-way.md)). 프롬프트는 아래 플러그인을 설치하고 그 실행기를 쓴다. 플러그인이 이미 있으면 같은 한 줄을 대화로 시작할 수도 있다([Story](stories/claude-plugin-installs-office.md) T3, D3·D8·D9). 플러그인은 이 레포의 마켓플레이스 `pazmo-agent-office`(`.claude-plugin/marketplace.json`)에 있는 `pazmo-office`(`plugins/pazmo-office`)이고, 설치 스킬(`office-install`)과 그 실행기 `scripts/office-install.sh`, 허브 올리기·결과 승인 안내 스킬(`pazmo-hub-upload`·`pazmo-hub-finish`, T6), 그리고 Office 관리 스킬(`office-manage`)과 그 실행기 `scripts/office-manage.sh`(T7)가 있다. 버전 문자열이 없어 플러그인 폴더의 커밋이 곧 버전이다.
 
 ```sh
 claude plugin marketplace add syjkim0125/pazmo-agent-office
