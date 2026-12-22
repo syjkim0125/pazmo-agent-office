@@ -24,16 +24,18 @@
   - 프롬프트를 받은 Claude가 비밀번호, 로그인 코드, 토큰을 채팅으로 묻거나 받거나 다시 말하지 않는다.
   - 허브의 기획 승인이나 수락을 대신 하지 않는다.
   - 레포의 문서에 실제 회사 이름이나 사내 주소가 없다. `<허브 주소>`, `https://jira.example.com`처럼 쓴다.
+- E8. (S1) 허브 `/mac` · "Claude Code로 설치하기"를 펼치고 [복사]를 누른다 → 허브 주소가 이미 들어 있는, `docs/INSTALL-WITH-CLAUDE.md`와 같은 프롬프트 하나가 복사된다. 플러그인 명령 두 줄과 `<허브> 허브에 Office 설치해줘`의 복사 칸은 없다.
+- E9. (S2) 허브 팀원·초대 · 관리자가 초대 링크를 만든다 → "함께 보낼 말"이 "초대 링크로 들어온 뒤 내 Mac 화면의 'Claude Code로 설치하기'에서 프롬프트를 복사해 Claude Code에 붙여 넣으세요."다.
 - QA reaches these states by:
-  - E1~E4: `docs/qa.md`의 router mode 허브(빈 데이터)에서 시험 팀원을 초대하고, Mac 짝짓기와 상태 보고를 API로 흉내 낸다.
+  - E1~E4, E8, E9: `docs/qa.md`의 router mode 허브(빈 데이터)에서 시험 팀원을 초대하고, Mac 짝짓기와 상태 보고를 API로 흉내 낸다.
   - E5: 시험 홈에서 실제 `claude -p`에 프롬프트를 주고, 터미널 창과 허브 답은 이미 있는 시험용 대역(`scripts/qa-fake-terminal`)을 쓴다. 실제 Office VM과 회사 허브는 쓰지 않는다.
 
 ## Scope
 - Smallest reading: 내 Mac 화면은 상태에 따라 접고 펼친다. "Claude Code로 설치하기"의 내용은 지금 그대로 둔다. 설치 프롬프트는 레포 문서에만 둔다.
 - A fuller reading adds:
-  - [ ] S1. 내 Mac 화면에도 프롬프트: 지금은 플러그인 명령 두 줄과 `<허브> 허브에 Office 설치해줘` 문장을 따로 복사한다(`src/hub/pages.ts:639`) → would add: `/mac`의 "Claude Code로 설치하기" · [복사] → 허브 주소가 이미 들어 있는 같은 프롬프트 하나가 복사된다. 두 복사 칸은 없어진다.
-  - [ ] S2. 초대 링크와 함께 보낼 말: 지금은 "초대 링크로 들어온 뒤 Mac의 Claude Code에서 `<허브> 허브에 Office 설치해줘`라고 하면 설치됩니다."이고, 플러그인이 없는 Mac에서는 이 문장만으로 설치가 시작되지 않는다(`src/hub/pages.ts:634`) → would add: 관리자가 초대 링크를 만든 화면 · "함께 보낼 말"을 본다 → "초대 링크로 들어온 뒤 내 Mac 화면의 'Claude Code로 설치하기'에서 프롬프트를 복사해 Claude Code에 붙여 넣으세요."가 나온다. (S1이 있어야 한다)
-- Chosen by: open
+  - [x] S1. (E8) 내 Mac 화면에도 프롬프트: 지금은 플러그인 명령 두 줄과 `<허브> 허브에 Office 설치해줘` 문장을 따로 복사한다(`src/hub/pages.ts:639`) → would add: `/mac`의 "Claude Code로 설치하기" · [복사] → 허브 주소가 이미 들어 있는 같은 프롬프트 하나가 복사된다. 두 복사 칸은 없어진다.
+  - [x] S2. (E9) 초대 링크와 함께 보낼 말: 지금은 "초대 링크로 들어온 뒤 Mac의 Claude Code에서 `<허브> 허브에 Office 설치해줘`라고 하면 설치됩니다."이고, 플러그인이 없는 Mac에서는 이 문장만으로 설치가 시작되지 않는다(`src/hub/pages.ts:634`) → would add: 관리자가 초대 링크를 만든 화면 · "함께 보낼 말"을 본다 → "초대 링크로 들어온 뒤 내 Mac 화면의 'Claude Code로 설치하기'에서 프롬프트를 복사해 Claude Code에 붙여 넣으세요."가 나온다. (S1이 있어야 한다)
+- Chosen by JongKun Kim on 2026-12-22: S1, S2
 - Out of scope:
   - O1. 설치 안내 두 칸을 완전히 없애기: 새 팀원이 설치를 시작하는 곳이고, 연결 해제와 오류 안내가 "허브 /mac의 설치 명령"을 가리킨다.
   - O2. 사내 인증서 허브의 `/mac`: 설치 한 줄이 없어 지금 화면 그대로 둔다.
@@ -47,7 +49,7 @@
   - 플러그인의 스킬과 `<허브> 허브에 Office 설치해줘`라고 말해 설치하는 방법. 작업 기록의 기본값은 꺼짐이다.
 
 ## Human decides
-- H1. (외부 연동) 프롬프트가 작업 기록을 묻지 않고 켜는가 → 켠다. 트래커가 연결된 허브에서만이다: JongKun Kim 2026-12-21 "jira설치까지 한 방에 되도록 해줘"
+- H1. (외부 연동) 프롬프트가 작업 기록을 묻지 않고 켜는가 → 켠다. 트래커가 연결된 허브에서만이다: JongKun Kim 2026-12-21 "jira설치까지 한 방에 되도록 해줘", 계획에 적은 대로 2026-12-22 승인
 
 ## Quality bars
 | Area | Bar | Checked by | Tag |
@@ -68,5 +70,5 @@
 
 ---
 Size: medium
-Status: Draft
+Status: Approved
 Owner: JongKun Kim
