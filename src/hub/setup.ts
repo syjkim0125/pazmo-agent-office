@@ -18,6 +18,8 @@ export type SetupFacts = {
   repos: { name: string; linked: boolean }[];
   /** The newest Mac paired within this long and not heard from yet is still starting its Office. */
   starting: boolean;
+  /** A Mac this member allowed has not taken its answer yet: its terminal is about to connect it (mac-page-one-way E2). */
+  pending?: boolean;
   /** The hub's install line: what the 실행기 준비됨 row gives to run when that fixes it. */
   install?: string | null;
 };
@@ -78,13 +80,17 @@ export function runnerProblem(detail: string | null): { text: string; then: "ins
 
 /** The four rows, each passing only when the one before it does (a later row says what it waits for). */
 export function setupRows(f: SetupFacts): SetupRow[] {
-  const mac = f.mac;
+  // The allowed Mac takes the place of one that is off or resting; one that works stays the one shown until then.
+  const connecting = !!f.pending && f.mac?.state !== "working" && f.mac?.state !== "idle";
+  const mac = connecting ? null : f.mac;
   const macRow: SetupRow = mac
     ? { key: "mac", label: "Mac 연결됨", state: "pass", text: `Mac 연결됨: ${mac.name}` }
-    : { key: "mac", label: "Mac 연결됨", state: "wait", text: "연결된 Mac이 없습니다. 위의 한 줄을 Mac 터미널에서 실행하고 이 Mac을 허용하세요." };
+    : connecting
+      ? { key: "mac", label: "Mac 연결됨", state: "checking", text: "허용했습니다. Mac 터미널이 이어서 연결하는 중입니다." }
+      : { key: "mac", label: "Mac 연결됨", state: "wait", text: "연결된 Mac이 없습니다. 위의 한 줄을 Mac 터미널에서 실행하고 이 Mac을 허용하세요." };
   const on = !!mac && mac.state !== "off";
   const officeRow: SetupRow = !mac
-    ? { key: "office", label: "Office 켜짐", state: "wait", text: "Mac을 연결하면 확인합니다." }
+    ? { key: "office", label: "Office 켜짐", state: connecting ? "checking" : "wait", text: "Mac을 연결하면 확인합니다." }
     : on
       ? { key: "office", label: "Office 켜짐", state: "pass", text: "Office 켜짐" }
       : mac.lastSeen === null && f.starting
@@ -136,7 +142,7 @@ export function trackerRow(token: SetupTrackerToken, rows: SetupRow[]): SetupRow
     return { key, label, state: "wait", text: "이 Mac의 Office에 트래커 토큰이 없습니다. 넣으세요.", command: TRACKER_LOGIN_COMMAND };
   const mac = rows.find((r) => r.key === "mac");
   const office = rows.find((r) => r.key === "office");
-  if (mac?.state !== "pass") return { key, label, state: "wait", text: "Mac을 연결하면 확인합니다." };
+  if (mac?.state !== "pass") return { key, label, state: mac?.state === "checking" ? "checking" : "wait", text: "Mac을 연결하면 확인합니다." };
   if (office?.state === "pass") return { key, label, state: "checking", text: "Office가 트래커 토큰을 확인하는 중입니다." };
   return { key, label, state: office?.state === "checking" ? "checking" : "wait", text: "Office가 켜지면 확인합니다." };
 }

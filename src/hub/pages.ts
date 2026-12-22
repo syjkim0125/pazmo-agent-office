@@ -640,8 +640,7 @@ const installBlock = (install: string, hub: string | null) =>
 /**
  * The member's own Mac: what to do now first, the rest folded (mac-page-one-way). Without a Mac the install line is on
  * top (E1); from the moment a Mac is allowed it goes under 다시 설치하거나 Mac 바꾸기 at the bottom (E2, E3), open while
- * that Mac's Office is off or takes no work, which only running the line again fixes (E4), and no newly allowed Mac is
- * about to take its place.
+ * that Mac's Office is off or takes no work, which only running the line again fixes (E4), which ends 허용했습니다 too.
  * `approved`: the address the allow page leads to. `pending`: a Mac I allowed has not taken its answer yet.
  * `setup`: the member's setup check, on a hub that installs a Mac in one line; null elsewhere (nothing is gated there).
  * `hub`: this hub's address, for the prompt (shown with the install line only).
@@ -655,11 +654,12 @@ export function mac(
 ) {
   // The address keeps approved=1 after the install is over, so it alone does not say that the terminal is still waiting.
   const installed = !!o.setup && (o.setup.ready || o.setup.verified);
-  const allowed = o.approved && (!!o.pending || (o.macs.length > 0 && !installed));
+  // A Mac I allowed is about to connect, or the newest one's Office is starting: nothing to run again meanwhile (E2, E4).
+  const starting = !!o.setup?.rows.some((r) => r.key === "office" && r.state === "checking");
+  const rerun = !starting && o.macs.some((k) => k.state === "off" || k.state === "locked");
+  const allowed = !!o.pending || (o.approved && o.macs.length > 0 && !installed && !(o.setup && rerun));
   const done = allowed ? `<section role="status"><h2>허용했습니다. 터미널로 돌아가세요</h2><p>설치가 끝나고 Office가 켜지면 아래 표에서 내 Mac의 상태를 볼 수 있습니다.</p></section>` : "";
   const first = o.install === null || (o.macs.length === 0 && !allowed);
-  const starting = !!o.setup?.rows.some((r) => r.key === "office" && r.state === "checking");
-  const rerun = !o.pending && !starting && o.macs.some((k) => k.state === "off" || k.state === "locked");
   const connect = !first
     ? ""
     : o.install
@@ -668,7 +668,7 @@ export function mac(
   const again = o.install && !first
     ? `<section><details${rerun ? " open" : ""}><summary>다시 설치하거나 Mac 바꾸기</summary>${installBlock(o.install, o.hub ?? null)}</details></section>`
     : "";
-  const off = o.macs.some((k) => k.state === "off");
+  const off = !starting && o.macs.some((k) => k.state === "off");
   const table = o.macs.length
     ? `<div class="scroll"><table class="stack"><thead><tr><th>이름</th><th>상태</th><th>마지막 확인</th><th></th></tr></thead><tbody>${o.macs
         .map((k) => `<tr><td data-label="이름">${esc(k.name)}</td><td data-label="상태"><span class="pill">${esc(macState(k))}</span>${versionLine(officeVersionText(k.office, o.officeCommit ?? null, { reason: true }))}</td><td data-label="마지막 확인">${ago(k.lastSeen)}</td><td>${button(`/macs/${k.id}/revoke`, csrf, "해제", "secondary")}</td></tr>`)

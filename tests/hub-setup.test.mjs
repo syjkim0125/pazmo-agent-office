@@ -445,6 +445,16 @@ test("setupRows: each row's state and words, from no Mac to every reason a resti
     ["checking", "Office가 켜지면 확인합니다."],
     ["checking", "Office가 켜지면 확인합니다. 담당 레포: a"],
   ]);
+  // mac-page-one-way E2 (H2): a Mac was allowed and its terminal has not connected it yet.
+  const connecting = [
+    ["checking", "허용했습니다. Mac 터미널이 이어서 연결하는 중입니다."],
+    ["checking", "Mac을 연결하면 확인합니다."],
+    ["checking", "Office가 켜지면 확인합니다."],
+    ["pass", "담당 레포 없음"],
+  ];
+  for (const old of [null, mac("off"), mac("locked"), mac("limited", "claude: login")])
+    assert.deepEqual(texts({ mac: old, repos: [], starting: false, pending: true }), connecting, `in place of ${old?.state ?? "none"}`);
+  assert.deepEqual(texts({ mac: mac("idle"), repos: [], starting: false, pending: true }), texts({ mac: mac("idle"), repos: [], starting: false }), "a Mac that works stays the one shown");
   assert.deepEqual(texts({ mac: mac("off", null, null), repos: [], starting: false })[1], ["wait", "Office가 꺼져 있습니다. Mac 터미널에서 설치 명령을 다시 실행하세요."]);
   assert.deepEqual(texts({ mac: mac("idle"), repos: [{ name: "a", linked: true }, { name: "b", linked: false }], starting: false })[3], ["wait", "아직 연결되지 않은 레포: b. Office가 레포를 내려받는 중이면 곧 바뀝니다."]);
   assert.deepEqual(texts({ mac: mac("working"), repos: [{ name: "a", linked: true }, { name: "b", linked: true }], starting: false })[3], ["pass", "담당 레포 연결됨(a, b)"]);

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { request } from "node:http";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { HubStore, MAC_CODE_TTL } from "../src/hub/store.ts";
+import { HubStore, MAC_CODE_TTL, MAC_OFFLINE_MS, MAC_STARTING_MS } from "../src/hub/store.ts";
 import { StoryBoard } from "../src/hub/story-store.ts";
 import { startHubServer } from "../src/hub/server.ts";
 import { linkApi } from "../src/hub/link-api.ts";
@@ -408,6 +408,9 @@ test("/mac in OpenShift mode shows curl -fsSL <origin>/install.sh | sh with a co
 const folds = (page) => [...page.matchAll(/<details( open)?><summary>([^<]*)<\/summary>/g)].map((m) => `${m[2]}${m[1] ?? ""}`);
 const INSTALL_FOLDS = ["이 명령이 하는 일", "Claude Code로 설치하기"];
 const AGAIN = "다시 설치하거나 Mac 바꾸기";
+const CONNECTING = /확인 중: 허용했습니다\. Mac 터미널이 이어서 연결하는 중입니다\./;
+/** The words that send a person to the install line: the setup rows' and the Mac table's. */
+const RUN_AGAIN = /위의 한 줄을 Mac 터미널에서 실행|설치 명령을 다시 실행/;
 const ALLOWED = /허용했습니다\. 터미널로 돌아가세요/;
 const unescape = (s) => s.replace(/&#(\d+);/g, (_, n) => String.fromCharCode(n));
 
@@ -501,8 +504,40 @@ test("mac-page-one-way E4: the install line is open at the bottom while the Mac'
   const allowed = (await h.get("/mac?approved=1", b)).text;
   assert.match(allowed, ALLOWED);
   assert.equal(folds(allowed)[0], AGAIN, "the terminal of the new Mac goes on: nothing to run again");
+  assert.match(allowed, CONNECTING);
+  assert.doesNotMatch(allowed, RUN_AGAIN);
   skew += MAC_CODE_TTL + 1;
   assert.equal(await again(), `${AGAIN} open`, "nobody took the allow: the old Mac is off");
+});
+
+test("mac-page-one-way E2, E4, H2: while the install goes on /mac never says to run the line again: the allow until the terminal takes it, then 15 minutes to the Office's first word; after that it says the Office is off, without 허용했습니다", async (t) => {
+  let skew = 0;
+  const h = await openshift(t, INSTALLER, () => Date.now() + skew);
+  const b = await h.enter(h.store.bootstrapAdmin());
+  const { deviceCode, userCode } = h.store.startMac("새 Mac");
+  h.store.approveMac(b.member, userCode);
+  for (const path of ["/mac?approved=1", "/mac"]) {
+    const page = (await h.get(path, b)).text;
+    assert.match(page, ALLOWED, path);
+    assert.match(page, CONNECTING, path);
+    assert.doesNotMatch(page, RUN_AGAIN, path);
+    assert.equal(folds(page)[0], AGAIN, path);
+  }
+  h.store.pollMac(deviceCode);
+  for (const ms of [0, MAC_OFFLINE_MS + 1, MAC_STARTING_MS - 1000]) {
+    skew = ms;
+    const page = (await h.get("/mac?approved=1", b)).text;
+    assert.match(page, ALLOWED, `${ms}`);
+    assert.match(page, /확인 중: Office가 켜지기를 기다리는 중입니다\./, `${ms}`);
+    assert.doesNotMatch(page, RUN_AGAIN, `${ms}`);
+    assert.equal(folds(page)[0], AGAIN, `${ms}`);
+  }
+  skew = MAC_STARTING_MS + 1000;
+  const over = (await h.get("/mac?approved=1", b)).text;
+  assert.match(over, /아직: Office가 꺼져 있습니다\. Mac 터미널에서 설치 명령을 다시 실행하세요\./);
+  assert.match(over, /Mac에서 설치 명령을 다시 실행하면 켜집니다\./);
+  assert.doesNotMatch(over, ALLOWED);
+  assert.equal(folds(over)[0], `${AGAIN} open`);
 });
 
 test("mac-page-one-way E5, E7: the prompt names the plugin as this repository publishes it, runs its launcher, and leaves logins, tokens and approvals to the person; docs/INSTALL-WITH-CLAUDE.md holds the same words", () => {

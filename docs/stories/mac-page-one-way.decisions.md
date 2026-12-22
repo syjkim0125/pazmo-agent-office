@@ -17,7 +17,7 @@ D2. The prompt's words live in one place, src/hub/install-prompt.ts   Status: pr
 - Kept true by: tests/hub-mac-pages.test.mjs "mac-page-one-way E5, E7"
 
 D3. "허용했습니다" follows the state of the install, not only the address   Status: proposed
-- Chosen: shown with `approved=1` while a Mac this person allowed has not taken its answer, or has and the setup check has not passed; an allow no Mac took by the end of its code (10 minutes) puts the install line back on top
+- Chosen: shown while a Mac this person allowed has not taken its answer (whatever the address), and with `approved=1` after that until the setup check passes or says to run the install line again (its Office off or locked); an allow no Mac took by the end of its code (10 minutes) puts the install line back on top
 - Instead of: showing it whenever the address has `approved=1` (it stays there after the install, which is what confused); redirecting to /mac without the query (the words would be gone at the first refresh, while the terminal still waits)
 - Because: E2, E3
 - You would notice it is wrong if: the words are missing right after [이 Mac 허용], or still there after 설치 확인 완료
@@ -47,6 +47,22 @@ D6. A refresh keeps the keyboard focus on a fold or a 복사, and the place in t
 - You would notice it is wrong if: after a refresh the focus is on another fold or button than before
 - To reverse: cheap
 - Kept true by: tests/hub-live.test.mjs "focus on a fold or a 복사 button and a scrolled box stay across a swap"
+
+D7. Right after the allow the setup check says "확인 중: 허용했습니다. Mac 터미널이 이어서 연결하는 중입니다."   Status: proposed
+- Chosen: until the terminal takes the answer (seconds, at most the code's 10 minutes), also in place of an earlier Mac that is off or resting; an earlier Mac that works stays the one shown. `mac status` gives the same rows
+- Instead of: "위의 한 줄을 … 실행하고 이 Mac을 허용하세요", which asks for what was just done
+- Because: H2 (JongKun Kim, 2026-12-22, 1b); E2
+- You would notice it is wrong if: the words stay after the terminal was closed for more than 10 minutes
+- To reverse: cheap
+- Kept true by: tests/hub-setup.test.mjs "setupRows", tests/hub-mac-pages.test.mjs "mac-page-one-way E2, E4, H2"
+
+D8. A Mac just connected has 15 minutes to its Office's first word before the setup check says the Office is off   Status: proposed
+- Chosen: 15 minutes (MAC_STARTING_MS), for every newly connected Mac, not only a person's first; the table's "다시 실행하면 켜집니다" is left out meanwhile. A Mac heard from once is off after 3 minutes, as before
+- Instead of: 3 minutes, which a GitHub login or an image download can outlast, so the page asked to run a running install again
+- Because: H2 (JongKun Kim, 2026-12-22, 2b); E4
+- You would notice it is wrong if: an install that stopped shows "확인 중" on /mac for up to 15 minutes (its Terminal window says so at once)
+- To reverse: cheap (one constant)
+- Kept true by: tests/hub-mac-pages.test.mjs "mac-page-one-way E2, E4, H2"
 
 ## Flags
 - A /mac left open keeps a fold open once it was open (the page's existing refresh): after an Office that was off comes back, the install line stays open until the page is loaded again.
