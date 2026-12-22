@@ -49,7 +49,7 @@ D6. A refresh keeps the keyboard focus on a fold or a 복사, and the place in t
 - Kept true by: tests/hub-live.test.mjs "focus on a fold or a 복사 button and a scrolled box stay across a swap"
 
 D7. Right after the allow the setup check says "확인 중: 허용했습니다. Mac 터미널이 이어서 연결하는 중입니다."   Status: proposed
-- Chosen: until the terminal takes the answer (seconds, at most the code's 10 minutes), also in place of an earlier Mac that is off or resting; an earlier Mac that works stays the one shown. `mac status` gives the same rows
+- Chosen: until the terminal takes the answer (seconds, at most the code's 10 minutes) or another Mac allowed later connects, also in place of an earlier Mac that is off or resting; an earlier Mac that works stays the one shown. `mac status` gives the same rows
 - Instead of: "위의 한 줄을 … 실행하고 이 Mac을 허용하세요", which asks for what was just done
 - Because: H2 (JongKun Kim, 2026-12-22, 1b); E2
 - You would notice it is wrong if: the words stay after the terminal was closed for more than 10 minutes
@@ -67,7 +67,8 @@ D8. A Mac just connected has 15 minutes to its Office's first word before the se
 ## Flags
 - A /mac left open keeps a fold open once it was open (the page's existing refresh): after an Office that was off comes back, the install line stays open until the page is loaded again.
 - The other way round, a fold the page opened (Office off or locked) and the person closed opens again at the next refresh that changes the page.
-- Right after [이 Mac 허용] the Mac 연결됨 row still says "위의 한 줄을 Mac 터미널에서 실행하고 이 Mac을 허용하세요" though the line is now folded at the bottom. The row's sentences are Unchanged.
-- An Office not heard from within 180 s of the allow counts as off (as before this work), so a slow first install shows "꺼져 있습니다" and the install line open.
+- 1b and 2b of the final review are answered: H2 in the plan, D7 and D8.
+- A connected Mac that reported in but lacks its Claude login still shows "허용했습니다. 터미널로 돌아가세요" (with `approved=1`) above the row that says to run the install line again and gives it. The plan does not say what should happen here.
+- While the setup check says "확인 중" for a new Mac, the 내 Mac table still says "꺼짐 / 아직 없음" (the table is Unchanged).
 - docs/LOCAL-PREVIEW.md has the same old sentence ("팀원에게 쓰라고 안내하지 않는다") in 팀원 웹 too; only the one in 이 Mac 연결 was replaced.
 - The prompt with the launcher has not installed on a real Mac yet; the install on 2026-12-22 used the earlier osascript wording. Its 작업 기록 steps have not run against a real tracker.

@@ -1154,9 +1154,14 @@ export class HubStore {
   approveMac(by: Member, userCode: string) {
     this.#decideMac(by, userCode, "approved");
   }
-  /** Whether a Mac this member allowed has yet to take its answer (it asks every few seconds until its code expires). */
+  /** Whether a Mac this member allowed has yet to take its answer (it asks every few seconds until its code expires). An
+   * allow from before the member's newest Mac connected is not waited for: its terminal was closed, and the line run again. */
   macPending(memberId: string): boolean {
-    return !!this.#get(`SELECT 1 FROM hub_mac_codes WHERE member_id=? AND decision='approved' AND ${MAC_CODE_LIVE}`, memberId, this.#now());
+    return !!this.#get(
+      `SELECT 1 FROM hub_mac_codes WHERE member_id=? AND decision='approved' AND ${MAC_CODE_LIVE}
+         AND decided_at>COALESCE((SELECT MAX(created_at) FROM hub_macs WHERE member_id=?),0)`,
+      memberId, this.#now(), memberId,
+    );
   }
   denyMac(by: Member, userCode: string) {
     this.#decideMac(by, userCode, "denied");

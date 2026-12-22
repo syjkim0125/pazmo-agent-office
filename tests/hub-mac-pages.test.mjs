@@ -540,6 +540,27 @@ test("mac-page-one-way E2, E4, H2: while the install goes on /mac never says to 
   assert.equal(folds(over)[0], `${AGAIN} open`);
 });
 
+test("mac-page-one-way E2, E3: an allow whose terminal was closed is not waited for once the line run again connected a Mac", async (t) => {
+  let skew = 0;
+  const h = await openshift(t, INSTALLER, () => Date.now() + skew);
+  const b = await h.enter(h.store.bootstrapAdmin());
+  h.store.approveMac(b.member, h.store.startMac("닫힌 터미널").userCode);
+  assert.match((await h.get("/mac", b)).text, CONNECTING);
+  skew = 60_000;
+  const { macToken, macId } = h.pair(b.member, "내 맥");
+  h.store.macHeartbeat(h.store.mac(macToken), "limited", "claude: login");
+  const held = (await h.get("/mac", b)).text;
+  assert.doesNotMatch(held, CONNECTING);
+  assert.match(held, /claude 토큰이 없거나 만료됐습니다/, "what is wrong is said");
+  h.store.macHeartbeat(h.store.mac(macToken), "idle", null);
+  const done = (await h.get("/mac?approved=1", b)).text;
+  assert.match(done, /설치 확인 완료/);
+  assert.doesNotMatch(done, ALLOWED);
+  // Disconnected, the old allow does not come back.
+  assert.equal((await h.post(`/macs/${macId}/revoke`, b)).status, 303);
+  assert.doesNotMatch((await h.get("/mac", b)).text, ALLOWED);
+});
+
 test("mac-page-one-way E5, E7: the prompt names the plugin as this repository publishes it, runs its launcher, and leaves logins, tokens and approvals to the person; docs/INSTALL-WITH-CLAUDE.md holds the same words", () => {
   const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
   const market = JSON.parse(read(".claude-plugin/marketplace.json"));
