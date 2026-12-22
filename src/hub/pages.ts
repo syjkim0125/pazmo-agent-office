@@ -640,7 +640,8 @@ const installBlock = (install: string, hub: string | null) =>
 /**
  * The member's own Mac: what to do now first, the rest folded (mac-page-one-way). Without a Mac the install line is on
  * top (E1); from the moment a Mac is allowed it goes under 다시 설치하거나 Mac 바꾸기 at the bottom (E2, E3), open while
- * that Mac's Office is off or takes no work, which only running the line again fixes (E4).
+ * that Mac's Office is off or takes no work, which only running the line again fixes (E4), and no newly allowed Mac is
+ * about to take its place.
  * `approved`: the address the allow page leads to. `pending`: a Mac I allowed has not taken its answer yet.
  * `setup`: the member's setup check, on a hub that installs a Mac in one line; null elsewhere (nothing is gated there).
  * `hub`: this hub's address, for the prompt (shown with the install line only).
@@ -658,7 +659,7 @@ export function mac(
   const done = allowed ? `<section role="status"><h2>허용했습니다. 터미널로 돌아가세요</h2><p>설치가 끝나고 Office가 켜지면 아래 표에서 내 Mac의 상태를 볼 수 있습니다.</p></section>` : "";
   const first = o.install === null || (o.macs.length === 0 && !allowed);
   const starting = !!o.setup?.rows.some((r) => r.key === "office" && r.state === "checking");
-  const rerun = !starting && o.macs.some((k) => k.state === "off" || k.state === "locked");
+  const rerun = !o.pending && !starting && o.macs.some((k) => k.state === "off" || k.state === "locked");
   const connect = !first
     ? ""
     : o.install

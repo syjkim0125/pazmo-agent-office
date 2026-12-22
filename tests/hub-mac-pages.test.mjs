@@ -496,6 +496,13 @@ test("mac-page-one-way E4: the install line is open at the bottom while the Mac'
   h.store.macHeartbeat(h.store.mac(macToken), "idle", null);
   skew = 180_001;
   assert.equal(await again(), `${AGAIN} open`, "off");
+  // E2: a new Mac allowed while the old one is off. Until it takes its answer the old one is still the member's Mac.
+  h.store.approveMac(b.member, h.store.startMac("새 맥").userCode);
+  const allowed = (await h.get("/mac?approved=1", b)).text;
+  assert.match(allowed, ALLOWED);
+  assert.equal(folds(allowed)[0], AGAIN, "the terminal of the new Mac goes on: nothing to run again");
+  skew += MAC_CODE_TTL + 1;
+  assert.equal(await again(), `${AGAIN} open`, "nobody took the allow: the old Mac is off");
 });
 
 test("mac-page-one-way E5, E7: the prompt names the plugin as this repository publishes it, runs its launcher, and leaves logins, tokens and approvals to the person; docs/INSTALL-WITH-CLAUDE.md holds the same words", () => {

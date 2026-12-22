@@ -25,7 +25,7 @@ D3. "허용했습니다" follows the state of the install, not only the address 
 - Kept true by: tests/hub-mac-pages.test.mjs "mac-page-one-way E2, E3"
 
 D4. The install line is also open at the bottom while the Mac's Office is locked   Status: proposed
-- Chosen: open for 꺼짐 and for 잠김; folded while the Office starts, works or waits
+- Chosen: open for 꺼짐 and for 잠김; folded while the Office starts, works or waits, and while a newly allowed Mac has not taken its answer (E2: the Mac shown is still the old one)
 - Instead of: only 꺼짐, the one state E4 names
 - Because: E4's reason holds for both: the setup check tells the person to run the line again
 - You would notice it is wrong if: the fold is open although running the line again would not help
@@ -40,6 +40,18 @@ D5. /mac's order and the invite words of claude-plugin-installs-office change (i
 - To reverse: cheap
 - Kept true by: tests/hub-mac-pages.test.mjs "mac-page-one-way E1, E8" and "claude-plugin-installs-office T5"
 
+D6. A refresh keeps the keyboard focus on a fold or a 복사, and the place in the prompt box, on every live hub page   Status: proposed
+- Chosen: in the shared refresh script (src/hub/live-script.ts), beside what it already keeps (open folds, focus by id)
+- Instead of: only on /mac (a second refresh script); leaving it (every refresh that changed the page dropped the focus to the top of the page and scrolled the prompt box back)
+- Because: quality: keyboard; E3, E8
+- You would notice it is wrong if: after a refresh the focus is on another fold or button than before
+- To reverse: cheap
+- Kept true by: tests/hub-live.test.mjs "focus on a fold or a 복사 button and a scrolled box stay across a swap"
+
 ## Flags
 - A /mac left open keeps a fold open once it was open (the page's existing refresh): after an Office that was off comes back, the install line stays open until the page is loaded again.
+- The other way round, a fold the page opened (Office off or locked) and the person closed opens again at the next refresh that changes the page.
+- Right after [이 Mac 허용] the Mac 연결됨 row still says "위의 한 줄을 Mac 터미널에서 실행하고 이 Mac을 허용하세요" though the line is now folded at the bottom. The row's sentences are Unchanged.
+- An Office not heard from within 180 s of the allow counts as off (as before this work), so a slow first install shows "꺼져 있습니다" and the install line open.
+- docs/LOCAL-PREVIEW.md has the same old sentence ("팀원에게 쓰라고 안내하지 않는다") in 팀원 웹 too; only the one in 이 Mac 연결 was replaced.
 - The prompt with the launcher has not installed on a real Mac yet; the install on 2026-12-22 used the earlier osascript wording. Its 작업 기록 steps have not run against a real tracker.
