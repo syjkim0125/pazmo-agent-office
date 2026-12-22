@@ -85,23 +85,27 @@ test("script only on live GET pages", async (t) => {
 function fakeMain(html) {
   let inner = html;
   const parse = (text) =>
-    [...text.matchAll(/<details( open)?><summary>([^<]*)<\/summary>/g)].map((m) => ({
-      open: Boolean(m[1]),
-      querySelector: (s) => (s === "summary" ? { textContent: ` ${m[2]} ` } : null),
-    }));
-  let details = parse(html);
+    [...text.matchAll(/<details( open)?><summary>([^<]*)<\/summary>/g)].map((m) => {
+      const summary = { tagName: "SUMMARY", id: "", textContent: ` ${m[2]} `, inMain: true, focused: false, focus: () => { summary.focused = true; } };
+      return { open: Boolean(m[1]), querySelector: (s) => (s === "summary" ? summary : null) };
+    });
+  let details = parse(html), pres = [];
   // U49: an ⓘ popover may be open (true), closed (false), or unknown to an older browser ("unsupported": the selector throws).
   let popover = false;
+  const copies = {};
   return {
     querySelector: (s) => {
+      if (s.startsWith("button[data-copy-target=")) return copies[s] ?? null;
       if (s !== ":popover-open") return null;
       if (popover === "unsupported") throw new SyntaxError("unknown pseudo-class");
       return popover ? {} : null;
     },
+    copies,
     setPopover: (v) => { popover = v; },
     get innerHTML() { return inner; },
     set innerHTML(v) { inner = v; details = parse(v); },
-    querySelectorAll: (s) => (s === "details" ? details : []),
+    querySelectorAll: (s) => (s === "details" ? details : s === "pre[id]" ? pres : []),
+    setPres: (v) => { pres = v; },
     contains: (node) => Boolean(node && node.inMain),
     details: () => details,
   };
@@ -277,6 +281,25 @@ test("restores focus by id after the swap", async () => {
     assert.equal(n.main.innerHTML, "new");
     assert.deepEqual(n.focused, [], JSON.stringify(active));
   }
+});
+
+test("focus on a fold or a 복사 button and a scrolled box stay across a swap (mac-page-one-way: keyboard)", async () => {
+  const folds = "<details><summary>다시 설치하거나 Mac 바꾸기</summary><details open><summary>Claude Code로 설치하기</summary></details></details>";
+  const again = () => [{ status: 200, text: page(folds), etag: '"b"' }];
+  const r = run({ html: folds, responses: again() });
+  r.document.activeElement = r.main.details()[1].querySelector("summary");
+  await r.poll();
+  assert.deepEqual(r.main.details().map((d) => d.querySelector("summary").focused), [false, true]);
+
+  const c = run({ html: folds, responses: again(), active: { tagName: "BUTTON", id: "", inMain: true, getAttribute: (n) => (n === "data-copy-target" ? "copy-prompt" : null) } });
+  let back = 0;
+  c.main.copies['button[data-copy-target="copy-prompt"]'] = { focus: () => { back += 1; } };
+  c.main.setPres([{ id: "copy-prompt", scrollTop: 300 }, { id: "copy-value", scrollTop: 0 }]);
+  const boxes = {};
+  c.document.getElementById = (id) => (boxes[id] ??= {});
+  await c.poll();
+  assert.equal(back, 1);
+  assert.deepEqual(boxes, { "copy-prompt": { scrollTop: 300 } });
 });
 
 test("skips the swap while an ⓘ popover is open, and swaps once it is closed (U49)", async () => {
