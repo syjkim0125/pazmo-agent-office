@@ -26,6 +26,9 @@ export const SESSION_TTL = 30 * 86400_000;
 export const LINK_CODE_TTL = 10 * 60_000;
 export const MAC_CODE_TTL = 600_000;
 export const MAC_OFFLINE_MS = 180_000;
+/** How long a Mac just paired may take to its first heartbeat: the install line still logs in to GitHub, gets the image
+ * and starts the Office (mac-page-one-way E4). Its setup check waits this long before it says the Office is off. */
+export const MAC_STARTING_MS = 900_000;
 export const MAC_PENDING_LIMIT = 100;
 export const REQUEST_BYTES = 16384;
 export const SEND_LIMIT_PER_HOUR = 30;
@@ -1151,6 +1154,15 @@ export class HubStore {
   approveMac(by: Member, userCode: string) {
     this.#decideMac(by, userCode, "approved");
   }
+  /** Whether a Mac this member allowed has yet to take its answer (it asks every few seconds until its code expires). An
+   * allow from before the member's newest Mac connected is not waited for: its terminal was closed, and the line run again. */
+  macPending(memberId: string): boolean {
+    return !!this.#get(
+      `SELECT 1 FROM hub_mac_codes WHERE member_id=? AND decision='approved' AND ${MAC_CODE_LIVE}
+         AND decided_at>COALESCE((SELECT MAX(created_at) FROM hub_macs WHERE member_id=?),0)`,
+      memberId, this.#now(), memberId,
+    );
+  }
   denyMac(by: Member, userCode: string) {
     this.#decideMac(by, userCode, "denied");
   }
@@ -1374,8 +1386,8 @@ export class HubStore {
        FROM hub_repo_owners o JOIN hub_repos r ON r.id=o.repo_id WHERE o.member_id=? ORDER BY r.name, r.id`,
       mac?.id ?? null, memberId,
     ).map((r) => ({ name: r.name, linked: r.linked === 1 }));
-    const starting = !!mac && mac.lastSeen === null && this.#now() - mac.createdAt <= MAC_OFFLINE_MS;
-    return { rows: setupRows({ mac: mac ?? null, repos, starting, install }), mac: mac ?? null };
+    const starting = !!mac && mac.lastSeen === null && this.#now() - mac.createdAt <= MAC_STARTING_MS;
+    return { rows: setupRows({ mac: mac ?? null, repos, starting, pending: this.macPending(memberId), install }), mac: mac ?? null };
   }
   /**
    * What a connected Mac's own `mac status` shows (claude-plugin-installs-office D1): its member's four setup rows as

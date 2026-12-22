@@ -1,7 +1,8 @@
 /**
  * Static script for the board's GET pages: it re-reads the page every 10 s while the tab is shown, and swaps in the new
  * <main> and title only when nothing in a form is being typed and no text in <main> is selected (a skipped swap is
- * tried again next tick). Open <details> stay open (matched by summary text and order) and focus comes back by id.
+ * tried again next tick). Open <details> stay open (matched by summary text and order) and focus comes back by id, to a
+ * fold's summary by the same match and to a 복사 button by what it copies; a scrolled <pre id> stays where it was.
  * An open ⓘ popover (U49) holds the swap too; a browser that does not know :popover-open swaps as before.
  * A failed read stops it and takes `html.live` off, so the 새로 고침 link shows again. It holds no secret and sends the
  * page's own address only.
@@ -67,12 +68,29 @@ export const LIVE_SCRIPT = `(function () {
         var next = new DOMParser().parseFromString(text, "text/html");
         var fresh = next.querySelector("main");
         if (!fresh) return;
-        var open = {};
-        eachDetails(main, function (d, key) { if (d.open) open[key] = true; });
+        var open = {}, scrolled = [], focusFold = "";
         var a = document.activeElement;
+        eachDetails(main, function (d, key) {
+          if (d.open) open[key] = true;
+          if (a && d.querySelector("summary") === a) focusFold = key;
+        });
         var focusId = a && a !== document.body && a.id && main.contains(a) ? a.id : "";
+        var focusCopy = a && a.getAttribute && main.contains(a) ? a.getAttribute("data-copy-target") : null;
+        var pres = main.querySelectorAll("pre[id]");
+        for (var i = 0; i < pres.length; i++) if (pres[i].scrollTop) scrolled.push([pres[i].id, pres[i].scrollTop]);
         main.innerHTML = fresh.innerHTML;
-        eachDetails(main, function (d, key) { if (open[key]) d.open = true; });
+        eachDetails(main, function (d, key) {
+          if (open[key]) d.open = true;
+          if (focusFold === key) d.querySelector("summary").focus({ preventScroll: true });
+        });
+        for (var j = 0; j < scrolled.length; j++) {
+          var box = document.getElementById(scrolled[j][0]);
+          if (box) box.scrollTop = scrolled[j][1];
+        }
+        if (focusCopy) {
+          var copy = main.querySelector('button[data-copy-target="' + focusCopy + '"]');
+          if (copy) copy.focus({ preventScroll: true });
+        }
         if (focusId) {
           var again = document.getElementById(focusId);
           if (again && again.focus) again.focus();

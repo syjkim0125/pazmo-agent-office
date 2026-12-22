@@ -445,6 +445,16 @@ test("setupRows: each row's state and words, from no Mac to every reason a resti
     ["checking", "Office가 켜지면 확인합니다."],
     ["checking", "Office가 켜지면 확인합니다. 담당 레포: a"],
   ]);
+  // mac-page-one-way E2 (H2): a Mac was allowed and its terminal has not connected it yet.
+  const connecting = [
+    ["checking", "허용했습니다. Mac 터미널이 이어서 연결하는 중입니다."],
+    ["checking", "Mac을 연결하면 확인합니다."],
+    ["checking", "Office가 켜지면 확인합니다."],
+    ["pass", "담당 레포 없음"],
+  ];
+  for (const old of [null, mac("off"), mac("locked"), mac("limited", "claude: login")])
+    assert.deepEqual(texts({ mac: old, repos: [], starting: false, pending: true }), connecting, `in place of ${old?.state ?? "none"}`);
+  assert.deepEqual(texts({ mac: mac("idle"), repos: [], starting: false, pending: true }), texts({ mac: mac("idle"), repos: [], starting: false }), "a Mac that works stays the one shown");
   assert.deepEqual(texts({ mac: mac("off", null, null), repos: [], starting: false })[1], ["wait", "Office가 꺼져 있습니다. Mac 터미널에서 설치 명령을 다시 실행하세요."]);
   assert.deepEqual(texts({ mac: mac("idle"), repos: [{ name: "a", linked: true }, { name: "b", linked: false }], starting: false })[3], ["wait", "아직 연결되지 않은 레포: b. Office가 레포를 내려받는 중이면 곧 바뀝니다."]);
   assert.deepEqual(texts({ mac: mac("working"), repos: [{ name: "a", linked: true }, { name: "b", linked: true }], starting: false })[3], ["pass", "담당 레포 연결됨(a, b)"]);
@@ -476,7 +486,8 @@ test("tracker-records-kit-plans S6, E2: /mac shows 작업 기록 연결됨 after
   const mac = h.pair(b.member);
   h.store.macHeartbeat(mac.auth, "idle", null);
   const before = (await h.get("/mac", b)).text;
-  assert.doesNotMatch(before, /작업 기록 연결됨/, "no row on a hub without a tracker server (Unchanged)");
+  // The row, not the words: the prompt of Claude Code로 설치하기 on the same page names it too (mac-page-one-way).
+  assert.doesNotMatch(before, /<b>작업 기록 연결됨<\/b>/, "no row on a hub without a tracker server (Unchanged)");
 
   const t1 = h.board.tracker;
   t1.save(h.admin.member, { server: `ghcr.io/team/tracker-mcp@sha256:${"a".repeat(64)}`, settings: "", tokenName: "JIRA_PERSONAL_TOKEN", guides: {} });
@@ -497,7 +508,7 @@ test("tracker-records-kit-plans S6, E2: /mac shows 작업 기록 연결됨 after
   t1.setTokenState(b.member.id, "ok", "b.kim");
   page = (await h.get("/mac", b)).text;
   assert.deepEqual(row(page, "작업 기록 연결됨"), { tone: "done", state: "통과", text: "작업 기록 연결됨: b.kim" });
-  assert.doesNotMatch(page, /pazmo-office tracker login/);
+  assert.doesNotMatch(page, /<pre class="mono">[^<]*tracker login/);
 
   // A member who has not passed the four yet reads that the fifth is not what holds them.
   const c = await h.enter(h.store.createInvite(h.admin.member, "C", "c@example.com"));
