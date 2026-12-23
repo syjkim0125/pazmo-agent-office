@@ -34,6 +34,8 @@ export type TrackerPreset = {
   projectOf(issueKey: string): string | null;
   /** The server setting that keeps a record's run inside these projects, whatever its guide says (E9). */
   within(projects: string[]): { name: string; value: string };
+  /** E11: the server's settings and the guide for looking a project key up at `base`, with tools that only read. */
+  lookUp(base: string, key: string): { settings: { name: string; value: string }[]; guide: string };
 };
 
 export const PRESET_LIMITS = { address: 300, projectKey: 50, rules: 2000 };
@@ -67,6 +69,18 @@ const JIRA_TOOLS = [
   "jira_transition_issue",
   "jira_add_worklog",
 ];
+
+/** What a look-up of a project key needs (E11): none of these writes. */
+const JIRA_LOOK_UP_TOOLS = ["jira_get_user_profile", "jira_search_projects", "jira_search", "jira_get_all_projects"];
+const jiraSettings = (base: string, tools: string[]) => [
+  { name: "JIRA_URL", value: base },
+  // The server's own default leaves toolsets out in a later version; the tools themselves are named below.
+  { name: "TOOLSETS", value: "all" },
+  { name: "ENABLED_TOOLS", value: tools.join(",") },
+];
+// mcp-atlassian looks up every issue and project a tool names and refuses one outside these, reads and writes alike;
+// a search only finds issues in them, and links to others are left out of what an issue shows.
+const jiraWithin = (projects: string[]) => ({ name: "JIRA_PROJECTS_FILTER", value: projects.join(",") });
 
 const JIRA_EXAMPLE = "예: https://jira.example.com";
 /**
@@ -151,6 +165,17 @@ ${own}
 - 만드는 이슈의 설명은 표식 줄로 끝납니다. 표식 줄 뒤에는 아무것도 적지 않습니다.`;
 }
 
+/**
+ * E11: how a key is looked up. mcp-atlassian's project lists are empty both when there is no such project and when Jira
+ * did not answer, so only Jira's own refusal of the search for `project = "KEY"` says that there is none.
+ */
+const jiraLookUpGuide = (key: string) => `Jira 프로젝트 ${key}가 이 Jira에 있는지, 이름이 무엇인지 찾아봅니다. 아래 차례로 하고, 찾으면 거기서 멈춥니다.
+1. jira_get_user_profile에 "me"를 넣어 토큰이 통하는지 봅니다. 통하지 않거나 Jira가 응답하지 않으면 멈춥니다.
+2. jira_search_projects의 query에 "${key}", max_results에 50을 넣습니다. key가 정확히 ${key}인 프로젝트가 있으면 찾은 것입니다.
+3. 없으면 jira_search의 jql에 project = "${key}", fields에 "project", limit에 1을 넣습니다. 이슈가 나오면 그 이슈의 project가 찾는 프로젝트입니다. '${key}' 값이 project에 없다는 오류면 프로젝트가 없거나 볼 권한이 없는 것입니다.
+4. 오류도 이슈도 없으면 jira_get_all_projects에서 찾습니다.
+jira_search_projects와 jira_get_all_projects는 Jira가 응답하지 않아도 빈 목록을 줍니다. 빈 목록만 보고 프로젝트가 없다고 하지 않습니다.`;
+
 export const TRACKER_PRESETS: Record<TrackerPresetId, TrackerPreset> = {
   jira: {
     id: "jira",
@@ -158,21 +183,18 @@ export const TRACKER_PRESETS: Record<TrackerPresetId, TrackerPreset> = {
     // mcp-atlassian 0.24.10
     image: "ghcr.io/sooperset/mcp-atlassian@sha256:e8e3f1be949fca69f41727fda254fe6ec62ff0793987b0a31af93be00a255e23",
     tokenName: "JIRA_PERSONAL_TOKEN",
-    settings: (base) => [
-      { name: "JIRA_URL", value: base },
-      // The server's own default leaves toolsets out in a later version; the tools themselves are named below.
-      { name: "TOOLSETS", value: "all" },
-      { name: "ENABLED_TOOLS", value: JIRA_TOOLS.join(",") },
-    ],
+    settings: (base) => jiraSettings(base, JIRA_TOOLS),
     issueUrl: (base) => `${base}/browse/{key}`,
     tokenPage: (base) => `${base}/secure/ViewProfile.jspa?selectedTab=com.atlassian.pats.pats-plugin:jira-user-personal-access-tokens`,
     address: jiraAddress,
     projectKey: jiraProjectKey,
     guide: jiraGuide,
     projectOf: (issueKey) => /^([A-Za-z][A-Za-z0-9_]+)-\d+$/.exec(issueKey.trim())?.[1].toUpperCase() ?? null,
-    // mcp-atlassian looks up every issue and project a tool names and refuses one outside these, reads and writes alike;
-    // a search only finds issues in them, and links to others are left out of what an issue shows.
-    within: (projects) => ({ name: "JIRA_PROJECTS_FILTER", value: projects.join(",") }),
+    within: jiraWithin,
+    lookUp: (base, key) => ({
+      settings: [...jiraSettings(base, JIRA_LOOK_UP_TOOLS), { name: "READ_ONLY_MODE", value: "true" }, jiraWithin([key])],
+      guide: jiraLookUpGuide(key),
+    }),
   },
 };
 

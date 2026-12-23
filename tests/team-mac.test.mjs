@@ -745,6 +745,19 @@ test("tracker-records-kit-plans T5: macClient reads the Hub's tracker server and
     { method: "POST", path: "/api/mac/tracker-token", body: { state: "missing", user: null } },
   ]);
   assert.equal(await macClient(link(), async () => ({ server: null })).trackerServer(), null);
+
+  // easy-tracker-setup T3 (E11): the keys to look up come with the server; none from a Hub from before them, and one that
+  // is not whole is left out without losing the server.
+  const CHECK = { id: "f".repeat(64), key: "ABC", settings: [{ name: "JIRA_PROJECTS_FILTER", value: "ABC" }], guide: "찾아봅니다." };
+  const tracker = (reply) => macClient(link(), async () => reply).tracker();
+  assert.deepEqual(await tracker({ server: SERVER }), { server: SERVER, projectChecks: [] });
+  assert.deepEqual(await tracker({ server: SERVER, projectChecks: [{ ...CHECK, more: 1 }] }), { server: SERVER, projectChecks: [CHECK] });
+  for (const bad of ["x", [null], [{ ...CHECK, key: "A B" }], [{ ...CHECK, settings: [{ name: "BAD NAME", value: "x" }] }], [{ ...CHECK, guide: undefined }], [{ ...CHECK, id: 7 }]])
+    assert.deepEqual((await tracker({ server: SERVER, projectChecks: bad })).projectChecks, [], JSON.stringify(bad));
+  const told = [];
+  const teller = macClient(link(), async (target, method, path, body) => (told.push({ method, path, body }), { ok: true, kept: false }));
+  await teller.reportTrackerProject({ id: CHECK.id, state: "found", name: "쿠폰" });
+  assert.deepEqual(told, [{ method: "POST", path: "/api/mac/tracker-project", body: { id: CHECK.id, state: "found", name: "쿠폰" } }]);
   for (const bad of [null, {}, { server: { ...SERVER, kind: "jar" } }, { server: { ...SERVER, ref: "" } }, { server: { ...SERVER, settings: [{ name: "BAD NAME", value: "x" }] } }, { server: { ...SERVER, tokenName: "a b" } }])
     await assert.rejects(macClient(link(), async () => bad).trackerServer(), (e) => e.code === "HUB_BAD_RESPONSE", JSON.stringify(bad));
   await assert.rejects(macClient(link(), async () => ({})).reportTrackerToken({ state: "refused" }), { code: "HUB_BAD_RESPONSE" });

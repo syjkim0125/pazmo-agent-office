@@ -92,4 +92,20 @@ D10. When a project's key is changed while a plan runs, that plan's remaining re
 - To reverse: cheap
 - Kept true by: tests/hub-kit-records.test.mjs
 
+D11. A saved key is looked up only by the Office of who saved it (작업 기록 on, token working), one key a cycle (about 5 minutes), with Jira tools that only read; the Hub keeps the Jira project's name or "none" with the save it is of (`hub_tracker_project_checks`), and every hub member sees it beside the key   Status: proposed
+- Chosen: one answer per save; every [저장] of the project, also one that changes only 덧붙일 규칙, and every change of the Jira address asks anew
+- Instead of: keeping the answer while the key's text stays the same; letting any connected member's Office look
+- Because: E11; what a token may see is the saver's, and an old answer must never stand beside a new save
+- You would notice it is wrong if: `확인됨` turns to `아직 확인하지 않았습니다.` after someone without 작업 기록 changes only the rules
+- To reverse: cheap (an older Hub or Office version ignores the table and the new route)
+- Kept true by: tests/hub-tracker.test.mjs, tests/hub-mac-api.test.mjs, tests/tracker-token.test.mjs
+
+D12. `이 Jira에 ABC 프로젝트가 없거나 볼 권한이 없습니다.` shows only when Jira itself refused a search for that key; an empty project list, an outage or a refused token leaves `아직 확인하지 않았습니다.`, tried again after 1 hour, then 2, 4, … up to once a day. An answer, also "none", stands until the project is saved again   Status: proposed
+- Chosen: read off what Jira's tools returned, not off what claude says of it
+- Instead of: taking an empty list as "none" (the tool gives the same empty list when Jira is down); looking again by itself after "none"
+- Because: E11
+- You would notice it is wrong if: after you get permission for the project in Jira the line stays until [저장] is pressed again; or a wrong key stays `아직 확인하지 않았습니다.` though 작업 기록 is connected
+- To reverse: cheap
+- Kept true by: tests/tracker-record.test.mjs, tests/tracker-token.test.mjs
+
 ## Flags

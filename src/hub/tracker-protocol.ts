@@ -124,6 +124,26 @@ export function existingIssueOf(v: unknown): string | null | undefined {
   return EXISTING_ISSUE.test(t) ? t : undefined;
 }
 
+/**
+ * easy-tracker-setup T3 (E11): one saved project key for the saver's Office to look up in the tracker, read only. `id`
+ * names the save (project, key, saver, when, the tracker's address): an answer lands only while that is the save shown.
+ * `settings` replace the server's for this run; `guide` says how to look in that tracker.
+ */
+export type TrackerProjectCheck = { id: string; key: string; settings: TrackerSetting[]; guide: string };
+/** What the Office found: the tracker's own name of the project, or that it has none this token can see. */
+export type TrackerProjectReport = { id: string; state: "found"; name: string } | { id: string; state: "missing" };
+/** A project key an Office takes for a look-up. */
+export const TRACKER_PROJECT_KEY = /^[A-Za-z][A-Za-z0-9_]{1,49}$/;
+export const TRACKER_PROJECT_NAME_MAX = 150;
+/**
+ * A project's name as the tracker gave it, which anyone may have typed there: one line, without control, direction or
+ * invisible characters, not too long. "" when nothing is left. The page still escapes it.
+ */
+export function trackerProjectName(raw: string): string {
+  const name = [...raw.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]+/gu, " ").replace(/\s+/g, " ").trim()];
+  return name.length > TRACKER_PROJECT_NAME_MAX ? `${name.slice(0, TRACKER_PROJECT_NAME_MAX - 1).join("").trimEnd()}…` : name.join("");
+}
+
 /** "은" or "는" after `text`, by how its last letter is read (a final Hangul consonant, a digit), else "는". */
 export function kitEun(text: string): string {
   const last = text.trim().at(-1) ?? "";

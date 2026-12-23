@@ -42,6 +42,7 @@ const ROUTES: Record<string, readonly Method[]> = {
   "/api/mac/revoke": ["POST"],
   "/api/mac/tracker": ["GET"],
   "/api/mac/tracker-token": ["POST"],
+  "/api/mac/tracker-project": ["POST"],
   "/api/mac/tracker-records": ["GET", "POST"],
   "/api/mac/waiting": ["GET"],
 };
@@ -66,7 +67,7 @@ export function macApi(
     beat?: () => void;
     /** tracker-records-kit-plans T5: the Hub's 작업 기록 settings (the server an Office checks a token on, the token
      * states). Absent: the tracker routes are 404, as on a hub from before them, and /api/mac/setup has no tracker row. */
-    tracker?: Pick<TrackerSettings, "team" | "officeSettings" | "token" | "setTokenState" | "forgetToken" | "recordsOn" | "setRecords" | "guides">;
+    tracker?: Pick<TrackerSettings, "team" | "officeSettings" | "projectChecks" | "setProjectCheck" | "token" | "setTokenState" | "forgetToken" | "recordsOn" | "setRecords" | "guides">;
     /** tracker-records-kit-plans T9: the Hub's projects (id and name), each with its 기록 안내 글 on
      * `/api/mac/tracker-records`. Absent: none are listed. */
     projects?: (member: Member) => { id: string; name: string }[];
@@ -148,7 +149,10 @@ export function macApi(
     // when the Hub has none). No token is here: it is the Office's.
     if (path === "/api/mac/tracker") {
       if (!o.tracker) return json(res, 404, { error: "NOT_FOUND", message: "찾을 수 없는 경로입니다." });
-      return json(res, 200, { server: o.tracker.officeSettings(mac.member.id).server });
+      // easy-tracker-setup T3 (E11): with it, the keys this member saved that nobody looked up yet. An Office from before
+      // reads only the server.
+      const projectChecks = o.tracker.projectChecks(mac.member.id);
+      return json(res, 200, { server: o.tracker.officeSettings(mac.member.id).server, ...(projectChecks.length ? { projectChecks } : {}) });
     }
     // tracker-records-kit-plans T9 (S7, E2): the member's own 작업 기록 switch, as the 작업 기록 연동 page's 내 설정
     // shows it, with each project's 기록 안내 글 (read only, as every member reads them there) and the 작업 기록 연결됨
@@ -200,6 +204,16 @@ export function macApi(
       if (state === "ok" && (user === null || !TRACKER_KEY.test(user))) invalid("ok에는 트래커의 사용자 아이디(user)가 필요합니다.");
       o.tracker.setTokenState(mac.member.id, state as (typeof TOKEN_STATES)[number], state === "ok" ? user : null);
       return json(res, 200, { ok: true });
+    }
+    // easy-tracker-setup T3 (E11): what the member's Office found of a key they saved. An answer for a save that is no
+    // longer the one asked about is taken and not kept.
+    if (path === "/api/mac/tracker-project") {
+      if (!o.tracker) return json(res, 404, { error: "NOT_FOUND", message: "찾을 수 없는 경로입니다." });
+      const id = str(body, "id");
+      const state = str(body, "state");
+      if (state !== "found" && state !== "missing") invalid("state는 found, missing 중 하나여야 합니다.");
+      const kept = o.tracker.setProjectCheck(mac.member.id, state === "found" ? { id, state, name: str(body, "name") } : { id, state: "missing" });
+      return json(res, 200, { ok: true, kept });
     }
     const detail = body.detail === undefined || body.detail === null ? null : str(body, "detail");
     const report = body.office === undefined && body.update === undefined ? null : { office: body.office, update: body.update };

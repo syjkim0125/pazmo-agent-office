@@ -376,8 +376,9 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
       const t = c.board!.tracker;
       const projects = c.board!.projects({ member: me });
       const mayKey = new Set(projects.filter((p) => t.maySetProjectKey(me, p.id)).map((p) => p.id));
-      const v = { team: t.team(), guides: t.directGuides(), projects, keys: t.projectKeys(), mayKey, recordsOn: t.recordsOn(me.id), switchedAt: t.switchedAt(me.id) };
-      return trackerPages.trackerPage(me, s.csrf, v, o, chrome());
+      const v = { team: t.team(), guides: t.directGuides(), projects, keys: t.projectKeys(), checks: t.keyChecks(), mayKey, recordsOn: t.recordsOn(me.id), switchedAt: t.switchedAt(me.id) };
+      // The page is /tracker also as the answer to a refused /tracker/project form: the menu item and the way back.
+      return trackerPages.trackerPage(me, s.csrf, v, o, { ...chrome(), path: "/tracker" });
     };
     /** A kit plan's page as the viewer sees it now, with the PL's and each executor's Mac (E9). */
     const kitPage = (id: string, o: { changed: boolean; error?: string; kept?: kitPlanPages.KitKept }) => {

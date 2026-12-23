@@ -508,3 +508,109 @@ test("easy-tracker-setup T1 E2: a member who holds the project saves its key; a 
   assert.equal((await post("/tracker/project", other, { project: projectId, key: "XYZ", rules: "" })).status, 403);
   assert.equal(board.tracker.projectKeys().get(projectId).key, "ABC");
 });
+
+// ---- easy-tracker-setup T3 (E11): a saved key looked up by the saver's Office ----
+
+/** A project whose key `ABC` the PL saved on Jira, the PL's 작업 기록 on and token working. */
+function saved() {
+  const x = withProject();
+  let now = 1_000;
+  const t = new TrackerSettings(x.db, () => now++);
+  t.save(x.admin, { preset: "jira", baseUrl: JIRA });
+  t.saveProjectKey(x.pl, x.projectId, { key: "ABC", rules: "" });
+  for (const m of [x.pl, x.admin]) {
+    t.setRecords(m, true);
+    t.setTokenState(m.id, "ok", m.name);
+  }
+  return { ...x, t, state: () => t.keyChecks().get(x.projectId) };
+}
+
+test("easy-tracker-setup T3 E11: the look-up goes to who saved the key, with tools that only read and only that project", () => {
+  const { t, pl, admin, projectId, state } = saved();
+  const [check] = t.projectChecks(pl.id);
+  assert.deepEqual([t.projectChecks(pl.id).length, t.projectChecks(admin.id), check.key], [1, [], "ABC"]);
+  const set = Object.fromEntries(check.settings.map((s) => [s.name, s.value]));
+  assert.deepEqual([set.JIRA_URL, set.JIRA_PROJECTS_FILTER, set.READ_ONLY_MODE], [JIRA, "ABC", "true"]);
+  assert.ok(set.ENABLED_TOOLS.split(",").every((n) => /^jira_(?:get|search)(?:_|$)/.test(n)), set.ENABLED_TOOLS);
+  assert.match(check.guide, /project = "ABC"/);
+  assert.equal(t.setProjectCheck(pl.id, { id: check.id, state: "missing" }), true);
+  assert.deepEqual([state(), t.projectChecks(pl.id)], [{ state: "missing" }, []]);
+  // Not asked: no key, no token that works, 작업 기록 off, 직접 입력. What was found stays.
+  t.saveProjectKey(pl, projectId, { key: "ABD", rules: "" });
+  assert.equal(t.projectChecks(pl.id).length, 1);
+  t.setTokenState(pl.id, "refused", null);
+  assert.deepEqual(t.projectChecks(pl.id), []);
+  t.setTokenState(pl.id, "ok", "pl");
+  t.setRecords(pl, false);
+  assert.deepEqual([t.projectChecks(pl.id), state()], [[], { state: "unchecked" }]);
+  t.setRecords(pl, true);
+  t.saveProjectKey(pl, projectId, { key: "", rules: "" });
+  assert.deepEqual([t.projectChecks(pl.id), state()], [[], undefined]);
+  t.saveProjectKey(pl, projectId, { key: "ABC", rules: "" });
+  t.save(admin, { preset: "jira", baseUrl: "" });
+  assert.deepEqual([t.projectChecks(pl.id), state()], [[], { state: "unchecked" }]);
+  t.save(admin, { server: "", settings: "", tokenName: "", guides: {} });
+  assert.deepEqual([t.projectChecks(pl.id), t.keyChecks().size], [[], 0]);
+});
+
+test("easy-tracker-setup T3 E11: an answer for an old key, an old address or another member's save never lands on the current one", () => {
+  const { t, pl, admin, projectId, state } = saved();
+  const ask = (m) => t.projectChecks(m.id)[0];
+  const late = (m, check) => assert.deepEqual([t.setProjectCheck(m.id, { id: check.id, state: "found", name: "옛 프로젝트" }), state()], [false, { state: "unchecked" }]);
+  const first = ask(pl);
+  t.saveProjectKey(pl, projectId, { key: "XYZ", rules: "" });
+  late(pl, first);
+  // The same key again is another save.
+  t.saveProjectKey(pl, projectId, { key: "ABC", rules: "" });
+  assert.notEqual(ask(pl).id, first.id);
+  late(pl, first);
+  const before = ask(pl);
+  t.save(admin, { preset: "jira", baseUrl: "https://jira2.example.com" });
+  late(pl, before);
+  const mine = ask(pl);
+  t.saveProjectKey(admin, projectId, { key: "ABC", rules: "" });
+  assert.equal(ask(pl), undefined);
+  late(pl, mine);
+  late(pl, ask(admin));
+  // One that landed no longer shows once the address or the save is another.
+  assert.equal(t.setProjectCheck(admin.id, { id: ask(admin).id, state: "found", name: "쿠폰" }), true);
+  assert.deepEqual(state(), { state: "found", name: "쿠폰" });
+  t.save(admin, { preset: "jira", baseUrl: JIRA });
+  assert.deepEqual(state(), { state: "unchecked" });
+});
+
+test("easy-tracker-setup T3 E11: the project's name from the tracker is one plain line of a bounded length", () => {
+  const { t, pl, state } = saved();
+  const [check] = t.projectChecks(pl.id);
+  assert.throws(() => t.setProjectCheck(pl.id, { id: check.id, state: "found", name: "\u202e\u0007\n" }), { code: "INVALID" });
+  t.setProjectCheck(pl.id, { id: check.id, state: "found", name: `  쿠폰\u0000\n개편\u202e\u200b\u2028 ${"가".repeat(300)}` });
+  const { name } = state();
+  assert.ok(name.startsWith("쿠폰 개편 가가") && name.endsWith("가…"), name);
+  assert.equal([...name].length, 150);
+});
+
+test("easy-tracker-setup T3 E11: the page says beside the key what is known of it, word for word; the save waits for nothing; a refused key keeps the 팀 menu item", async (t) => {
+  const { admin, pl, projectId, get, post, board, store, enter } = await hub(t);
+  await post("/tracker", admin, { preset: "jira", baseUrl: JIRA });
+  const mine = async (who = pl) => part(unline((await get("/tracker", who)).text), projectId);
+  assert.doesNotMatch(await mine(), /keycheck/, "nothing to say without a key");
+  assert.equal((await post("/tracker/project", pl, { project: projectId, key: "ABC", rules: "" })).status, 303);
+  assert.match(await mine(), new RegExp(`aria-describedby="key-hint key-check-${projectId}" value="ABC"></label><p class="keycheck unchecked" id="key-check-${projectId}">아직 확인하지 않았습니다\\.</p>`));
+  const { tracker } = board;
+  tracker.setRecords(pl.member, true);
+  tracker.setTokenState(pl.member.id, "ok", "pl");
+  tracker.setProjectCheck(pl.member.id, { id: tracker.projectChecks(pl.member.id)[0].id, state: "missing" });
+  assert.match(await mine(), /<p class="keycheck missing"[^>]*>이 Jira에 ABC 프로젝트가 없거나 볼 권한이 없습니다\.<\/p>/);
+
+  const refused = await post("/tracker/project", pl, { project: projectId, key: "abc 1", rules: "" });
+  assert.equal(refused.status, 400);
+  assert.doesNotMatch(part(unline(refused.text), projectId), /keycheck/, "not beside a key it is not about");
+  assert.match(refused.text, /<a href="\/team" aria-current="page">팀<\/a>/);
+
+  await post("/tracker/project", pl, { project: projectId, key: "ABC", rules: "" });
+  tracker.setProjectCheck(pl.member.id, { id: tracker.projectChecks(pl.member.id)[0].id, state: "found", name: `쿠폰 <img src=x onerror="1">` });
+  assert.match(await mine(), /<p class="keycheck found"[^>]*>확인됨: 쿠폰 &#60;img src=x onerror=&#34;1&#34;&#62;<\/p>/);
+  // Everyone else reads it too.
+  const other = await enter(store.createInvite(admin.member, "다른 사람"));
+  assert.match(await mine(other), /ABC<\/div><\/dd><dd class="keycheck found">확인됨: 쿠폰 &#60;img/);
+});

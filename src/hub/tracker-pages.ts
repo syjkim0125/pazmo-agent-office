@@ -11,7 +11,7 @@ import { csrfField, esc, layout, lns, say, teamTime, type Chrome } from "./pages
 import type { Member } from "./store.ts";
 import type { ProjectView } from "./story-store.ts";
 import { PRESET_LIMITS, TRACKER_PRESETS, type TrackerChoice } from "./tracker-presets.ts";
-import { TRACKER_LIMITS as L, TRACKER_LOGIN, projectKeyEditors, type TrackerDirect, type TrackerGuide, type TrackerProject, type TrackerTeam } from "./tracker-store.ts";
+import { TRACKER_LIMITS as L, TRACKER_LOGIN, projectKeyEditors, type TrackerDirect, type TrackerGuide, type TrackerKeyCheck, type TrackerProject, type TrackerTeam } from "./tracker-store.ts";
 
 /** E1: the grey examples of the empty fields, word for word. */
 export const TRACKER_PLACEHOLDERS = {
@@ -41,6 +41,8 @@ export type TrackerPageView = {
   /** Each project's key and 덧붙일 규칙, and the projects whose key this member may set (H2). */
   keys: Map<string, TrackerProject>;
   mayKey: Set<string>;
+  /** E11: what the savers' Offices found of the saved keys. */
+  checks: Map<string, TrackerKeyCheck>;
   recordsOn: boolean;
   switchedAt: number | null;
 };
@@ -107,18 +109,25 @@ const lastSaved = (by: { name: string } | null, at: number | null) => (by && at 
 const noteOf = (error: string | undefined, saved: boolean, id = "") =>
   error ? `<p class="alert" role="alert"${id ? ` id="${id}"` : ""}>${say(error)}</p>` : saved ? `<p class="saved" role="status"><b>${TRACKER_SAVED}</b></p>` : "";
 
+/** E11, word for word: what is known of the saved `key`. The name is the tracker's, escaped where it is shown. */
+const keyCheckText = (key: string, c: TrackerKeyCheck) =>
+  c.state === "found" ? `확인됨: ${c.name}` : c.state === "missing" ? `이 Jira에 ${key} 프로젝트가 없거나 볼 권한이 없습니다.` : "아직 확인하지 않았습니다.";
+
 /** E2: every project's key, a form for those who hold the project (H2) and read only for everyone else. */
 function projectKeys(csrf: string, v: TrackerPageView, o: { saved?: string; error?: string; typed?: TrackerProjectTyped }): string {
   const one = (p: ProjectView) => {
     const id = esc(p.id);
     const stored = v.keys.get(p.id);
     const last = lastSaved(stored?.updatedBy ?? null, stored?.updatedAt ?? null);
+    const check = v.checks.get(p.id);
     if (!v.mayKey.has(p.id))
-      return `<div class="trackerproject" role="group" id="project-${id}" aria-labelledby="project-name-${id}"><h3 class="wrap" id="project-name-${id}">${esc(p.name)}</h3><dl class="readonly"><dt>Jira 프로젝트 키</dt><dd>${text(stored?.key ?? "")}</dd><dt>덧붙일 규칙</dt><dd>${text(stored?.rules ?? "")}</dd></dl>${last}<p class="muted wrap">${esc(projectKeyEditors(p.createdBy.name))}</p></div>`;
+      return `<div class="trackerproject" role="group" id="project-${id}" aria-labelledby="project-name-${id}"><h3 class="wrap" id="project-name-${id}">${esc(p.name)}</h3><dl class="readonly"><dt>Jira 프로젝트 키</dt><dd>${text(stored?.key ?? "")}</dd>${stored && check ? `<dd class="keycheck ${check.state}">${esc(keyCheckText(stored.key, check))}</dd>` : ""}<dt>덧붙일 규칙</dt><dd>${text(stored?.rules ?? "")}</dd></dl>${last}<p class="muted wrap">${esc(projectKeyEditors(p.createdBy.name))}</p></div>`;
     const typed = o.typed?.projectId === p.id ? o.typed : undefined;
     const error = typed ? o.error : undefined;
     const value = typed ?? { key: stored?.key ?? "", rules: stored?.rules ?? "" };
-    return `<div class="trackerproject" role="group" id="project-${id}" aria-labelledby="project-name-${id}"><h3 class="wrap" id="project-name-${id}">${esc(p.name)}</h3>${noteOf(error, o.saved === p.id, `project-error-${id}`)}<form method="post" action="/tracker/project#project-${id}">${csrfField(csrf)}<input type="hidden" name="project" value="${id}"><label>Jira 프로젝트 키<input name="key" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="${esc(PRESET_PLACEHOLDERS.key)}" aria-describedby="${error ? `project-error-${id} ` : ""}key-hint" value="${esc(value.key)}"></label><label>덧붙일 규칙 (선택)<textarea class="fit" name="rules" rows="2" maxlength="${PRESET_LIMITS.rules}" placeholder="${esc(PRESET_PLACEHOLDERS.rules)}" aria-describedby="${error ? `project-error-${id} ` : ""}rules-hint">
+    // Only beside the key it is about: a refused key as typed was never looked up.
+    const checked = stored && check && value.key === stored.key ? `<p class="keycheck ${check.state}" id="key-check-${id}">${esc(keyCheckText(stored.key, check))}</p>` : "";
+    return `<div class="trackerproject" role="group" id="project-${id}" aria-labelledby="project-name-${id}"><h3 class="wrap" id="project-name-${id}">${esc(p.name)}</h3>${noteOf(error, o.saved === p.id, `project-error-${id}`)}<form method="post" action="/tracker/project#project-${id}">${csrfField(csrf)}<input type="hidden" name="project" value="${id}"><div class="keyrow"><label>Jira 프로젝트 키<input name="key" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="${esc(PRESET_PLACEHOLDERS.key)}" aria-describedby="${error ? `project-error-${id} ` : ""}key-hint${checked ? ` key-check-${id}` : ""}" value="${esc(value.key)}"></label>${checked}</div><label>덧붙일 규칙 (선택)<textarea class="fit" name="rules" rows="2" maxlength="${PRESET_LIMITS.rules}" placeholder="${esc(PRESET_PLACEHOLDERS.rules)}" aria-describedby="${error ? `project-error-${id} ` : ""}rules-hint">
 ${esc(value.rules)}</textarea></label><button>저장</button></form>${last}</div>`;
   };
   const hints = `<p class="muted" id="key-hint">${say("프로젝트의 기획과 레포 몫은 이 키의 Jira 프로젝트에 남습니다. 이슈 번호가 ABC-12라면 키는 ABC입니다. 키를 비워 두면 그 프로젝트의 일은 기록하지 않습니다.")}</p><p class="muted" id="rules-hint">${say(`덧붙일 규칙에는 이 프로젝트에서만 다르게 할 일을 적습니다. 비워 두어도 됩니다. ${PRESET_LIMITS.rules}자 이하입니다.`)}</p>`;

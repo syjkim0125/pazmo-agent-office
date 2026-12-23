@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { transaction } from "../core/approvals.ts";
 import { TRACKER_LOGIN_COMMAND } from "./setup.ts";
-import { TRACKER_KEY } from "./tracker-protocol.ts";
+import { TRACKER_KEY, trackerProjectName, type TrackerProjectCheck, type TrackerProjectReport } from "./tracker-protocol.ts";
 import { HubError, type Member } from "./store.ts";
 import { PINNED_IMAGE, PRESET_LIMITS, TRACKER_PRESETS, type TrackerChoice, type TrackerPresetImages } from "./tracker-presets.ts";
 
@@ -17,6 +18,9 @@ import { PINNED_IMAGE, PRESET_LIMITS, TRACKER_PRESETS, type TrackerChoice, type 
  * (`base_url`), and each project has a key and 덧붙일 규칙 (`hub_tracker_projects`), set by those who hold the project
  * (H2). The server, its settings and each project's guide are then made from them; what a Hub typed before (`direct`,
  * 직접 입력) stays in its own columns and in `hub_tracker_guides` whichever is picked, so going back loses nothing.
+ *
+ * easy-tracker-setup T3 (E11): the Hub never connects to the tracker, so the Office of the member who saved a key looks
+ * it up (`projectChecks`, `setProjectCheck`); `hub_tracker_project_checks` keeps what it found, with the save it is of.
  */
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS hub_tracker_team(id INTEGER PRIMARY KEY CHECK(id=1),server TEXT NOT NULL,settings TEXT NOT NULL,token_name TEXT NOT NULL,issue_url TEXT NOT NULL DEFAULT '',preset TEXT NOT NULL DEFAULT 'direct',base_url TEXT NOT NULL DEFAULT '',updated_by TEXT NOT NULL REFERENCES hub_members(id),updated_at INTEGER NOT NULL);
@@ -24,6 +28,7 @@ CREATE TABLE IF NOT EXISTS hub_tracker_guides(project_id TEXT PRIMARY KEY REFERE
 CREATE TABLE IF NOT EXISTS hub_tracker_projects(project_id TEXT PRIMARY KEY REFERENCES hub_projects(id),project_key TEXT NOT NULL,rules TEXT NOT NULL,updated_by TEXT NOT NULL REFERENCES hub_members(id),updated_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS hub_tracker_members(member_id TEXT PRIMARY KEY REFERENCES hub_members(id),records_on INTEGER NOT NULL CHECK(records_on IN (0,1)),updated_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS hub_tracker_events(id INTEGER PRIMARY KEY AUTOINCREMENT,member_id TEXT NOT NULL REFERENCES hub_members(id),kind TEXT NOT NULL,detail TEXT,at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS hub_tracker_project_checks(project_id TEXT PRIMARY KEY REFERENCES hub_projects(id),save_id TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('found','missing')),name TEXT,checked_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS hub_tracker_tokens(member_id TEXT PRIMARY KEY REFERENCES hub_members(id),state TEXT NOT NULL CHECK(state IN ('ok','refused','missing')),user TEXT,checked_at INTEGER NOT NULL);
 `;
 
@@ -79,6 +84,10 @@ export type TrackerScope = {
 export type TrackerGuide = { projectId: string; guide: string; updatedAt: number };
 /** A project's key in the picked tracker and its 덧붙일 규칙, with who saved them last (H2); `key` "" is none. */
 export type TrackerProject = { projectId: string; key: string; rules: string; updatedAt: number; updatedBy: { id: string; name: string } };
+/** E11: what the page says beside a saved key; `unchecked` until the saver's Office answered for that very save. */
+export type TrackerKeyCheck = { state: "unchecked" | "missing" } | { state: "found"; name: string };
+/** At most this many keys are handed to an Office at once; it looks one up at a time. */
+const CHECKS_MAX = 20;
 /** What the admin's form sends for 직접 입력: the team fields as typed, and a guide per project id ("" removes it). */
 export type TrackerInput = { preset?: "direct"; server: string; settings: string; tokenName: string; issueUrl?: string; guides: Record<string, string> };
 /** What it sends for a preset: only the address. */
@@ -348,6 +357,59 @@ export class TrackerSettings {
       );
       this.#event(member.id, "project_saved", JSON.stringify({ project: projectId, key }));
       return this.projectKeys().get(projectId)!;
+    });
+  }
+
+  /** Names one save of a key at one address: another key, save, member or address is another id. */
+  #saveId(team: TrackerTeam, p: TrackerProject): string {
+    return createHash("sha256").update(JSON.stringify([team.preset, team.baseUrl, p.projectId, p.key, p.updatedBy.id, p.updatedAt])).digest("hex");
+  }
+  /** E11: what is known of each project's saved key, by project id; none for a project without a key. */
+  keyChecks(): Map<string, TrackerKeyCheck> {
+    const team = this.team();
+    if (!presetOf(team.preset)) return new Map();
+    const found = new Map(
+      this.#all<{ project_id: string; save_id: string; state: "found" | "missing"; name: string | null }>("SELECT project_id,save_id,state,name FROM hub_tracker_project_checks").map((c) => [c.project_id, c]),
+    );
+    return new Map(
+      [...this.projectKeys().values()].filter((p) => p.key !== "").map((p): [string, TrackerKeyCheck] => {
+        const c = found.get(p.projectId);
+        if (!c || c.save_id !== this.#saveId(team, p)) return [p.projectId, { state: "unchecked" }];
+        return [p.projectId, c.state === "found" ? { state: "found", name: c.name ?? "" } : { state: "missing" }];
+      }),
+    );
+  }
+  /** The saves this member's Office still has to look up: their own, while their 작업 기록 is on and their token works. */
+  #unchecked(memberId: string): { projectId: string; check: TrackerProjectCheck }[] {
+    const team = this.team();
+    const preset = presetOf(team.preset);
+    if (!preset || team.baseUrl === "" || !this.recordsOn(memberId) || this.tokenState(memberId) !== "ok") return [];
+    const checks = this.keyChecks();
+    return [...this.projectKeys().values()]
+      .filter((p) => p.updatedBy.id === memberId && checks.get(p.projectId)?.state === "unchecked")
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .map((p) => ({ projectId: p.projectId, check: { id: this.#saveId(team, p), key: p.key, ...preset.lookUp(team.baseUrl, p.key) } }));
+  }
+  /** E11: the keys for the member's Office to look up, the newest save first. */
+  projectChecks(memberId: string): TrackerProjectCheck[] {
+    return this.#unchecked(memberId).slice(0, CHECKS_MAX).map((u) => u.check);
+  }
+  /**
+   * Keeps what the member's Office found, only for a save `projectChecks` still asks them about; false for any other (the
+   * key, the address or the saver changed meanwhile, or it is answered). The name is the tracker's: made one plain line.
+   */
+  setProjectCheck(memberId: string, report: TrackerProjectReport): boolean {
+    const name = report.state === "found" ? trackerProjectName(report.name) : null;
+    if (name === "") invalid("Jira 프로젝트 이름(name)이 필요합니다.");
+    return transaction(this.#db, () => {
+      const save = this.#unchecked(memberId).find((u) => u.check.id === report.id);
+      if (!save) return false;
+      this.#run(
+        `INSERT INTO hub_tracker_project_checks(project_id,save_id,state,name,checked_at) VALUES (?,?,?,?,?)
+         ON CONFLICT(project_id) DO UPDATE SET save_id=excluded.save_id,state=excluded.state,name=excluded.name,checked_at=excluded.checked_at`,
+        save.projectId, report.id, report.state, name, this.#now(),
+      );
+      return true;
     });
   }
 

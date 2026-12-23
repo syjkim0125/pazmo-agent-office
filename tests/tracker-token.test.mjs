@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { recordTrackerEvent, readTrackerToken } from "../src/team/tracker-record.ts";
 import {
+  PROJECT_RECHECK_MAX_MS,
   TRACKER_CHECK_EVERY_MS,
   TRACKER_RECHECK_MS,
   checkTrackerToken,
@@ -30,11 +31,14 @@ const LINK = { hub: "https://hub.example.com", macId: "mac-1", macToken: "t".rep
 const sha = (s) => createHash("sha256").update(s).digest("hex");
 
 /** A fake Hub client: the server it gives and every report it takes. */
-function hub({ server = SERVER, fail } = {}) {
+function hub({ server = SERVER, fail, checks = [] } = {}) {
   const reports = [];
+  const projects = [];
   let asked = 0;
   return {
     reports,
+    projects,
+    checks,
     asked: () => asked,
     set server(v) {
       server = v;
@@ -44,6 +48,13 @@ function hub({ server = SERVER, fail } = {}) {
         asked++;
         if (fail?.server) throw fail.server;
         return server;
+      },
+      async tracker() {
+        return { server: await this.trackerServer(), projectChecks: checks };
+      },
+      async reportTrackerProject(r) {
+        if (fail?.project) throw fail.project;
+        projects.push(r);
       },
       async reportTrackerToken(r) {
         if (fail?.report) {
@@ -309,4 +320,94 @@ test("T5: a token is checked only when a check may start and claude is ready; a 
   await o.w.tick();
   assert.equal(old.asked(), 2);
   assert.equal(o.lines.filter((l) => /does not take tracker token checks/.test(l)).length, 1, "said once");
+});
+
+// easy-tracker-setup T3 (E11): the project keys the member saved, looked up by the same watch.
+const CHECK = (n, key) => ({ id: `${n}`.repeat(64), key, settings: [{ name: "JIRA_PROJECTS_FILTER", value: key }], guide: `${key} 프로젝트를 찾아봅니다.` });
+/** A watch whose token works, with a recording run that answers a look-up with `answer(key)`. */
+async function looking(checks, answer, o = {}) {
+  const looks = [];
+  const x = watch({
+    h: hub({ checks, fail: o.fail }),
+    canCheck: o.canCheck,
+    record: async (input) => {
+      if (input.event.kind === "whoami") return { kind: "done", issues: [], skipped: [], user: "alice" };
+      looks.push(input);
+      return answer(input.event.projectKey);
+    },
+  });
+  if (o.token !== false) writeTrackerToken("a-token-123456", x.tokenFile);
+  await x.w.tick();
+  assert.equal(looks.length, 0, "the token is checked first");
+  return { ...x, looks };
+}
+const DOWN = { kind: "failed", code: "TRACKER", reason: "트래커가 응답하지 않습니다." };
+
+test("easy-tracker-setup T3 E11: with a token that works the Office looks one saved key up a tick, with the settings and the guide it came with, and tells the Hub the name or that there is none", async () => {
+  const x = await looking([CHECK(1, "ABC"), CHECK(2, "NOPE")], (key) =>
+    key === "ABC" ? { kind: "done", issues: [], skipped: [], projectName: "쿠폰 개편" } : { kind: "failed", code: "PROJECT_MISSING", reason: "없음" },
+  );
+  assert.deepEqual(await x.w.tick(), { ran: true });
+  assert.deepEqual(x.h.projects, [{ id: "1".repeat(64), state: "found", name: "쿠폰 개편" }]);
+  const [run] = x.looks;
+  assert.deepEqual([run.event, run.guide, run.server], [{ kind: "project_check", projectKey: "ABC" }, "ABC 프로젝트를 찾아봅니다.", { ...SERVER, settings: CHECK(1, "ABC").settings }]);
+  x.h.checks.shift(); // the Hub no longer asks about it
+  await x.w.tick();
+  assert.deepEqual(x.h.projects[1], { id: "2".repeat(64), state: "missing" });
+  x.h.checks.shift();
+  assert.deepEqual(await x.w.tick(), { ran: false });
+  assert.equal(x.looks.length, 2);
+});
+
+test("easy-tracker-setup T3 E11: a look-up that decided nothing is not told and is tried again after longer and longer waits, never holding up another key; a key saved meanwhile goes at once", async () => {
+  let answer = DOWN;
+  const x = await looking([CHECK(1, "ABC"), CHECK(2, "NOPE")], () => answer);
+  await x.w.tick();
+  await x.w.tick();
+  assert.deepEqual(x.looks.map((l) => l.event.projectKey), ["ABC", "NOPE"]);
+  assert.deepEqual(await x.w.tick(), { ran: false }, "both wait");
+  assert.deepEqual(x.h.projects, []);
+  x.h.checks.splice(0, 2, CHECK(3, "ABC"));
+  await x.w.tick();
+  assert.equal(x.looks.length, 3, "another save of the key is not held by the old one's wait");
+  // The waits grow to a day (the token's own check aside).
+  const waits = [];
+  for (let last = x.clock.now; waits.length < 7; ) {
+    x.clock.now += 10 * 60_000;
+    const n = x.looks.length;
+    await x.w.tick();
+    if (x.looks.length > n) (waits.push(Math.round((x.clock.now - last) / TRACKER_RECHECK_MS)), (last = x.clock.now));
+  }
+  assert.deepEqual(waits, [1, 2, 4, 8, 16, 24, 24]);
+  assert.equal(PROJECT_RECHECK_MAX_MS, 24 * TRACKER_RECHECK_MS);
+  answer = { kind: "done", issues: [], skipped: [], projectName: "쿠폰" };
+  x.clock.now += PROJECT_RECHECK_MAX_MS;
+  await x.w.tick(); // the token first
+  await x.w.tick();
+  assert.deepEqual(x.h.projects, [{ id: "3".repeat(64), state: "found", name: "쿠폰" }]);
+});
+
+test("easy-tracker-setup T3 E11: a result that did not reach the Hub is sent again without another look-up; one the Hub will not take is dropped and waits; no token or a busy Office looks nothing up", async () => {
+  const fail = { project: new Error("ECONNRESET") };
+  const x = await looking([CHECK(1, "ABC")], () => ({ kind: "done", issues: [], skipped: [], projectName: "쿠폰" }), { fail });
+  await x.w.tick();
+  await x.w.tick();
+  assert.equal(x.looks.length, 1);
+  fail.project = null;
+  await x.w.tick();
+  assert.deepEqual([x.h.projects.length, x.looks.length], [1, 1]);
+
+  const refused = { project: Object.assign(new Error("INVALID"), { status: 400 }) };
+  const y = await looking([CHECK(1, "ABC")], () => ({ kind: "failed", code: "PROJECT_MISSING", reason: "없음" }), { fail: refused });
+  await y.w.tick();
+  refused.project = null;
+  assert.deepEqual(await y.w.tick(), { ran: false });
+  assert.deepEqual([y.h.projects.length, y.looks.length], [0, 1]);
+
+  const none = await looking([CHECK(1, "ABC")], () => assert.fail("no token"), { token: false });
+  assert.deepEqual(await none.w.tick(), { ran: false });
+  let may = true;
+  const busy = await looking([CHECK(1, "ABC")], () => assert.fail("busy"), { canCheck: () => may });
+  may = false;
+  assert.deepEqual(await busy.w.tick(), { ran: false });
 });

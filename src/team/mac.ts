@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fail, noSymlinks, OfficeError } from "../cli/project.ts";
 import { HUB_MAC_PROTOCOL } from "../hub/protocol.ts";
 import type { SetupRow } from "../hub/setup.ts";
-import type { KitRecordServer } from "../hub/tracker-protocol.ts";
+import { TRACKER_PROJECT_KEY, type KitRecordServer, type TrackerProjectCheck, type TrackerProjectReport } from "../hub/tracker-protocol.ts";
 import type { MacRepo, MacState } from "../hub/store.ts";
 import { hubCall, printable } from "../runtime/hub-link.ts";
 import { COMMIT } from "./office-version.ts";
@@ -293,13 +293,27 @@ function parseTrackerServer(reply: unknown): KitRecordServer | null {
   if (v === null) return null;
   if (!isObject(v) || (v.kind !== "image" && v.kind !== "url") || !isStr(v.ref) || v.ref.length > 500 || !Array.isArray(v.settings)) return badResponse();
   if (v.tokenName !== null && (typeof v.tokenName !== "string" || !(ENV_NAME.test(v.tokenName) || HEADER_NAME.test(v.tokenName)))) return badResponse();
-  const settings = v.settings.map((x: unknown) =>
-    isObject(x) && typeof x.name === "string" && ENV_NAME.test(x.name) && typeof x.value === "string" && x.value.length <= 1000
-      ? { name: x.name, value: x.value }
-      : badResponse(),
+  const settings = parseSettings(v.settings);
+  return settings ? { kind: v.kind, ref: v.ref, settings, tokenName: v.tokenName as string | null } : badResponse();
+}
+/** The server's settings, or null when they are not `NAME=value` pairs of a size the Hub takes. */
+function parseSettings(raw: unknown): KitRecordServer["settings"] | null {
+  if (!Array.isArray(raw) || raw.length > 40) return null;
+  const settings = raw.flatMap((x: unknown) =>
+    isObject(x) && typeof x.name === "string" && ENV_NAME.test(x.name) && typeof x.value === "string" && x.value.length <= 1000 ? [{ name: x.name, value: x.value }] : [],
   );
-  if (settings.length > 40) return badResponse();
-  return { kind: v.kind, ref: v.ref, settings, tokenName: v.tokenName as string | null };
+  return settings.length === raw.length ? settings : null;
+}
+/** easy-tracker-setup T3 (E11): the keys to look up, none from a Hub from before them. One that is not whole is left out:
+ * the token check that comes in the same answer never fails for it. */
+function parseProjectChecks(reply: unknown): TrackerProjectCheck[] {
+  const list = isObject(reply) && Array.isArray(reply.projectChecks) ? reply.projectChecks.slice(0, 50) : [];
+  return list.flatMap((c: unknown) => {
+    const settings = isObject(c) ? parseSettings(c.settings) : null;
+    return isObject(c) && settings && isStr(c.id) && c.id.length <= 200 && typeof c.key === "string" && TRACKER_PROJECT_KEY.test(c.key) && isStr(c.guide) && c.guide.length <= 10000
+      ? [{ id: c.id, key: c.key, settings, guide: c.guide }]
+      : [];
+  });
 }
 
 /**
@@ -341,6 +355,10 @@ export type MacClient = {
   revoke(): Promise<void>;
   /** tracker-records-kit-plans T5: the Hub's tracker MCP server (null: none). A Hub from before it answers 404. */
   trackerServer(): Promise<KitRecordServer | null>;
+  /** easy-tracker-setup T3 (E11): the same, with the project keys this member saved that their Office looks up. */
+  tracker(): Promise<{ server: KitRecordServer | null; projectChecks: TrackerProjectCheck[] }>;
+  /** easy-tracker-setup T3 (E11): what this Office found of one of those keys. */
+  reportTrackerProject(report: TrackerProjectReport): Promise<void>;
   /** tracker-records-kit-plans T5: what this Office found of the member's tracker token; never the token. */
   reportTrackerToken(report: TrackerTokenReport): Promise<void>;
   /** tracker-records-kit-plans T9: the member's 작업 기록 (TrackerRecordsView). A Hub from before it answers 404. */
@@ -436,6 +454,13 @@ export function macClient(file: MacLinkFile, call: MacCall = macCall): MacClient
     },
     async trackerServer() {
       return parseTrackerServer(await send("GET", "/api/mac/tracker"));
+    },
+    async tracker() {
+      const reply = await send("GET", "/api/mac/tracker");
+      return { server: parseTrackerServer(reply), projectChecks: parseProjectChecks(reply) };
+    },
+    async reportTrackerProject(report) {
+      ok(await send("POST", "/api/mac/tracker-project", report));
     },
     async reportTrackerToken(report) {
       ok(await send("POST", "/api/mac/tracker-token", { state: report.state, user: report.state === "ok" ? report.user : null }));

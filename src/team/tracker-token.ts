@@ -3,13 +3,13 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, wri
 import { dirname, join } from "node:path";
 import { fail, noSymlinks } from "../cli/project.ts";
 import { TRACKER_LOGIN_COMMAND } from "../hub/setup.ts";
-import type { KitRecordServer } from "../hub/tracker-protocol.ts";
+import type { KitRecordServer, TrackerProjectCheck, TrackerProjectReport } from "../hub/tracker-protocol.ts";
 import type { ClaudeSelection } from "../runners/claude-controller.ts";
 import { CONTAINER_TRACKER_TOKEN } from "../runtime/container.ts";
 import { printable } from "../runtime/hub-link.ts";
 import type { MacClient, MacLinkFile, TrackerTokenReport } from "./mac.ts";
 import { teamDir } from "./registry.ts";
-import { TOKEN_REFUSED, readTrackerToken, recordTrackerEvent, type TrackerRecordInput, type TrackerRecordResult } from "./tracker-record.ts";
+import { PROJECT_MISSING, TOKEN_REFUSED, readTrackerToken, recordTrackerEvent, type TrackerRecordInput, type TrackerRecordResult } from "./tracker-record.ts";
 
 /**
  * tracker-records-kit-plans T5: the member's tracker token in their Office (H8, E2, E9).
@@ -26,12 +26,17 @@ import { TOKEN_REFUSED, readTrackerToken, recordTrackerEvent, type TrackerRecord
  *   judgment of the token and is not reported: the Hub keeps what it knew (H4 skips only on refused and missing).
  * - The last check (a hash of the server and the token file's identity, never of the token) is kept in
  *   `<root>/team/tracker-check.json`, so the Office, its restarts and `tracker login` do not check the same again.
+ * - easy-tracker-setup T3 (E11): while the token works, the same watch looks up the project keys this member saved, one a
+ *   tick, as the Hub's answer names them, and tells the Hub the project's name or that there is none. A look-up that
+ *   decided nothing (the tracker down) is not reported; it is tried again later, each time after a longer wait.
  */
 
 /** A settled token (ok, refused, missing) is checked again after this long, the Hub's settings and the token aside. */
 export const TRACKER_CHECK_EVERY_MS = 6 * 60 * 60_000;
 /** A check that could not judge the token is tried again after this long (never more than hourly). */
 export const TRACKER_RECHECK_MS = 60 * 60_000;
+/** E11: a look-up that decided nothing is tried again after TRACKER_RECHECK_MS, then twice as long each time, up to this. */
+export const PROJECT_RECHECK_MAX_MS = 24 * 60 * 60_000;
 /** A Hub without the tracker routes is asked again after this long. */
 const HUB_TOO_OLD_MS = 60 * 60_000;
 /** The token as `readTrackerToken` takes it: one printable line. */
@@ -146,7 +151,7 @@ export type TrackerTokenWatchConfig = {
   root: string;
   /** The Mac link, or null when this Mac is not connected. */
   link: () => MacLinkFile | null;
-  client: (file: MacLinkFile) => Pick<MacClient, "trackerServer" | "reportTrackerToken">;
+  client: (file: MacLinkFile) => Pick<MacClient, "tracker" | "reportTrackerToken" | "reportTrackerProject">;
   /** The Office's claude for the check, or null when it cannot run now. */
   claude: () => Promise<ClaudeSelection | null>;
   /** Whether a check that needs claude may start now (live, not stopping). */
@@ -160,7 +165,8 @@ export type TrackerTokenWatchConfig = {
   now?: () => number;
 };
 export type TrackerTokenWatch = {
-  /** Checks the token when the Hub's server or the token changed or the last check is old, and tells the Hub. */
+  /** Checks the token when the Hub's server or the token changed or the last check is old, and tells the Hub; with a
+   * token that works, looks up one project key the Hub asks about instead (E11). */
   tick(): Promise<{ ran: boolean }>;
   /** A check runs: a restart or a version change waits for it. */
   active(): boolean;
@@ -177,6 +183,9 @@ export function createTrackerTokenWatch(c: TrackerTokenWatchConfig): TrackerToke
   let tooOldUntil = 0;
   /** A result the Hub did not take yet: sent again, never checked again. */
   let unsent: { macId: string; key: string; report: TrackerTokenReport } | null = null;
+  /** The same for a look-up; and when each save the Hub asks about may be looked up again. */
+  let unsentProject: { macId: string; report: TrackerProjectReport } | null = null;
+  const looked = new Map<string, { until: number; wait: number }>();
   let said: string | null = null;
   const once = (text: string) => {
     if (text !== said) c.log(text);
@@ -195,6 +204,47 @@ export function createTrackerTokenWatch(c: TrackerTokenWatchConfig): TrackerToke
     }
   }
 
+  async function sendProject(file: MacLinkFile, report: TrackerProjectReport): Promise<void> {
+    unsentProject = null;
+    try {
+      await c.client(file).reportTrackerProject(report);
+      c.log(`tracker: a project key was ${report.state === "found" ? "found" : "not found"} (told the Hub)`);
+    } catch (error) {
+      const status = statusOf(error);
+      // The Hub will not take this one however often it comes; the key is looked up again after its wait.
+      if (typeof status === "number" && status >= 400 && status < 500 && ![401, 408, 429].includes(status))
+        return once(`tracker: the Hub did not take a project key's look-up (${describe(error)})`);
+      unsentProject = { macId: file.macId, report };
+      once(`tracker: a project key's look-up did not reach the Hub (${describe(error)}); sending it again next cycle`);
+    }
+  }
+
+  /** E11: looks up the first key the Hub asks about whose wait is over; only reading, with the settings it came with. */
+  async function lookUp(file: MacLinkFile, server: KitRecordServer, checks: TrackerProjectCheck[]): Promise<boolean> {
+    for (const id of looked.keys()) if (!checks.some((x) => x.id === id)) looked.delete(id);
+    const check = checks.find((x) => now() >= (looked.get(x.id)?.until ?? 0));
+    if (!check || !c.canCheck()) return false;
+    const claude = await c.claude();
+    if (!claude || stopped) return false;
+    const wait = Math.min((looked.get(check.id)?.wait ?? TRACKER_RECHECK_MS / 2) * 2, PROJECT_RECHECK_MAX_MS);
+    looked.set(check.id, { until: now() + wait, wait });
+    c.log(`tracker: looking up the project key ${check.key}`);
+    const r = await (c.record ?? recordTrackerEvent)({
+      server: { ...server, settings: check.settings },
+      guide: check.guide,
+      tokenFile,
+      event: { kind: "project_check", projectKey: check.key },
+      claude: { ...claude, ...(c.claudeMode ?? {}) },
+      signal: abort.signal,
+      log: c.log,
+    });
+    if (stopped) return true;
+    if (r.kind === "done" && r.projectName) await sendProject(file, { id: check.id, state: "found", name: r.projectName });
+    else if (r.kind === "failed" && r.code === PROJECT_MISSING) await sendProject(file, { id: check.id, state: "missing" });
+    else c.log(`tracker: the look-up of the project key ${check.key} did not finish (${r.kind === "failed" ? r.code : "NO_NAME"}); trying again later`);
+    return true;
+  }
+
   return {
     async tick() {
       if (stopped || running) return { ran: false };
@@ -207,10 +257,16 @@ export function createTrackerTokenWatch(c: TrackerTokenWatchConfig): TrackerToke
           return { ran: false };
         }
         unsent = null;
+        if (unsentProject && unsentProject.macId === file.macId) {
+          await sendProject(file, unsentProject.report);
+          return { ran: false };
+        }
+        unsentProject = null;
         if (now() < tooOldUntil) return { ran: false };
         let server: KitRecordServer | null;
+        let projectChecks: TrackerProjectCheck[];
         try {
-          server = await c.client(file).trackerServer();
+          ({ server, projectChecks } = await c.client(file).tracker());
         } catch (error) {
           if (statusOf(error) === 404) {
             tooOldUntil = now() + HUB_TOO_OLD_MS;
@@ -222,7 +278,8 @@ export function createTrackerTokenWatch(c: TrackerTokenWatchConfig): TrackerToke
         // A Hub with no tracker server shows no 작업 기록 연결됨 row and records nothing: nothing to check.
         if (!server) return { ran: false };
         const key = trackerCheckKey(server, tokenFile, file.macId);
-        if (fresh(readTrackerCheck(c.root), key, now())) return { ran: false };
+        const last = readTrackerCheck(c.root);
+        if (fresh(last, key, now())) return { ran: last!.state === "ok" && (await lookUp(file, server, projectChecks)) };
         let result: TokenCheck;
         if (!readTrackerToken(tokenFile)) result = { state: "missing" };
         else {

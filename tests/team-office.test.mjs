@@ -2471,9 +2471,9 @@ test("tracker-records-kit-plans T5: a team Office whose Mac is connected tells t
     ...mac.config,
     macClientFor: (file) => ({
       ...mac.config.macClientFor(file),
-      async trackerServer() {
+      async tracker() {
         asked++;
-        return SERVER;
+        return { server: SERVER, projectChecks: [] };
       },
       async reportTrackerToken(r) {
         reports.push(r);

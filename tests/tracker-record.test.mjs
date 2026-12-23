@@ -18,6 +18,7 @@ import {
   checkAnswer,
   notThisShare,
 } from "../src/team/tracker-record.ts";
+import { TRACKER_PRESETS } from "../src/hub/tracker-presets.ts";
 import { tempRoot } from "./runner-fixture.mjs";
 
 // tracker-records-kit-plans T3: the recording run, with a fake claude that drives the MCP server as claude does
@@ -494,4 +495,65 @@ test("tracker-records-kit-plans T10, H10, D37: a copy left by a run the Office w
   assert.deepEqual(readdirSync(dir).sort(), ["0b2f9c1e-1111-4a2b-8c3d-000000000002", "not-a-run"]);
   // No folder yet: nothing to do.
   sweepTrackerCa(join(fx.root, "none"), 1);
+});
+
+// ---- easy-tracker-setup T3 (E11): a saved project key looked up, on the fake tracker's Jira mode ----
+
+/** The look-up as the Hub's Jira preset asks for it; `image`: what the fake Jira is like. */
+async function lookUp(image = {}, { mode, accepts = true, key = "ABC" } = {}) {
+  const fx = setup({ mode });
+  const { settings, guide } = TRACKER_PRESETS.jira.lookUp("https://jira.example.com", key);
+  const env = { FAKE_TRACKER_USERS: `alice=sha256:${accepts ? sha(fx.token) : "c".repeat(64)}`, FAKE_TRACKER_PREFIX: "XYZ", FAKE_TRACKER_CALLS: join(fx.root, "calls.jsonl"), ...image };
+  writeFileSync(join(fx.dir, "image.env"), Object.entries(env).map(([k, v]) => `${k}=${v}\n`).join(""));
+  const result = await fx.record({ kind: "project_check", projectKey: key }, { server: { ...fx.server, settings }, guide });
+  const calls = existsSync(join(fx.root, "calls.jsonl")) ? readFileSync(join(fx.root, "calls.jsonl"), "utf8").trim().split("\n").map(JSON.parse) : [];
+  return { result, calls, fx };
+}
+
+test("easy-tracker-setup T3 E11: a look-up gives the project's name as the tracker has it, or that the tracker has none; it only reads and the token stays out of everything", async () => {
+  const there = await lookUp({ FAKE_TRACKER_PROJECTS: "ABC=쿠폰 개편,ABCD=Other" });
+  assert.deepEqual(there.result, { kind: "done", issues: [], projectName: "쿠폰 개편", skipped: [] });
+  assert.equal(there.fx.everywhere().includes(there.fx.token), false);
+  const none = await lookUp({ FAKE_TRACKER_PROJECTS: "ABCD=Other" });
+  assert.deepEqual([none.result.kind, none.result.code], ["failed", "PROJECT_MISSING"]);
+  for (const c of [...there.calls, ...none.calls]) assert.match(c.tool, /^jira_(?:get|search)/);
+});
+
+test("easy-tracker-setup T3 E11: a Jira that is down, a refused token or an empty list alone is never 'there is no such project'", async () => {
+  assert.equal((await lookUp({ FAKE_TRACKER_UNREACHABLE: "1" })).result.code, "TRACKER");
+  assert.equal((await lookUp({}, { accepts: false })).result.code, "TOKEN_REFUSED");
+  const hasty = await lookUp({}, { mode: "hasty" });
+  assert.deepEqual([hasty.calls.at(-1).tool, hasty.result.code], ["jira_search_projects", "ANSWER_INVALID"]);
+});
+
+test("easy-tracker-setup T3 E11: what the tracker returned decides a look-up, not what claude says of it", () => {
+  const event = { kind: "project_check", projectKey: "ABC" };
+  const check = (answer, results = [], errors = []) => {
+    try {
+      return checkAnswer(event, { results, errors, calls: results.length + errors.length, answer: JSON.stringify(answer), refusal: null, completed: true }, "secret-token");
+    } catch (e) {
+      return e; // an answer that is not trusted
+    }
+  };
+  const yes = { ok: true, found: true }, no = { ok: true, found: false };
+  const list = JSON.stringify([{ id: "1", key: "ABC", name: "쿠폰" }]);
+  assert.equal(check(no, [list]).projectName, "쿠폰");
+  assert.equal(check(yes, [JSON.stringify({ result: list })]).projectName, "쿠폰", "a structured answer");
+  assert.equal(check(yes, [JSON.stringify({ issues: [{ key: "ABC-1", project: { key: "ABC", name: "쿠폰" } }] })]).projectName, "쿠폰");
+  // Another key, or a project written inside a text, is not it.
+  for (const r of [[{ key: "ABCD", name: "Other" }], { issues: [{ key: "ABC-1", summary: list }] }, []]) assert.equal(check(yes, [JSON.stringify(r)]).code, "ANSWER_INVALID", JSON.stringify(r));
+  assert.equal(check(yes, [JSON.stringify([{ key: "ABC", name: " \u202e " }])]).code, "ANSWER_INVALID");
+  assert.equal(check(yes, [JSON.stringify([{ key: "ABC", name: "a secret-token" }])]).projectName, "a [토큰]");
+  // Jira's refusal, in English and Korean; never a gateway's page, a lost connection or an error about something else.
+  for (const e of ["The value 'ABC' does not exist for the field 'project'.", "'project' 필드에 대한 'ABC' 값이 존재하지 않습니다."]) assert.equal(check(no, ["[]"], [e]).code, "PROJECT_MISSING", e);
+  for (const e of [
+    "502 Bad Gateway",
+    "Max retries exceeded with url: /rest/api/2/search?jql=project+%3D+%22ABC%22",
+    "The value 'ABCD' does not exist for the field 'project'.",
+    "An issue with key 'ABC' does not exist for field 'key'.",
+    "Jira project 'ABC' is outside the configured JIRA_PROJECTS_FILTER or could not be verified.",
+  ])
+    assert.equal(check(no, ["[]"], [e]).code, "ANSWER_INVALID", e);
+  assert.equal(eventProblem(event), null);
+  assert.equal(eventProblem({ kind: "project_check", projectKey: "A B" }), "projectKey");
 });
