@@ -2995,8 +2995,9 @@ test("tracker-records-kit-plans T5, E9: tracker login refuses before sending any
 });
 
 // A terminal for tracker login: the command runs on a pseudo-terminal (python's pty; Node has none), and what it shows
-// there comes back. `answer` is typed once the prompt shows: the token and Enter, or Ctrl-C.
-const PTY = `import os, pty, sys
+// there comes back. `answer` is typed once the prompt shows: the token and Enter, or Ctrl-C. Ctrl-C waits a moment, as a
+// person's does: macOS's sh misses one that comes in the microseconds between a prompt and its read, until the next key.
+const PTY = `import os, pty, sys, time
 answer = sys.argv[1].encode()
 pid, fd = pty.fork()
 if pid == 0:
@@ -3012,6 +3013,8 @@ while True:
     seen += d
     if not sent and b"Enter" in seen:
         sent = True
+        if answer == b"\\x03":
+            time.sleep(0.2)
         os.write(fd, answer)
 sys.stdout.buffer.write(seen)
 sys.stdout.flush()
@@ -3155,7 +3158,7 @@ const opened = (w) => w.calls().filter((c) => c.startsWith("open "));
 
 // A terminal a person answers at: each step waits for its words to show after the step before, then types its answer
 // (null: the terminal is closed instead); a first step without words is typed before anything shows. The exit status is the command's (-<n>: ended by the signal n).
-const PTY_STEPS = `import json, os, pty, sys
+const PTY_STEPS = `import json, os, pty, sys, time
 steps = json.loads(sys.argv[1])
 pid, fd = pty.fork()
 if pid == 0:
@@ -3178,6 +3181,8 @@ while True:
             os.close(fd)
             fd = -1
             break
+        if answer == "\\x03":
+            time.sleep(0.2)
         os.write(fd, answer.encode())
     if fd < 0:
         break
