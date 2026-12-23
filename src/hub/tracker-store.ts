@@ -73,13 +73,12 @@ export type TrackerTeam = {
   updatedAt: number | null;
   updatedBy: { id: string; name: string } | null;
 };
-/** What one record runs with (TrackerSettings.scope); `project` is null when no preset keeps it to one. */
+/** What one record runs with (TrackerSettings.scope). */
 export type TrackerScope = {
-  project: string | null;
+  /** The tracker project the record is kept to, as its lease keeps it (`<preset>:<project>`); "" when nothing keeps it to one. */
+  limit: string;
   settings: TrackerSetting[];
   guide: string | null;
-  /** The keys that are in another project than the record may name. */
-  outside(keys: string[]): string[];
 };
 export type TrackerGuide = { projectId: string; guide: string; updatedAt: number };
 /** A project's key in the picked tracker and its 덧붙일 규칙, with who saved them last (H2); `key` "" is none. */
@@ -122,6 +121,20 @@ const invalid = (message: string): never => {
 
 /** The preset of a stored or typed choice; null for 직접 입력 and anything unknown. */
 const presetOf = (choice: string) => (Object.hasOwn(TRACKER_PRESETS, choice) ? TRACKER_PRESETS[choice as keyof typeof TRACKER_PRESETS] : null);
+/** A TrackerScope's `limit` read back; null for none. */
+const limitOf = (limit: string | null) => {
+  const [id, project] = (limit ?? "").split(":");
+  const preset = presetOf(id);
+  return preset && project ? { preset, project } : null;
+};
+/**
+ * easy-tracker-setup E9: the project `limit` keeps a record to, and which of `keys` are outside it; `existing` is the one
+ * issue outside it that the record may name. Read from the limit alone, whatever is saved by now.
+ */
+export function outsideLimit(limit: string, keys: string[], existing: string | null): { project: string; outside: string[] } | null {
+  const l = limitOf(limit);
+  return l && { project: l.project, outside: keys.filter((k) => l.preset.projectOf(k) !== l.project && k.toUpperCase() !== existing?.toUpperCase()) };
+}
 /** H2: who can set a project's key, as the page and a refusal say it; `owners`, where given, are named (E10). */
 export const projectKeyEditors = (creator: string, owners: string[] = []) =>
   `이 프로젝트의 키는 허브 관리자, 프로젝트를 만든 ${creator}, 이 프로젝트에 든 레포의 담당자${owners.length ? `(${owners.join(", ")})` : ""}만 바꿀 수 있습니다.`;
@@ -300,24 +313,26 @@ export class TrackerSettings {
     return this.guides().get(projectId)?.guide ?? null;
   }
   /**
-   * easy-tracker-setup E9: what one record of `projectId` runs with, and which issues its answer may name. With a preset
+   * easy-tracker-setup E9: what one record of `projectId` runs with, and the limit its answer is held to. With a preset
    * the run is kept to the tracker project by the server's own setting, not by the guide alone: the project's key, or
    * the one its Tasks (`taskKey`) are already in, since a key changed halfway must not leave them behind. `existing` is
    * the plan's existing issue, given only when this record works on it: its project is reachable then too, and it is the
-   * one issue outside the key's project an answer may name. With 직접 입력 the guide is the admin's and nothing is kept.
+   * one issue outside the key's project an answer may name. `leased` is the limit of a lease that is still open: it goes
+   * before today's key, so the same lease is never given another project; an emptied key still takes its guide away. With
+   * 직접 입력 the guide is the admin's and nothing is kept.
    */
-  scope(projectId: string, plan: { taskKey: string | null; existing: string | null }): TrackerScope {
+  scope(projectId: string, plan: { taskKey: string | null; existing: string | null; leased: string | null }): TrackerScope {
     const team = this.team();
     const preset = presetOf(team.preset);
     const saved = preset ? this.projectKeys().get(projectId) : undefined;
-    if (!preset || !saved?.key) return { project: null, settings: team.settings, guide: this.guide(projectId), outside: () => [] };
-    const project = (plan.taskKey && preset.projectOf(plan.taskKey)) || saved.key;
+    const leased = limitOf(plan.leased);
+    const project = (leased && leased.preset === preset && leased.project) || (saved?.key && ((plan.taskKey && preset?.projectOf(plan.taskKey)) || saved.key));
+    if (!preset || !project) return { limit: "", settings: team.settings, guide: this.guide(projectId) };
     const other = plan.existing && preset.projectOf(plan.existing);
     return {
-      project,
+      limit: `${preset.id}:${project}`,
       settings: [...team.settings, preset.within([...new Set([project, ...(other ? [other] : [])])])],
-      guide: preset.guide(project, saved.rules),
-      outside: (keys) => keys.filter((k) => preset.projectOf(k) !== project && k.toUpperCase() !== plan.existing?.toUpperCase()),
+      guide: saved?.key ? preset.guide(project, saved.rules) : null,
     };
   }
   /** Every guide typed into 직접 입력, by project id, whichever tracker is picked. */

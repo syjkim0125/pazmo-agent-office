@@ -393,8 +393,9 @@ export type MacClient = {
   tracker(): Promise<{ server: KitRecordServer | null; projectChecks: TrackerProjectCheck[] }>;
   /** easy-tracker-setup T3 (E11): what this Office found of one of those keys. */
   reportTrackerProject(report: TrackerProjectReport): Promise<void>;
-  /** tracker-records-kit-plans T5: what this Office found of the member's tracker token; never the token. */
-  reportTrackerToken(report: TrackerTokenReport): Promise<void>;
+  /** tracker-records-kit-plans T5: what this Office found of the member's tracker token; never the token. `unchecked`
+   * (easy-tracker-setup T4): another token is in place that nobody could check yet; a Hub from before it answers 400. */
+  reportTrackerToken(report: TrackerTokenReport | { state: "unchecked" }): Promise<void>;
   /** tracker-records-kit-plans T9: the member's 작업 기록 (TrackerRecordsView). A Hub from before it answers 404. */
   trackerRecords(): Promise<TrackerRecordsView>;
   /** tracker-records-kit-plans T9: turns the member's own 작업 기록 on or off; answers the view after it. */

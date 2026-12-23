@@ -389,6 +389,9 @@ test("the init check takes only the tracker server's tools on a subscription log
 test("the prompt carries the guide, the event as data and the markers; durations read as trackers take them", () => {
   const prompt = trackerPrompt(started(), GUIDE);
   assert.ok(prompt.includes(GUIDE));
+  // easy-tracker-setup: others than the admin write a part of it.
+  assert.ok(prompt.includes("The team's recording guide (기록 안내 글), as the team's Hub gives it. Follow it for the project,"));
+  assert.doesNotMatch(prompt, /admin/i);
   assert.ok(prompt.includes(`pazmo:${PLAN}/s2`));
   assert.ok(prompt.includes("original estimate 1h 30m"));
   // E9: the Story is looked for by its marker before it is made; a Task among its parent's children.

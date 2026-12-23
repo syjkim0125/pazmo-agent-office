@@ -14,6 +14,7 @@ import {
   createTrackerTokenWatch,
   readTrackerCheck,
   tokenFromInput,
+  trackerCheckKey,
   trackerCheckPath,
   trackerConnect,
   trackerLogin,
@@ -427,13 +428,15 @@ const JIRA = "https://jira.example.com";
 const JIRA_SERVER = { ...SERVER, settings: [{ name: "JIRA_URL", value: JIRA }] };
 const NEW = "new-token-1234567890";
 const OLD = "old-token-0987654321";
-/** One yes: `answer` is what the check finds; `old` is a token in place and what its last check said. */
-async function connect(answer, { h = hub({ server: JIRA_SERVER }), old, address = JIRA, token = NEW, ...o } = {}) {
+/** One yes: `answer` is what the check finds; `old` is a token in place and what its last check said, on `was` (the
+ * server and the Mac it was of), `touched` when the file changed after it. */
+async function connect(answer, { h = hub({ server: JIRA_SERVER }), old, was = {}, touched = false, address = JIRA, token = NEW, ...o } = {}) {
   const root = tempRoot();
   const tokenFile = join(root, "secrets", "tracker-token");
   if (old) {
     writeTrackerToken(OLD, tokenFile);
-    writeTrackerCheck(root, { key: "k", at: 1, state: old });
+    writeTrackerCheck(root, { key: trackerCheckKey(was.server ?? JIRA_SERVER, tokenFile, was.macId ?? LINK.macId), at: 1, state: old });
+    if (touched) writeTrackerToken(`${OLD}-other`, tokenFile);
   }
   const checked = [];
   const result = await trackerConnect(
@@ -486,11 +489,22 @@ test("easy-tracker-setup T4: a tracker that does not answer now keeps the yes: t
     const c = await connect(DOWN, { old });
     assert.deepEqual(c.result, { state: "on", lines: ["작업 기록을 켰습니다.", later] });
     assert.deepEqual([c.inPlace, c.last], [NEW, "unchecked"]);
-    assert.deepEqual([c.h.reports, c.h.order], [[], ["records true"]]);
+    assert.deepEqual([c.h.reports, c.h.order], [[{ state: "unchecked" }], ["token unchecked", "records true"]], "the Hub forgets the old one's state before the switch goes on");
   }
   const kept = await connect(DOWN, { old: "ok" });
   assert.equal(kept.result.lines[1], "토큰을 아직 확인하지 못했습니다: 트래커가 응답하지 않습니다. 이미 있던 토큰을 그대로 쓰고, Office가 나중에 다시 확인합니다.");
   assert.deepEqual([kept.inPlace, kept.last], [OLD, "ok"]);
+  assert.deepEqual(kept.h.order, ["records true"], "nothing is told of a token that stays");
+  // It worked, but elsewhere: on another address, for another Mac connection, or it was another token.
+  for (const o of [{ was: { server: { ...JIRA_SERVER, settings: [{ name: "JIRA_URL", value: "https://jira2.example.com" }] } } }, { was: { macId: "mac-0" } }, { touched: true }]) {
+    const c = await connect(DOWN, { old: "ok", ...o });
+    assert.deepEqual([c.result.lines[1], c.inPlace, c.last, c.h.order], [later, NEW, "unchecked", ["token unchecked", "records true"]], JSON.stringify(o));
+  }
+  // A Hub from before the word refuses it, and the yes still stands; one that is out of reach turns nothing on.
+  const older = await connect(DOWN, { old: "refused", h: hub({ server: JIRA_SERVER, fail: { report: Object.assign(new Error("INVALID"), { status: 400 }) } }) });
+  assert.deepEqual([older.result, older.inPlace, older.h.order], [{ state: "on", lines: ["작업 기록을 켰습니다.", later] }, NEW, ["records true"]]);
+  const gone = await connect(DOWN, { old: "refused", h: hub({ server: JIRA_SERVER, fail: { report: new Error("ECONNRESET") } }) });
+  assert.deepEqual([gone.result.state, gone.inPlace, gone.h.order], ["failed", NEW, []]);
   const noClaude = await connect(WORKS, { claude: async () => null });
   assert.deepEqual([noClaude.result.state, noClaude.checked, noClaude.inPlace], ["on", [], NEW]);
 });

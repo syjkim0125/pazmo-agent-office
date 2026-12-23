@@ -291,7 +291,7 @@ When you are done, answer with only one JSON object and nothing else: {"ok": tru
 `;
   return `${head}
 
-The team's recording guide (기록 안내 글), written by the Hub admin. Follow it for the project, the issue types, the fields the values go in and the status names:
+The team's recording guide (기록 안내 글), as the team's Hub gives it. Follow it for the project, the issue types, the fields the values go in and the status names:
 <guide>
 ${guide ?? ""}
 </guide>

@@ -85,8 +85,8 @@ D9. With Jira a record cannot leave the project's key: the Hub gives the Office'
 - Kept true by: tests/hub-kit-records.test.mjs, tests/fake-tracker-mcp.test.mjs
 
 D10. When a project's key is changed while a plan runs, that plan's remaining records stay in the Jira project its Tasks were made in; a start record that failed is tried again with the new key, and a plan started later uses the new key. An emptied key stops the running plan's records as well   Status: proposed
-- Chosen: read the project off the Task the record is for; nothing new is stored
-- Instead of: following the new key at once (the plan's own Tasks would then count as outside it, and every record of it would fail)
+- Chosen: read the project off the Task the record is for; a record an Office is making at that moment is held to the project it was handed out with, which the Hub keeps with that lease only (`leased_limit` on `hub_kit_records`, dropped when the lease ends)
+- Instead of: following the new key at once (the plan's own Tasks would then count as outside it, and every record of it would fail; a start record under way would be refused and make its Story and Tasks a second time)
 - Because: E2, E9
 - You would notice it is wrong if: after changing the key you expect a running plan's issues to move
 - To reverse: cheap
@@ -116,7 +116,7 @@ D13. The install line and `tracker on` at a terminal ask every time there is som
 - To reverse: cheap
 - Kept true by: tests/hub-installer.test.mjs, tests/tracker-switch.test.mjs
 
-D14. After a yes the token is checked first, then takes its place, and the switch goes on last. A refused token is kept nowhere and turns nothing on; when Jira cannot be reached the token and the switch stay on with "토큰을 아직 확인하지 못했습니다: … Office가 나중에 다시 확인합니다.", but a token that worked at its last check is not replaced. `tracker login` alone still puts the token in first, as before   Status: proposed
+D14. After a yes the token is checked first, then takes its place, and the switch goes on last. A refused token is kept nowhere and turns nothing on; when Jira cannot be reached the token and the switch stay on with "토큰을 아직 확인하지 못했습니다: … Office가 나중에 다시 확인합니다.", but a token in place is not replaced when its last check said that it works and was of this same token, on the Hub's tracker server as it is now and for this Mac's connection; a check of another address, token or Mac does not count. `tracker login` alone still puts the token in first, as before   Status: proposed
 - Chosen: the switch last, so that 작업 기록 켜짐 never stands on a token Jira refused
 - Instead of: the switch first (Ctrl-C at the token would leave it on without a token)
 - Because: E3, E8
@@ -163,6 +163,22 @@ D19. `tracker guide` says of a project without a guide "작업 기록 연동 페
 - You would notice it is wrong if: the line names a field the page does not show
 - To reverse: cheap
 - Kept true by: tests/tracker-switch.test.mjs
+
+D20. When a new token that could not be checked takes the old one's place, the Hub forgets what it held of the member's token (none, or refused) before 작업 기록 goes on: /mac says that the Office is checking it, records are tried instead of skipped, and `tracker on` does not ask again   Status: proposed
+- Chosen: the Office tells the Hub `unchecked`; a Hub from before it refuses the word, which changes nothing else
+- Instead of: leaving the old state until the Office's own check (records started meanwhile were skipped for good)
+- Because: E4, D13, D14
+- You would notice it is wrong if: with Jira down, a token that later turns out refused shows `기록하지 못했습니다` on a plan where before nothing was tried
+- To reverse: cheap
+- Kept true by: tests/tracker-token.test.mjs, tests/hub-mac-api.test.mjs
+
+D21. The Jira guide says that 덧붙일 규칙 were added by the project's people and that only what they say of issue types, fields, status names and values is followed; 지킬 것 gains two limits: read no issue the record does not need, and write nothing an issue contains (title, description, comments) into the answer's reason or skipped   Status: proposed
+- Chosen: say who wrote the rules and what they may decide, also in the recording claude's prompt, which no longer calls the guide the admin's
+- Instead of: treating the rules as the admin's words; checking a rule's text when it is saved
+- Because: E9, D5; the rules run with another member's Jira token, and the reason and skipped are shown to the whole team
+- You would notice it is wrong if: a rule your team needs (say, a comment on the Story) is not followed
+- To reverse: cheap
+- Kept true by: tests/hub-tracker.test.mjs, tests/tracker-record.test.mjs (the words only; what a run really does is not checked by them)
 
 ## Flags
 

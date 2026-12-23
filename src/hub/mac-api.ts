@@ -232,9 +232,15 @@ export function macApi(
     const body = parse(raw);
     if (path === "/api/mac/link") return json(res, 200, store.macLink(mac, str(body, "repoId")));
     // tracker-records-kit-plans T5: what the member's Office found of its tracker token (H4 reads it, /mac shows it).
+    // easy-tracker-setup T4: `unchecked` is a new token in the old one's place that nobody could check yet; what the Hub
+    // held was of the old one, so it knows nothing of the member's token until the Office says.
     if (path === "/api/mac/tracker-token") {
       if (!o.tracker) return json(res, 404, { error: "NOT_FOUND", message: "찾을 수 없는 경로입니다." });
       const state = str(body, "state");
+      if (state === "unchecked") {
+        o.tracker.forgetToken(mac.member.id);
+        return json(res, 200, { ok: true });
+      }
       if (!(TOKEN_STATES as readonly string[]).includes(state)) invalid("state는 ok, refused, missing 중 하나여야 합니다.");
       const user = body.user === undefined || body.user === null ? null : str(body, "user");
       if (state === "ok" && (user === null || !TRACKER_KEY.test(user))) invalid("ok에는 트래커의 사용자 아이디(user)가 필요합니다.");

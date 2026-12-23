@@ -739,10 +739,12 @@ test("tracker-records-kit-plans T5: macClient reads the Hub's tracker server and
   assert.deepEqual(await client.trackerServer(), SERVER);
   await client.reportTrackerToken({ state: "ok", user: "alice" });
   await client.reportTrackerToken({ state: "missing" });
+  await client.reportTrackerToken({ state: "unchecked" });
   assert.deepEqual(calls, [
     { method: "GET", path: "/api/mac/tracker", body: undefined },
     { method: "POST", path: "/api/mac/tracker-token", body: { state: "ok", user: "alice" } },
     { method: "POST", path: "/api/mac/tracker-token", body: { state: "missing", user: null } },
+    { method: "POST", path: "/api/mac/tracker-token", body: { state: "unchecked", user: null } },
   ]);
   assert.equal(await macClient(link(), async () => ({ server: null })).trackerServer(), null);
 

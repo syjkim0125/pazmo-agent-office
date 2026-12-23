@@ -738,6 +738,8 @@ later() {
 }
 
 tracker_login() {
+  # A TOKEN the person's shell exports would stay exported with the typed token in it, for every docker below to inherit.
+  unset TOKEN
   TOKEN=""
   if [ -t 0 ]; then
     echo_off
@@ -925,6 +927,8 @@ tracker_ask() {
     later
     return 0
   fi
+  # Not exported, as in tracker_login.
+  unset TOKEN
   TOKEN=""
   echo_off
   case "$PAGE" in

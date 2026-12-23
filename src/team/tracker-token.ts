@@ -430,8 +430,9 @@ export const TRACKER_CONNECT_EXIT: Record<TrackerConnectResult["state"], number>
  * be at `address` when one is given; the order leaves no half state that misleads:
  * - a token the tracker refuses goes nowhere and turns nothing on, and the one in place stays;
  * - a token that works takes its place, the Hub hears it, and then the member's 작업 기록 goes on;
- * - when the check could not judge it (the tracker down) the yes still stands: the token takes its place, unless the one
- *   there worked when it was last checked, 작업 기록 goes on, and the Office checks later by itself.
+ * - when the check could not judge it (the tracker down) the yes still stands: the token takes its place, the Hub forgets
+ *   what it held of the old one (else it would skip records for it), 작업 기록 goes on, and the Office checks later by
+ *   itself. Only a token whose last check, on this very server, file and Mac, said that it works stays in place instead.
  */
 export async function trackerConnect(input: Buffer, d: TrackerConnectDeps, o: { address?: string } = {}): Promise<TrackerConnectResult> {
   const now = d.now ?? Date.now;
@@ -476,7 +477,8 @@ export async function trackerConnect(input: Buffer, d: TrackerConnectDeps, o: { 
       : { state: "unchecked", code: "CLAUDE_NOT_READY", reason: "이 Office의 claude가 준비되지 않았습니다." };
     if (checked.state !== "ok" && checked.state !== "unchecked") return { state: "refused", lines: [] };
     result = checked;
-    kept = result.state === "unchecked" && readTrackerToken(tokenFile) !== null && readTrackerCheck(d.root)?.state === "ok";
+    const last = readTrackerCheck(d.root);
+    kept = result.state === "unchecked" && readTrackerToken(tokenFile) !== null && last?.state === "ok" && last.key === trackerCheckKey(server, tokenFile, file.macId);
     if (!kept) {
       noSymlinks(tokenFile);
       renameSync(candidate, tokenFile);
@@ -495,6 +497,11 @@ export async function trackerConnect(input: Buffer, d: TrackerConnectDeps, o: { 
       told = false;
     }
   try {
+    if (result.state === "unchecked" && !kept)
+      await client.reportTrackerToken({ state: "unchecked" }).catch((error) => {
+        // A Hub from before it refuses the word: it keeps what it held until the Office's own check.
+        if (statusOf(error) !== 400) throw error;
+      });
     await client.setTrackerRecords(true);
   } catch {
     return failed(`토큰은 이 Mac의 Office에 두었지만 허브에 닿지 않아 작업 기록을 켜지 못했습니다. 다시 실행하세요: ${TRACKER_ON_COMMAND}`);

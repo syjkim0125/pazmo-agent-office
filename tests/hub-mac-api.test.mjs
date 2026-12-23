@@ -689,6 +689,14 @@ test("tracker-records-kit-plans T5, E2, H4: a Mac token reads the Hub's tracker 
     assert.equal(res.json.error, "INVALID");
   }
   assert.equal(tracker.tokenState(b.id), "refused", "a refused report changes nothing");
+  // easy-tracker-setup T4: a new token took the refused one's place and nobody could check it yet. What was held is
+  // forgotten, so that it neither skips records nor has tracker on ask again.
+  for (const was of ["refused", "missing"]) {
+    await report({ state: was, user: null });
+    assert.deepEqual((await report({ state: "unchecked", user: null })).json, { ok: true });
+    assert.equal(tracker.tokenState(b.id), "unknown", was);
+    assert.equal("command" in (await setup()).tracker, false, "no word to put a token in");
+  }
   for (const [method, path] of [["POST", "/api/mac/tracker"], ["GET", "/api/mac/tracker-token"]]) assert.equal((await mac(method, path, { token: macToken })).status, 405);
   assert.equal((await mac("GET", "/api/mac/tracker", { token: "x".repeat(43) })).status, 401);
 

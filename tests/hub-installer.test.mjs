@@ -171,6 +171,8 @@ case "$name" in
         echo '{"status":"stopped","execution":"locked"}' ;;
     esac ;;
   docker)
+    # easy-tracker-setup E9: a TOKEN docker inherits, and with which command.
+    if [ -n "\${TOKEN+set}" ]; then echo "$TOKEN | $*" >> "$FAKE_LOG.docker-token"; fi
     echo "DOCKER_CONFIG=\${DOCKER_CONFIG:-} COLIMA_HOME=\${COLIMA_HOME:-} DOCKER_HOST=\${DOCKER_HOST:-}" >> "$FAKE_LOG.env"
     shift 2
     # git in the Office container: every argument in brackets, so that one with spaces or quotes shows as it came.
@@ -3286,6 +3288,23 @@ test("easy-tracker-setup T4 E4: without that Jira in Claude Code, tracker on ask
   assert.equal(direct.code, 0, direct.shown);
   assert.deepEqual(opened(w), []);
   assert.equal(w.docker().at(-1), CONNECT(null));
+});
+
+test("easy-tracker-setup T4 E9: a TOKEN the person's shell exports does not carry the typed tracker token into docker's environment, at tracker login and tracker on", { skip: NO_PTY }, async (t) => {
+  const w = await installed(t);
+  const inherited = () => (existsSync(`${w.log}.docker-token`) ? readFileSync(`${w.log}.docker-token`, "utf8") : "");
+  const piped = await command(w, ["tracker", "login"], { ...ON, TOKEN: "the-persons-own" }, `${TYPED_TOKEN}\n`);
+  assert.equal(piped.code, 0, piped.text);
+  assert.equal(w.input("docker"), `${TYPED_TOKEN}\n`);
+  assert.equal(inherited(), "", "tracker login from a pipe");
+  const typed = await terminal(w, ["tracker", "login"], { ...ON, TOKEN: "the-persons-own" }, `${TYPED_TOKEN}\n`);
+  assert.equal(typed.code, 0, typed.shown);
+  assert.equal(inherited(), "", "tracker login at the terminal");
+  const on = await trackerOn(w, { FAKE_SETUP: jiraSetup(), TOKEN: "the-persons-own" }, [[E4_QUESTION, "\n"], [TOKEN_PROMPT, `${TYPED_TOKEN}\n`]]);
+  assert.equal(on.code, 0, on.shown);
+  assert.deepEqual(tokensSent(w), [`${TYPED_TOKEN}\n`]);
+  assert.equal(inherited().includes(TYPED_TOKEN), false, "tracker on");
+  assert.equal(inherited().includes("tracker-login"), false, "nor any TOKEN with the token's own docker");
 });
 
 test("easy-tracker-setup T4 E8: a Claude Code token Jira does not take is said so, and the token is asked for as in E4 without another question", { skip: NO_PTY || NO_JXA }, async (t) => {

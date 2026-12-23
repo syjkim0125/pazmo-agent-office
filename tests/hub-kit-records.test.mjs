@@ -505,6 +505,93 @@ test("easy-tracker-setup T2: a plan's records stay in the project its Tasks were
   assert.deepEqual([none.lease.guide, none.filter], [null, undefined]);
 });
 
+test("easy-tracker-setup E9, D10: a key saved while a record is being made does not refuse what was made under the one before; the lease stays in its project until it ends", () => {
+  const w = jira();
+  const first = w.next();
+  w.setKey("XYZ", "완료 상태는 Closed");
+  const again = w.next();
+  assert.deepEqual([again.lease.leaseId, again.filter], [first.lease.leaseId, "ABC"], "asked for again, the same lease has the same limit");
+  assert.match(again.lease.guide, /Jira 프로젝트 ABC에 기록/);
+  assert.equal(first.answer(w.start("ABC-1", "ABC-10", "ABC-11")).state, "done");
+  assert.equal(w.view(w.id).tracker.story, "ABC-1");
+
+  // It is held to that limit, not freed by the new key; the next try is in the new key's project.
+  const x = jira();
+  const lease = x.next();
+  x.setKey("XYZ");
+  assert.equal(lease.answer(x.start("XYZ-1", "XYZ-2", "XYZ-3")).state, "failed");
+  assert.match(x.view(x.id).tracker.started.reason, /^프로젝트 ABC 밖의 이슈\(XYZ-1, XYZ-2, XYZ-3\)/);
+  x.tick(60 * 60_000);
+  const retry = x.next();
+  assert.equal(retry.filter, "XYZ");
+  assert.equal(retry.answer(x.start("XYZ-1", "XYZ-2", "XYZ-3")).state, "done");
+
+  // A lease nobody answered ends with its time: the next one has the new key.
+  const y = jira();
+  y.next();
+  y.setKey("XYZ");
+  y.tick(KIT_RECORD_LIMITS.leaseMs);
+  assert.equal(y.next().filter, "XYZ");
+});
+
+test("easy-tracker-setup E9: with the key emptied, or 직접 입력 picked, while a record is being made, its answer is still held to the project it was given; asked for again, an emptied key gives no guide", () => {
+  const direct = (w) => w.tracker.save(w.admin, { server: IMAGE, settings: "", tokenName: "JIRA_PERSONAL_TOKEN", guides: {} });
+  for (const change of [(w) => w.setKey(""), direct]) {
+    const inside = jira();
+    const a = inside.next();
+    change(inside);
+    assert.equal(a.answer(inside.start("ABC-1", "ABC-2", "ABC-3")).state, "done");
+    const outside = jira();
+    const b = outside.next();
+    change(outside);
+    assert.equal(b.answer(outside.start("ABC-1", "ABC-2", "XYZ-3")).state, "failed");
+  }
+  const w = jira();
+  w.next();
+  w.setKey("");
+  const again = w.next();
+  assert.deepEqual([again.lease.guide, again.filter], [null, "ABC"]);
+});
+
+test("easy-tracker-setup E9: a lease given without a limit (직접 입력) is not refused once Jira is picked; asked for again it runs on Jira, held to the key", () => {
+  const picked = () => {
+    const w = world({ on: ["pl"] });
+    const id = w.running();
+    const next = () => w.kitPlans.recordNext(w.links.plBe, H);
+    const lease = next();
+    w.tracker.save(w.admin, { preset: "jira", baseUrl: "https://jira.example.com" });
+    w.tracker.saveProjectKey(w.pl, w.projectId, { key: "ABC", rules: "" });
+    const tasks = w.view(id).shares.map((s, i) => ({ shareId: s.id, key: `EEVEE-${i + 2}` }));
+    const answer = () => w.kitPlans.recordResult(w.links.plBe, H, lease.recordId, lease.leaseId, { kind: "done", story: "EEVEE-1", tasks, issues: ["EEVEE-1"], skipped: [] }).state;
+    return { next, answer };
+  };
+  assert.equal(picked().answer(), "done");
+  const w = picked();
+  assert.deepEqual(w.next().server.settings.at(-1), { name: "JIRA_PROJECTS_FILTER", value: "ABC" });
+  assert.equal(w.answer(), "failed");
+});
+
+test("easy-tracker-setup E9: a Hub from before the leased limit opens with its records, and a lease open since then is held to today's key as before", () => {
+  const w = jira();
+  const { lease } = w.next();
+  w.db.exec("ALTER TABLE hub_kit_records DROP COLUMN leased_limit");
+  const kitPlans = new KitPlanBoard(w.db, w.board, { current: () => K1 }, () => w.tick(0));
+  w.setKey("XYZ");
+  const report = (r) => kitPlans.recordResult(w.links.plBe, H, lease.recordId, lease.leaseId, { kind: "done", skipped: [], ...r });
+  assert.equal(report(w.start("ABC-1", "ABC-2", "ABC-3")).state, "failed");
+  w.tick(60 * 60_000);
+  assert.equal(kitPlans.recordNext(w.links.plBe, H).server.settings.at(-1).value, "XYZ");
+});
+
+test("easy-tracker-setup E9: a start record that names the plan's existing issue as a share's Task is refused, whatever its case, as one that names the Story", () => {
+  const w = jira({ existing: "ABC-7" });
+  const { answer } = w.next();
+  for (const task of ["ABC-7", "abc-7"]) assert.throws(() => answer(w.start("ABC-1", "ABC-2", task)), code("INVALID"), task);
+  assert.throws(() => answer(w.start("ABC-1", "ABC-2", "ABC-1")), code("INVALID"));
+  assert.equal(w.view(w.id).tracker.started.state, "pending", "a refused answer changes nothing");
+  assert.equal(answer(w.start("ABC-7", "ABC-2", "ABC-3")).state, "done", "as the Story it is the plan's own");
+});
+
 test("easy-tracker-setup T2, E7: with 직접 입력 the guide is the admin's: no project setting is added and any key is taken", () => {
   const w = world({ on: ["pl"] });
   const id = w.running();
