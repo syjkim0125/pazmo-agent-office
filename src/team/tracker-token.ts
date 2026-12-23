@@ -1,14 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fail, noSymlinks } from "../cli/project.ts";
+import { fail, noSymlinks, OfficeError } from "../cli/project.ts";
 import { TRACKER_LOGIN_COMMAND } from "../hub/setup.ts";
+import { TRACKER_PRESETS } from "../hub/tracker-presets.ts";
 import type { KitRecordServer, TrackerProjectCheck, TrackerProjectReport } from "../hub/tracker-protocol.ts";
 import type { ClaudeSelection } from "../runners/claude-controller.ts";
-import { CONTAINER_TRACKER_TOKEN } from "../runtime/container.ts";
+import { CONTAINER_TRACKER_TOKEN, TRACKER_TOKEN_TEMP } from "../runtime/container.ts";
 import { printable } from "../runtime/hub-link.ts";
 import type { MacClient, MacLinkFile, TrackerTokenReport } from "./mac.ts";
 import { teamDir } from "./registry.ts";
+import { TRACKER_TURNED_ON } from "./tracker-switch.ts";
 import { PROJECT_MISSING, TOKEN_REFUSED, readTrackerToken, recordTrackerEvent, type TrackerRecordInput, type TrackerRecordResult } from "./tracker-record.ts";
 
 /**
@@ -24,6 +26,8 @@ import { PROJECT_MISSING, TOKEN_REFUSED, readTrackerToken, recordTrackerEvent, t
  * - What it tells the Hub: `ok` with the tracker's id of the token's user, `refused` when the tracker refused the token
  *   itself (TOKEN_REFUSED), `missing` when there is none. Any other failure (the tracker down, claude not ready) is no
  *   judgment of the token and is not reported: the Hub keeps what it knew (H4 skips only on refused and missing).
+ * - `tracker login --on` (`trackerConnect`, easy-tracker-setup T4) is the same for a person who said yes to the Mac's
+ *   question: the token is checked first and takes its place only then, and the member's 작업 기록 goes on last.
  * - The last check (a hash of the server and the token file's identity, never of the token) is kept in
  *   `<root>/team/tracker-check.json`, so the Office, its restarts and `tracker login` do not check the same again.
  * - easy-tracker-setup T3 (E11): while the token works, the same watch looks up the project keys this member saved, one a
@@ -65,7 +69,7 @@ export function writeTrackerToken(token: string, path: string = CONTAINER_TRACKE
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   noSymlinks(dir);
   noSymlinks(path);
-  const tmp = join(dir, `.tracker-token.${randomUUID()}.tmp`);
+  const tmp = join(dir, `${TRACKER_TOKEN_TEMP}${randomUUID()}.tmp`);
   try {
     writeFileSync(tmp, `${token}\n`, { mode: 0o600, flag: "wx" });
     renameSync(tmp, path);
@@ -331,6 +335,8 @@ export type TrackerLoginDeps = {
   say?: (line: string) => void;
   now?: () => number;
 };
+/** Why a check decided nothing, to go before "Office가 나중에 다시 확인합니다.". */
+const uncheckedReason = (reason: string): string => reason.replace(/\s*Office가 다시 시도합니다\.?$/, "").replace(/[.。]+$/, "");
 /** What `tracker login` prints (stdout), and whether the token works now. */
 export type TrackerLoginResult = { ok: boolean; lines: string[] };
 
@@ -383,7 +389,7 @@ export async function trackerLogin(input: Buffer, d: TrackerLoginDeps): Promise<
   });
   if (result.state === "unchecked") {
     writeTrackerCheck(d.root, { key, at: now(), state: "unchecked" });
-    lines.push(`토큰을 확인하지 못했습니다: ${result.reason.replace(/\s*Office가 다시 시도합니다\.?$/, "").replace(/[.。]+$/, "")}. ${later}`);
+    lines.push(`토큰을 확인하지 못했습니다: ${uncheckedReason(result.reason)}. ${later}`);
     return { ok: false, lines };
   }
   try {
@@ -402,4 +408,100 @@ export async function trackerLogin(input: Buffer, d: TrackerLoginDeps): Promise<
     `  ${TRACKER_LOGIN_COMMAND}`,
   );
   return { ok: false, lines };
+}
+
+/** The Mac's command that asks its question again (src/hub/installer.ts). */
+const TRACKER_ON_COMMAND = "~/.pazmo/bin/pazmo-office tracker on";
+
+export type TrackerConnectDeps = Omit<TrackerLoginDeps, "client"> & {
+  client: (file: MacLinkFile) => Pick<MacClient, "trackerServer" | "reportTrackerToken" | "setTrackerRecords">;
+};
+/**
+ * How `trackerConnect` ended, as the Mac's sh reads it off the exit status: `on` (0) the switch is on, `failed` (1) the
+ * lines say why it is not, `refused` (3) the tracker does not take the token and `moved` (4) the Hub's tracker is no
+ * longer at the address the person said yes to. After the last three nothing has changed; for the last two the Mac says so.
+ */
+export type TrackerConnectResult = { state: "on" | "failed" | "refused" | "moved"; lines: string[] };
+export const TRACKER_CONNECT_EXIT: Record<TrackerConnectResult["state"], number> = { on: 0, failed: 1, refused: 3, moved: 4 };
+
+/**
+ * `container tracker-login --on [--address <url>]` (easy-tracker-setup T4: E3, E4, E8, E9, H1): the token of a person who
+ * said yes, on standard input. The token is checked beside the one in place, on the server the Hub names now, which must
+ * be at `address` when one is given; the order leaves no half state that misleads:
+ * - a token the tracker refuses goes nowhere and turns nothing on, and the one in place stays;
+ * - a token that works takes its place, the Hub hears it, and then the member's 작업 기록 goes on;
+ * - when the check could not judge it (the tracker down) the yes still stands: the token takes its place, unless the one
+ *   there worked when it was last checked, 작업 기록 goes on, and the Office checks later by itself.
+ */
+export async function trackerConnect(input: Buffer, d: TrackerConnectDeps, o: { address?: string } = {}): Promise<TrackerConnectResult> {
+  const now = d.now ?? Date.now;
+  const tokenFile = d.tokenFile ?? CONTAINER_TRACKER_TOKEN;
+  const nothing = "아무것도 바꾸지 않았습니다.";
+  const failed = (line: string): TrackerConnectResult => ({ state: "failed", lines: [line] });
+  let token: string;
+  try {
+    token = tokenFromInput(input);
+  } catch (error) {
+    if (error instanceof OfficeError) return failed(`${error.message} ${nothing}`);
+    throw error;
+  }
+  const file = d.link();
+  if (!file) return failed(`이 Mac이 아직 허브에 연결되지 않았습니다. ${nothing} 허브 /mac의 설치 명령을 실행하세요.`);
+  const client = d.client(file);
+  let server: KitRecordServer | null;
+  try {
+    server = await client.trackerServer();
+  } catch (error) {
+    return failed(
+      statusOf(error) === 404
+        ? `허브가 아직 작업 기록을 모르는 버전입니다. ${nothing}`
+        : statusOf(error) === 401
+          ? `허브에서 이 Mac 연결이 해제됐습니다. ${nothing} 허브 /mac의 설치 명령을 다시 실행하세요.`
+          : `허브에 닿지 않습니다. ${nothing} 네트워크와 VPN을 확인한 뒤 다시 실행하세요: ${TRACKER_ON_COMMAND}`,
+    );
+  }
+  // The token goes only where the person was asked about: the very server it is checked on (E9).
+  if (o.address !== undefined && (!server || !Object.values(TRACKER_PRESETS).some((p) => p.addressIn(server.settings) === o.address))) return { state: "moved", lines: [] };
+  if (!server) return failed(`허브에 트래커 MCP 서버가 없습니다. ${nothing}`);
+
+  const candidate = join(dirname(tokenFile), `${TRACKER_TOKEN_TEMP}${randomUUID()}.new`);
+  let result: Exclude<TokenCheck, { state: "refused" | "missing" }>;
+  let kept = false;
+  try {
+    writeTrackerToken(token, candidate);
+    const claude = await d.claude();
+    if (claude) d.say?.("트래커에 이 토큰이 통하는지 확인합니다(1~2분 걸릴 수 있습니다)");
+    const checked: TokenCheck = claude
+      ? await checkTrackerToken({ server, tokenFile: candidate, claude: { ...claude, ...(d.claudeMode ?? {}) }, ...(d.record ? { record: d.record } : {}) })
+      : { state: "unchecked", code: "CLAUDE_NOT_READY", reason: "이 Office의 claude가 준비되지 않았습니다." };
+    if (checked.state !== "ok" && checked.state !== "unchecked") return { state: "refused", lines: [] };
+    result = checked;
+    kept = result.state === "unchecked" && readTrackerToken(tokenFile) !== null && readTrackerCheck(d.root)?.state === "ok";
+    if (!kept) {
+      noSymlinks(tokenFile);
+      renameSync(candidate, tokenFile);
+      if (result.state === "unchecked") writeTrackerCheck(d.root, { key: trackerCheckKey(server, tokenFile, file.macId), at: now(), state: "unchecked" });
+    }
+  } finally {
+    rmSync(candidate, { force: true });
+  }
+  let told = result.state === "ok";
+  if (result.state === "ok")
+    try {
+      await client.reportTrackerToken(result);
+      writeTrackerCheck(d.root, { key: trackerCheckKey(server, tokenFile, file.macId), at: now(), state: "ok" });
+    } catch {
+      // Unrecorded, the Office checks it again and tells the Hub then.
+      told = false;
+    }
+  try {
+    await client.setTrackerRecords(true);
+  } catch {
+    return failed(`토큰은 이 Mac의 Office에 두었지만 허브에 닿지 않아 작업 기록을 켜지 못했습니다. 다시 실행하세요: ${TRACKER_ON_COMMAND}`);
+  }
+  const later = "Office가 나중에 다시 확인합니다.";
+  const lines = [TRACKER_TURNED_ON];
+  if (result.state === "ok") lines.push(`작업 기록 연결됨: ${printable(result.user)}`, ...(told ? [] : [`허브에 확인 결과를 알리지 못했습니다. ${later}`]));
+  else lines.push(`토큰을 아직 확인하지 못했습니다: ${uncheckedReason(result.reason)}. ${kept ? "이미 있던 토큰을 그대로 쓰고, " : ""}${later}`);
+  return { state: "on", lines };
 }

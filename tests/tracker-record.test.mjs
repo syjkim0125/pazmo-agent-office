@@ -557,3 +557,23 @@ test("easy-tracker-setup T3 E11: what the tracker returned decides a look-up, no
   assert.equal(eventProblem(event), null);
   assert.equal(eventProblem({ kind: "project_check", projectKey: "A B" }), "projectKey");
 });
+
+test("easy-tracker-setup T4 E3: a token check gives Jira's login name, not its inner key, whichever of the two claude names; any other tracker's id stays as it is", () => {
+  const check = (user, result) => {
+    try {
+      return checkAnswer({ kind: "whoami" }, { results: [JSON.stringify(result)], errors: [], calls: 1, answer: JSON.stringify({ ok: true, user }), refusal: null, completed: true }, "secret-token").user;
+    } catch (e) {
+      return e.code;
+    }
+  };
+  const jira = { success: true, user: { account_id: null, display_name: "큐에이 관리자", name: "qa-admin", email: "qa@example.com", avatar_url: null, key: "JIRAUSER10100" } };
+  for (const named of ["JIRAUSER10100", "qa-admin", "qa@example.com", "큐에이 관리자"]) assert.equal(check(named, jira), "qa-admin", named);
+  assert.equal(check("JIRAUSER10101", jira), "ANSWER_INVALID", "another user than the tracker's");
+  assert.equal(check("5b10a2844c20165700ede21g", { user: { account_id: "5b10a2844c20165700ede21g", display_name: "A", name: null, key: null } }), "5b10a2844c20165700ede21g");
+  assert.equal(check("u-1", { id: "u-1", name: "Alice Kim", displayName: "alice" }), "u-1");
+  assert.equal(check("alice", { accountId: "alice" }), "alice");
+  assert.equal(check("K1", { key: "K1", name: "Alice" }), "K1", "no display name beside it: not a Jira user");
+  assert.equal(check("K1", { key: "K1", name: "two words", display_name: "x" }), "K1");
+  assert.equal(check("K1", { key: "K1", name: "a-secret-token", display_name: "x" }), "ANSWER_INVALID");
+  assert.match(trackerPrompt({ kind: "whoami" }, null), /in Jira the profile's "name", not its "key"/);
+});

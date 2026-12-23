@@ -23,6 +23,7 @@ import {
   CONTAINER_HOME,
   CONTAINER_PATH,
   CONTAINER_SECRETS,
+  CONTAINER_TRACKER_TOKEN,
   claudeContainerEnv,
   forgetContainerLogins,
   LOGINS_REMOVED,
@@ -32,7 +33,8 @@ import {
 } from "../runtime/container.ts";
 import type { ContainerFiles } from "../runtime/container.ts";
 import { TRACKER_MODEL } from "../team/tracker-lane.ts";
-import { trackerLogin, type TrackerLoginResult } from "../team/tracker-token.ts";
+import { trackerConnect, trackerLogin, type TrackerConnectDeps, type TrackerConnectResult, type TrackerLoginResult } from "../team/tracker-token.ts";
+import { readTrackerToken } from "../team/tracker-record.ts";
 import { trackerSwitch, type TrackerSwitchAction } from "../team/tracker-switch.ts";
 
 /**
@@ -795,13 +797,23 @@ export async function removeFromVolume(action: "disconnect" | "uninstall", d: Vo
  * recording run on the image's claude, and the Hub hears what was found (`trackerLogin`); never the token.
  */
 export async function containerTrackerLogin(o: { input?: Readable; say?: (line: string) => void } = {}): Promise<TrackerLoginResult> {
+  return trackerLogin(...(await trackerLoginRun(o)));
+}
+/**
+ * `container tracker-login --on [--address <url>]` (easy-tracker-setup T4): the same for a person who said yes to the Mac's
+ * question: the token is checked first, and the member's 작업 기록 goes on with it (`trackerConnect`).
+ */
+export async function containerTrackerConnect(o: { address?: string; input?: Readable; say?: (line: string) => void } = {}): Promise<TrackerConnectResult> {
+  return trackerConnect(...(await trackerLoginRun(o)), o.address === undefined ? {} : { address: o.address });
+}
+async function trackerLoginRun(o: { input?: Readable; say?: (line: string) => void }): Promise<[Buffer, TrackerConnectDeps]> {
   assertOfficeContainer();
   mkdirSync(CONTAINER_SECRETS, { recursive: true, mode: 0o700 });
   const input = await readInputBytes(o.input ?? process.stdin, 8192 + 2, "토큰이 너무 깁니다. 트래커에서 받은 토큰 하나만 넣으세요.", "TRACKER_TOKEN_INVALID");
   const root = dataRoot();
   // The Hub is called through the company certificate, as the Office calls it (D1).
   prepareContainerCa();
-  return trackerLogin(input, {
+  const deps: TrackerConnectDeps = {
     root,
     link: () => {
       try {
@@ -818,20 +830,22 @@ export async function containerTrackerLogin(o: { input?: Readable; say?: (line: 
         : null;
     },
     say: o.say ?? ((line) => console.error(line)),
-  });
+  };
+  return [input, deps];
 }
 
 /**
- * `container tracker on|off|status|guide [--project <name or id>]` (tracker-records-kit-plans T9, S7, E2): what the
+ * `container tracker on|off|status|guide|setup [--project <name or id>]` (tracker-records-kit-plans T9, S7, E2): what the
  * Mac's `~/.pazmo/bin/pazmo-office tracker on|off|status|guide` runs in the Office container. The Hub is asked over this
- * Mac's connection (`trackerSwitch`): the member's own 작업 기록 switch, its state, or the projects' 기록 안내 글.
+ * Mac's connection (`trackerSwitch`): the member's own 작업 기록 switch, its state, or the projects' 기록 안내 글; `setup`
+ * is what the Mac's `tracker on` asks its question by (easy-tracker-setup T4).
  */
 export async function containerTrackerSwitch(action: TrackerSwitchAction, o: { project?: string }): Promise<string[]> {
   assertOfficeContainer();
   const root = dataRoot();
   // The Hub is called through the company certificate, as the Office calls it (D1).
   prepareContainerCa();
-  return trackerSwitch(action, o, { link: () => readMacLink(root), client: (file) => macClient(file) });
+  return trackerSwitch(action, o, { link: () => readMacLink(root), client: (file) => macClient(file), tokenInPlace: () => readTrackerToken(CONTAINER_TRACKER_TOKEN) !== null });
 }
 
 /** `container ca|claude-login|gh-login|mac-link|git-identity|disconnect|uninstall` in the Office image. */

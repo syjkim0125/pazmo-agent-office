@@ -6,6 +6,7 @@ import test from "node:test";
 import { packageRoot } from "../src/cli/project.ts";
 import { macClient } from "../src/team/mac.ts";
 import { trackerSwitch, TRACKER_TURNED_OFF, TRACKER_TURNED_ON } from "../src/team/tracker-switch.ts";
+import { TRACKER_CONNECT_EXIT } from "../src/team/tracker-token.ts";
 
 // tracker-records-kit-plans T9 (S7, E2, E9): the Mac's `tracker on|off|status|guide`, as the Office runs it, and the
 // claude guide that uses it.
@@ -106,6 +107,30 @@ test("tracker-records-kit-plans T9, E2: tracker guide prints every project's 기
   assert.deepEqual(h2.calls, []);
 });
 
+test("easy-tracker-setup T4 E3, E4, E8: tracker setup tells the Mac what there is to ask, changing nothing: none, connected, waiting or open, with the picked tracker's name, address and token page", async () => {
+  const address = "https://jira.example.com/jira";
+  const connection = { label: "Jira", address, tokenPage: `${address}/secure/ViewProfile.jspa?selectedTab=com.atlassian.pats.pats-plugin:jira-user-personal-access-tokens` };
+  const wait = (command) => ({ key: "tracker", label: "작업 기록 연결됨", state: command ? "wait" : "checking", text: "x", ...(command ? { command: LOGIN } : {}) });
+  const setup = async (view, tokenInPlace = false) => {
+    const h = hub({ recordsOn: false, server: true, projects: [], ...view });
+    const lines = await trackerSwitch("setup", {}, { ...h.deps, tokenInPlace: () => tokenInPlace });
+    assert.deepEqual(h.calls, [["GET", "/api/mac/tracker-records", undefined]], "read only");
+    return lines;
+  };
+  assert.deepEqual(await setup({ server: false }), ["state=none", "switch=off"]);
+  assert.deepEqual(await setup({ tracker: ROW_OK, connection }), ["state=connected", "switch=off", "row=작업 기록 연결됨: alice"]);
+  const open = (sw) => ["state=open", `switch=${sw}`, "label=Jira", `address=${address}`, "host=jira.example.com/jira", `page=${connection.tokenPage}`];
+  for (const tracker of [wait(true), wait(false), ROW_REFUSED]) assert.deepEqual(await setup({ tracker, connection }), open("off"));
+  // Already on with a token nobody could check yet: the Office checks it by itself. Without one, or refused: asked.
+  assert.deepEqual(await setup({ recordsOn: true, tracker: wait(false), connection }, true), ["state=waiting", "switch=on"]);
+  assert.deepEqual(await setup({ recordsOn: true, tracker: wait(false), connection }), open("on"));
+  assert.deepEqual(await setup({ recordsOn: true, tracker: ROW_REFUSED, connection }, true), open("on"));
+  // 직접 입력, and a Hub from before it, name no tracker; nor does an answer that is not a plain one.
+  assert.deepEqual(await setup({ tracker: wait(true) }), ["state=open", "switch=off"]);
+  for (const bad of [{ label: "Ji\nra" }, { label: 'J"$(x)' }, { address: "http://jira.example.com" }, { address: "https://jira.example.com/$(x)" }, { address: "-a" }, { tokenPage: "https://evil.example/" }, { tokenPage: `${address}/ x` }, { tokenPage: null }])
+    assert.deepEqual(await setup({ tracker: wait(true), connection: { ...connection, ...bad } }), ["state=open", "switch=off"], JSON.stringify(bad));
+});
+
 test("tracker-records-kit-plans T9: a refusal says what to do: not connected, the connection ended, a Hub without the route, a Hub out of reach, an answer it cannot read", async () => {
   const view = { recordsOn: false, server: false, projects: [] };
   assert.equal((await refusal(run("on", view, { unlinked: true }).lines)).code, "MAC_NOT_CONNECTED");
@@ -135,18 +160,27 @@ test("tracker-records-kit-plans T9: a refusal says what to do: not connected, th
   assert.equal((await refusal(trackerSwitch("on", {}, stuck))).code, "HUB_BAD_RESPONSE");
 });
 
-test("tracker-records-kit-plans T9: container tracker takes only on, off, status or guide, and --project only with guide", () => {
+test("tracker-records-kit-plans T9: container tracker takes only on, off, status, guide or setup, and --project only with guide; container tracker-login only --on, and --address with it (easy-tracker-setup T4)", () => {
   const cli = join(packageRoot, "bin", "pazmo-office.mjs");
   for (const [args, said] of [
-    [["container", "tracker"], "container tracker needs an action: on, off, status or guide."],
-    [["container", "tracker", "login"], "container tracker needs an action: on, off, status or guide."],
+    [["container", "tracker"], "container tracker needs an action: on, off, status, guide or setup."],
+    [["container", "tracker", "login"], "container tracker needs an action: on, off, status, guide or setup."],
     [["container", "tracker", "on", "--project", "x"], "container tracker takes only --project, and only with guide."],
     [["container", "tracker", "guide", "--hub", "https://x"], "--hub is not supported by container tracker."],
+    [["container", "tracker", "on", "--on"], "--on is not supported by container tracker."],
+    [["container", "tracker-login", "--address", "https://jira.example.com"], "container tracker-login takes only --on, and --address <url> with it."],
+    [["container", "tracker-login", "--on", "--project", "x"], "container tracker-login takes only --on, and --address <url> with it."],
   ]) {
     const r = spawnSync(process.execPath, [cli, ...args], { encoding: "utf8" });
     assert.equal(r.status, 1, args.join(" "));
     assert.deepEqual(JSON.parse(r.stderr.trim()), { code: "ARGUMENT", error: said }, args.join(" "));
   }
+  // What the Mac's command sends gets past the options, to where only the Office image goes on.
+  for (const args of [["tracker", "setup"], ["tracker-login", "--on"], ["tracker-login", "--on", "--address", "https://jira.example.com"]]) {
+    const r = spawnSync(process.execPath, [cli, "container", ...args], { encoding: "utf8", env: { ...process.env, PAZMO_OFFICE_CONTAINER: "" } });
+    assert.equal(JSON.parse(r.stderr.trim()).code, "PLATFORM", args.join(" "));
+  }
+  assert.deepEqual(TRACKER_CONNECT_EXIT, { on: 0, failed: 1, refused: 3, moved: 4 }, "the exit statuses the Mac's command reads (src/hub/installer.ts tracker_connect)");
 });
 
 // ---- the claude guide (S7, E2, E9): the hub upload guide's 작업 기록 part, which the plugin's wrapper follows ----

@@ -21,8 +21,9 @@ import { parseListen, parsePublicUrl, recoverAdmin } from "../hub/run.ts";
 import { allowPlugin, disallowPlugin, readAllowedPlugins } from "../runners/claude-plugins.ts";
 import { inOfficeContainer, prepareContainerCa } from "../runtime/container.ts";
 import { assertOfficeContainer, followOfficeLog, replaceContainerCommand, runContainerOffice } from "./container.ts";
-import { containerSetupCommand, containerTrackerLogin, containerTrackerSwitch, memberGhLogin } from "./container-setup.ts";
+import { containerSetupCommand, containerTrackerConnect, containerTrackerLogin, containerTrackerSwitch, memberGhLogin } from "./container-setup.ts";
 import { TRACKER_SWITCH_ACTIONS, type TrackerSwitchAction } from "../team/tracker-switch.ts";
+import { TRACKER_CONNECT_EXIT } from "../team/tracker-token.ts";
 import { containerTeamCommand } from "./container-team.ts";
 import { PLAN_ACTIONS, PLAN_FLAGS, PLAN_FREE_VALUES, PLAN_OPTIONS } from "../team/kit-plan.ts";
 import { macCommandFile, startScriptFile } from "../hub/installer.ts";
@@ -147,10 +148,10 @@ export async function main(args: string[]): Promise<void> {
     const containerAction = command === "container" ? args.shift() : undefined;
     if (command === "container" && !CONTAINER_ACTIONS.includes(containerAction ?? ""))
       fail("ARGUMENT", "container needs an action: run, ca, claude-login, gh-login, mac-link, git-identity, replace, disconnect, uninstall, upload, finish, plan, mac-command, start-script, mac-status, mac-waiting, tracker-login or tracker.");
-    // `container tracker` takes its own before the flags: on|off|status|guide (tracker-records-kit-plans T9).
+    // `container tracker` takes its own before the flags: on|off|status|guide|setup (tracker-records-kit-plans T9).
     const trackerAction = containerAction === "tracker" ? args.shift() : undefined;
     if (containerAction === "tracker" && !TRACKER_SWITCH_ACTIONS.includes(trackerAction ?? ""))
-      fail("ARGUMENT", "container tracker needs an action: on, off, status or guide.");
+      fail("ARGUMENT", "container tracker needs an action: on, off, status, guide or setup.");
     // `team plan` and `container plan` take theirs before the flags too: start|projects|status|answer|approve|review
     // (`team plan --guide` takes none).
     const planned = teamAction === "plan" || containerAction === "plan";
@@ -204,6 +205,8 @@ export async function main(args: string[]): Promise<void> {
           "--record",
           "--hold",
           "--launchctl",
+          "--on",
+          "--address",
           ...PLAN_FLAGS,
         ].includes(flag) ||
         flag in options
@@ -219,6 +222,7 @@ export async function main(args: string[]): Promise<void> {
         flag === "--team" ||
         flag === "--guide" ||
         flag === "--hold" ||
+        flag === "--on" ||
         flag === "--direct"
       )
         options[flag] = true;
@@ -291,6 +295,8 @@ export async function main(args: string[]): Promise<void> {
       "--from": ["container replace"],
       "--to": ["container replace"],
       "--record": ["container finish"],
+      "--on": ["container tracker-login"],
+      "--address": ["container tracker-login"],
     };
     // A mac action is named with its command: --hub is mac connect's, not mac status's.
     const named = macAction !== undefined ? `mac ${macAction}` : containerAction !== undefined ? `container ${containerAction}` : command;
@@ -442,7 +448,15 @@ export async function main(args: string[]): Promise<void> {
     }
     // tracker-records-kit-plans T5: the Mac's `tracker login`, the token on stdin; lines a person reads, never the token.
     if (command === "container" && containerAction === "tracker-login") {
-      if (Object.keys(options).length) fail("ARGUMENT", "container tracker-login takes no option.");
+      if (Object.keys(options).some((flag) => flag !== "--on" && flag !== "--address") || (options["--address"] !== undefined && !options["--on"]))
+        fail("ARGUMENT", "container tracker-login takes only --on, and --address <url> with it.");
+      // easy-tracker-setup T4: a person who said yes to the Mac's question; how it ended is the exit status the Mac reads.
+      if (options["--on"]) {
+        const end = await containerTrackerConnect(typeof options["--address"] === "string" ? { address: options["--address"] } : {});
+        if (end.lines.length) process.stdout.write(`${end.lines.join("\n")}\n`);
+        process.exitCode = TRACKER_CONNECT_EXIT[end.state];
+        return;
+      }
       const login = await containerTrackerLogin();
       process.stdout.write(`${login.lines.join("\n")}\n`);
       if (!login.ok) process.exitCode = 1;

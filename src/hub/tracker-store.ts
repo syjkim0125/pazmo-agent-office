@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { transaction } from "../core/approvals.ts";
 import { TRACKER_LOGIN_COMMAND } from "./setup.ts";
-import { TRACKER_KEY, trackerProjectName, type TrackerProjectCheck, type TrackerProjectReport } from "./tracker-protocol.ts";
+import { TRACKER_KEY, trackerProjectName, type TrackerConnection, type TrackerProjectCheck, type TrackerProjectReport } from "./tracker-protocol.ts";
 import { HubError, type Member } from "./store.ts";
 import { PINNED_IMAGE, PRESET_LIMITS, TRACKER_PRESETS, type TrackerChoice, type TrackerPresetImages } from "./tracker-presets.ts";
 
@@ -277,6 +277,15 @@ export class TrackerSettings {
       tokenName: preset.tokenName,
       issueUrl: preset.issueUrl(row.base_url),
     };
+  }
+  /**
+   * easy-tracker-setup E3, E4: what a member's Mac asks its question with: the picked tracker's name, its address and the
+   * page where a person makes their own token. Null for 직접 입력 (the Mac then says 트래커) and without an address.
+   */
+  connection(): TrackerConnection | null {
+    const team = this.team();
+    const preset = presetOf(team.preset);
+    return preset && team.baseUrl !== "" ? { label: preset.label, address: team.baseUrl, tokenPage: preset.tokenPage(team.baseUrl) } : null;
   }
   /** Each project's guide the records follow, by project id: made from its key with a preset, as typed with 직접 입력. */
   guides(): Map<string, TrackerGuide> {

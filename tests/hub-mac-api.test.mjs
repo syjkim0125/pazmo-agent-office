@@ -754,6 +754,17 @@ test("tracker-records-kit-plans T9, S7, E2, E9: a Mac token reads and turns its 
   assert.equal((await mac("POST", "/api/mac/tracker-records", { token: "x".repeat(43), body: { on: false } })).status, 401);
   assert.equal(tracker.recordsOn(b.id), true);
   assert.equal((await mac("PUT", "/api/mac/tracker-records", { token: macToken })).status, 405);
+
+  // easy-tracker-setup T4 (E3, E4): a tracker picked by name comes with its address and the page that makes a token.
+  tracker.save(admin, { preset: "jira", baseUrl: "https://Jira.example.com/" });
+  const jira = "https://jira.example.com";
+  assert.deepEqual((await records("GET")).json.connection, {
+    label: "Jira",
+    address: jira,
+    tokenPage: `${jira}/secure/ViewProfile.jspa?selectedTab=com.atlassian.pats.pats-plugin:jira-user-personal-access-tokens`,
+  });
+  tracker.save(admin, { preset: "jira", baseUrl: "" });
+  assert.equal("connection" in (await records("GET")).json, false);
 });
 
 test("easy-tracker-setup T3 E11: a Mac token is given the keys its own member saved, only while their 작업 기록 is on and their token works, and tells what was found; another member's Mac neither sees nor answers them", async (t) => {

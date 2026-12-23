@@ -108,4 +108,36 @@ D12. `이 Jira에 ABC 프로젝트가 없거나 볼 권한이 없습니다.` sho
 - To reverse: cheap
 - Kept true by: tests/tracker-record.test.mjs, tests/tracker-token.test.mjs
 
+D13. The install line and `tracker on` at a terminal ask every time there is something to ask: also again after an earlier `n`, and when the token in place was refused. Not asked besides E8: the switch is already on and a token waits for a Jira that did not answer. Enter or `y` is yes; `n`, an ended input and Ctrl-C are no; another answer is asked again, three times in all; what was typed before the question showed is dropped   Status: proposed
+- Chosen: nothing about a "no" is stored; the question goes away once 작업 기록 연결됨 passes
+- Instead of: remembering the "no"; counting an Enter pressed during the install as a yes
+- Because: E3, E4, E8, E9
+- You would notice it is wrong if: someone who said `n` finds the question a nuisance each time they run the install line again
+- To reverse: cheap
+- Kept true by: tests/hub-installer.test.mjs, tests/tracker-switch.test.mjs
+
+D14. After a yes the token is checked first, then takes its place, and the switch goes on last. A refused token is kept nowhere and turns nothing on; when Jira cannot be reached the token and the switch stay on with "토큰을 아직 확인하지 못했습니다: … Office가 나중에 다시 확인합니다.", but a token that worked at its last check is not replaced. `tracker login` alone still puts the token in first, as before   Status: proposed
+- Chosen: the switch last, so that 작업 기록 켜짐 never stands on a token Jira refused
+- Instead of: the switch first (Ctrl-C at the token would leave it on without a token)
+- Because: E3, E8
+- You would notice it is wrong if: 작업 기록 is on though Jira refused the token, or a Jira outage during the install leaves it off
+- To reverse: cheap
+- Kept true by: tests/tracker-token.test.mjs
+
+D15. Of Claude Code only the user's own servers in ~/.claude.json (`mcpServers.<any name>.env` with JIRA_URL and JIRA_PERSONAL_TOKEN) count, the first one at the Hub's address with a token written out; the token is copied once, so a token changed later in Claude Code is not followed. For Claude, `tracker on --check` gives the question without a token and `tracker on --from-claude <address>` is the yes to that address; the Office uses the token only while the Hub's Jira is still there   Status: proposed
+- Chosen: the address is part of the yes, checked in the Office on the very server the token would go to
+- Instead of: a plain "yes" option that takes whatever address the Hub has by then; reading Claude Code's file again at each record
+- Because: E3, E5, E9, H1
+- You would notice it is wrong if: your Jira works in Claude Code but the question is E4's (it is set in one project only, or its token is a ${...} name)
+- To reverse: cheap; a copied token leaves with `mac disconnect`
+- Kept true by: tests/hub-installer.test.mjs, tests/tracker-token.test.mjs
+
+D16. The user in `작업 기록 연결됨: <내 아이디>`, which the Hub stores, is Jira's login name (`qa-admin`), not its inner key (`JIRAUSER10100`), also for a Jira set up in 직접 입력; other trackers' ids stay as they were. Nothing uses the stored id to assign an issue   Status: proposed
+- Chosen: read off the profile Jira's tool returned (a key, a login name and a display name together)
+- Instead of: trusting which of the two claude picks; the display name
+- Because: E3
+- You would notice it is wrong if: the line shows a JIRAUSER number more than 6 hours after the Office followed this version
+- To reverse: cheap
+- Kept true by: tests/tracker-record.test.mjs
+
 ## Flags

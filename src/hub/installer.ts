@@ -481,6 +481,12 @@ const MAC_COMMAND = `#!/bin/sh
 #     The member's own 작업 기록 switch on the hub, the same one as its 작업 기록 연동 page's: on and off turn it, status
 #     says it (and 작업 기록 연결됨 while it is on); guide prints the projects' 기록 안내 글 (only the one named with
 #     --project), read only. They run in the Office container, which must be on, on its hub connection; no token here.
+#     At a terminal, on first asks once when the member's token does not work yet: with a yes it turns the switch on with
+#     the Jira connection of this Mac's Claude Code (~/.claude.json), when that is at the hub's address, or with a token
+#     pasted once. The install line asks the same at its end.
+#   ~/.pazmo/bin/pazmo-office tracker on --check
+#   ~/.pazmo/bin/pazmo-office tracker on --from-claude <address>
+#     The same for a claude, which asks the person itself: what to ask, without a token, then the yes to it.
 BREW="\${PAZMO_BREW_PREFIX:-/opt/homebrew}"
 PROFILE=__NAME__
 CONTAINER=__NAME__
@@ -510,6 +516,7 @@ usage() {
   echo "        ~/.pazmo/bin/pazmo-office team upload --guide | team finish --guide | team plan --guide" >&2
   echo "        ~/.pazmo/bin/pazmo-office tracker login" >&2
   echo "        ~/.pazmo/bin/pazmo-office tracker on | off | status | guide [--project <프로젝트 이름 또는 id>]" >&2
+  echo "        ~/.pazmo/bin/pazmo-office tracker on --check | tracker on --from-claude <트래커 주소>" >&2
   exit 2
 }
 
@@ -699,23 +706,38 @@ team_plan() {
 # (mode 600), checks it through its recording run, tells the hub and prints the result without the token.
 # The echo goes off before the Office is asked and before the prompt shows, so a token pasted the moment the prompt
 # appears (or before it) is never shown (E9); every way out (the token read, a refusal, Ctrl-C) puts the terminal back.
+echo_off() {
+  if ! SAVED="$(stty -g 2>/dev/null)"; then
+    refuse TRACKER_TTY "터미널 설정을 읽지 못해 토큰을 받지 않았습니다. Mac 터미널에서 다시 실행하세요."
+  fi
+  trap 'stty "$SAVED" 2>/dev/null' EXIT
+  trap 'stty "$SAVED" 2>/dev/null; echo >&2; later; exit 130' INT TERM HUP QUIT
+  if ! stty -echo 2>/dev/null; then
+    refuse TRACKER_TTY "터미널이 입력을 숨기지 못해 토큰을 받지 않았습니다. Mac 터미널에서 다시 실행하세요."
+  fi
+}
+
+# One line of the terminal into TOKEN after the prompt $1, then the echo back.
+read_token() {
+  printf '%s' "$1" >&2
+  IFS= read -r TOKEN || :
+  stty "$SAVED"
+  trap - INT TERM HUP QUIT EXIT
+  echo >&2
+}
+
+# How to turn 작업 기록 on another time, for a person who said no to tracker on's question (LATER is set there only).
+LATER=""
+later() {
+  if [ -n "$LATER" ]; then echo "$LATER"; fi
+}
+
 tracker_login() {
   TOKEN=""
   if [ -t 0 ]; then
-    if ! SAVED="$(stty -g 2>/dev/null)"; then
-      refuse TRACKER_TTY "터미널 설정을 읽지 못해 토큰을 받지 않았습니다. Mac 터미널에서 다시 실행하세요."
-    fi
-    trap 'stty "$SAVED" 2>/dev/null' EXIT
-    trap 'stty "$SAVED" 2>/dev/null; echo >&2; exit 130' INT TERM HUP
-    if ! stty -echo 2>/dev/null; then
-      refuse TRACKER_TTY "터미널이 입력을 숨기지 못해 토큰을 받지 않았습니다. Mac 터미널에서 다시 실행하세요."
-    fi
+    echo_off
     office_on
-    printf '%s' "트래커 토큰을 붙여 넣고 Enter를 누르세요(화면에 보이지 않습니다): " >&2
-    IFS= read -r TOKEN || :
-    stty "$SAVED"
-    trap - INT TERM HUP EXIT
-    echo >&2
+    read_token "트래커 토큰을 붙여 넣고 Enter를 누르세요(화면에 보이지 않습니다): "
   elif [ -p /dev/stdin ] || [ -S /dev/stdin ]; then
     # A pipe from another program (a shell's pipe, or a socket pair as node gives its children).
     office_on
@@ -749,6 +771,231 @@ tracker_switch() {
   else
     office_docker exec "$CONTAINER" pazmo-office container tracker "$ACTION"
   fi
+}
+
+# The member's Jira connection of this Mac's Claude Code (easy-tracker-setup T4, E3, E9, H1), as Claude Code keeps it for
+# this user in every folder: ~/.claude.json, mcpServers.<any name>.env with JIRA_URL and JIRA_PERSONAL_TOKEN. One of a
+# project only does not count, nor one at another address than $2 (the hub's; upper and lower case of the host, the
+# default port and slashes at the end aside), nor a token that is a \${...} name or no token's shape.
+# $1 have: prints yes when there is one, and nothing else of the file. This is all that is asked before the person's yes.
+# $1 token: prints its token, for a pipe into the Office alone: it is never kept in this script or shown.
+# The Mac has no node: osascript's JavaScript reads the JSON. A file it cannot read has no connection.
+claude_jira() {
+  grep -qF '"JIRA_PERSONAL_TOKEN"' "$HOME/.claude.json" 2>/dev/null </dev/null || return 0
+  osascript -l JavaScript -e '
+function run(argv) {
+  function address(raw) {
+    var m = typeof raw === "string" && /^\\s*(https?):\\/\\/([A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(?::([0-9]{1,5}))?(\\/[^\\s?#]*)?\\s*$/i.exec(raw);
+    if (!m) return null;
+    var scheme = m[1].toLowerCase(), port = m[3] ? parseInt(m[3], 10) : 0;
+    if (port === (scheme === "https" ? 443 : 80)) port = 0;
+    return scheme + "://" + m[2].toLowerCase() + (port ? ":" + port : "") + (m[4] || "").replace(/\\/+$/, "");
+  }
+  var text = $.NSString.stringWithContentsOfFileEncodingError(argv[1] + "/.claude.json", $.NSUTF8StringEncoding, null);
+  if (text.isNil()) return "";
+  var servers, wanted = address(argv[2]);
+  try { servers = JSON.parse(text.js).mcpServers; } catch (e) { return ""; }
+  if (!wanted || !servers || typeof servers !== "object") return "";
+  for (var name in servers) {
+    var env = servers[name] && servers[name].env;
+    if (!env || typeof env !== "object" || address(env.JIRA_URL) !== wanted) continue;
+    var token = typeof env.JIRA_PERSONAL_TOKEN === "string" ? env.JIRA_PERSONAL_TOKEN.trim() : "";
+    if (!/^[\\x21-\\x7e]{8,4000}$/.test(token) || token.indexOf("$" + "{") >= 0) continue;
+    return argv[0] === "token" ? token : "yes";
+  }
+  return "";
+}' "$1" "$HOME" "$2" 2>/dev/null </dev/null
+}
+
+# What the Office says tracker on has to ask (container tracker setup, src/team/tracker-switch.ts): STATE is none,
+# connected, waiting or open; with open, for a tracker the hub picked by name, LABEL, ADDRESS, HOST (the address as the
+# question shows it) and PAGE (where a person makes a token). $1 quiet: a refusal is not said. 1: the Office did not say.
+tracker_told() {
+  if [ "\${1:-}" = quiet ]; then
+    TOLD="$(office_docker exec "$CONTAINER" pazmo-office container tracker setup 2>/dev/null)" || return 1
+  else
+    TOLD="$(office_docker exec "$CONTAINER" pazmo-office container tracker setup)" || return 1
+  fi
+  STATE="$(told state)" LABEL="$(told label)" ADDRESS="$(told address)" HOST="$(told host)" PAGE="$(told page)"
+  if [ -z "$LABEL" ]; then LABEL="트래커"; fi
+  [ -n "$STATE" ]
+}
+told() {
+  printf '%s\\n' "$TOLD" | sed -n "s/^$1=//p" | head -n 1
+}
+
+# The Claude Code connection may be offered: the hub's tracker is Jira at an address, and Claude Code has that one.
+from_claude() {
+  [ -n "$ADDRESS" ] && [ "$(claude_jira have "$ADDRESS")" = yes ]
+}
+
+# The token on standard input goes to the Office with the person's yes: it checks the token on the hub's tracker, which
+# must still be at ADDRESS, keeps one that works, turns 작업 기록 on and prints both (src/team/tracker-token.ts
+# trackerConnect). 0: on. 3: the tracker does not take the token. 4: the hub's address changed. Else: the Office said why.
+tracker_connect() {
+  if [ -n "$ADDRESS" ]; then set -- --address "$ADDRESS"; else set --; fi
+  office_docker_input exec -i "$CONTAINER" pazmo-office container tracker-login --on "$@"
+}
+MOVED="허브의 트래커 주소가 바뀌어 토큰을 쓰지 않았습니다. 아무것도 바꾸지 않았습니다."
+
+# The question $1 at the terminal: 0 for yes (Enter or y), 1 for no (n, or the input ended). Ctrl-C is no as well, and
+# ends this command. What was typed before the question showed answers nothing, so an Enter pressed during a long
+# install is not a yes. Another answer is asked again, three times in all.
+said_yes() {
+  trap 'stty "$SAVED" 2>/dev/null; echo >&2; later; exit 130' INT TERM HUP QUIT
+  if SAVED="$(stty -g 2>/dev/null)" && stty -icanon min 0 time 0 2>/dev/null; then cat >/dev/null; fi
+  stty "$SAVED" 2>/dev/null
+  YES=1
+  for LOOK in 1 2 3; do
+    printf '%s ' "$1" >&2
+    if ! IFS= read -r ANSWER; then
+      echo >&2
+      break
+    fi
+    case "$ANSWER" in
+      "" | y | Y | yes | Yes | YES)
+        YES=0
+        break ;;
+      n | N | no | No | NO) break ;;
+    esac
+    echo "y나 n으로 답하세요." >&2
+  done
+  trap - INT TERM HUP QUIT
+  return "$YES"
+}
+
+# tracker on at a terminal, and the install line's end (easy-tracker-setup T4, E3, E4, E8): one question, only when the
+# hub has a tracker and the member's token does not work yet; Enter turns 작업 기록 on with the Jira connection of this
+# Mac's Claude Code, or with a token pasted once. $1 install: asks and says nothing when there is nothing to ask.
+tracker_ask() {
+  if [ "$1" = install ]; then
+    tracker_told quiet || return 0
+    [ "$STATE" = open ] || return 0
+  else
+    office_on
+    if ! tracker_told quiet || [ "$STATE" != open ]; then
+      # Nothing to ask, or an Office or hub that cannot say: the switch alone, whose answer says which.
+      tracker_switch on
+      return
+    fi
+  fi
+  LATER="나중에 켜려면 ~/.pazmo/bin/pazmo-office tracker on 을 실행하세요."
+  if from_claude; then
+    if ! said_yes "이 Mac의 Claude Code에 \${LABEL}(\${HOST})가 이미 연결돼 있습니다. 이 연결로 내 작업 기록을 켤까요? [Y/n]"; then
+      later
+      return 0
+    fi
+    checking
+    claude_jira token "$ADDRESS" | tracker_connect
+    CODE=$?
+    trap - INT TERM HUP QUIT
+    if [ "$CODE" != 3 ]; then
+      ended "$CODE"
+      return
+    fi
+    echo "\${LABEL}가 Claude Code에 저장된 토큰을 받지 않습니다. 토큰을 새로 넣으세요."
+  elif ! said_yes "\${LABEL}에 내 작업 기록을 남길까요? [Y/n]"; then
+    later
+    return 0
+  fi
+  TOKEN=""
+  echo_off
+  case "$PAGE" in
+    https://*)
+      echo "브라우저에 \${LABEL}의 토큰 만드는 화면을 엽니다: $PAGE"
+      if ! open "$PAGE" >/dev/null 2>&1 </dev/null; then echo "브라우저를 열지 못했습니다. 위 주소를 브라우저에서 여세요."; fi ;;
+  esac
+  read_token "\${LABEL} 토큰을 붙여 넣고 Enter를 누르세요(화면에 보이지 않습니다): "
+  if [ -z "$TOKEN" ]; then
+    echo "토큰을 받지 못해 작업 기록을 켜지 않았습니다."
+    later
+    return 1
+  fi
+  checking
+  printf '%s\\n' "$TOKEN" | tracker_connect
+  CODE=$?
+  TOKEN=""
+  trap - INT TERM HUP QUIT
+  if [ "$CODE" = 3 ]; then
+    echo "\${LABEL}가 이 토큰을 받지 않아 작업 기록을 켜지 않았습니다. 다시 넣으려면 ~/.pazmo/bin/pazmo-office tracker on 을 실행하세요."
+    return 1
+  fi
+  ended "$CODE"
+}
+
+# While the Office checks the token, Ctrl-C ends the wait, not the Office's check.
+checking() {
+  trap 'echo >&2; echo "확인이 끝나기 전에 멈췄습니다. 작업 기록이 켜졌는지는 ~/.pazmo/bin/pazmo-office tracker status 로 보세요."; exit 130' INT TERM HUP QUIT
+}
+
+# What is left to say once tracker_connect ended with $1; the Office said the rest.
+ended() {
+  if [ "$1" = 4 ]; then echo "$MOVED 다시 실행하세요: ~/.pazmo/bin/pazmo-office tracker on"; fi
+  return "$1"
+}
+
+# tracker on --check (easy-tracker-setup T4, E5): what a claude asks the person, without a token and changing nothing,
+# as name=value lines: next=ask (say is the question, run is the command after the person's yes), next=terminal (this
+# Mac's Claude Code has no such connection: the person runs run in a terminal), next=on (nothing to ask: run turns the
+# switch on) or next=done (작업 기록 is on; say is how it stands, when the hub said so).
+tracker_check() {
+  office_on
+  tracker_told || return 1
+  case "$STATE $(told switch)" in
+    open*)
+      if from_claude; then
+        echo "next=ask"
+        echo "say=이 Mac의 Claude Code에 \${LABEL}(\${HOST})가 이미 연결돼 있습니다. 이 연결로 내 작업 기록을 켤까요?"
+        echo "run=~/.pazmo/bin/pazmo-office tracker on --from-claude $ADDRESS"
+      else
+        echo "next=terminal"
+        echo "run=~/.pazmo/bin/pazmo-office tracker on"
+      fi ;;
+    *" on")
+      echo "next=done"
+      ROW="$(told row)"
+      if [ -n "$ROW" ]; then echo "say=$ROW"; fi ;;
+    *)
+      echo "next=on"
+      echo "run=~/.pazmo/bin/pazmo-office tracker on" ;;
+  esac
+}
+
+# tracker on --from-claude <address> (easy-tracker-setup T4, E5, E9): what a claude runs once the person said yes in the
+# conversation to tracker on --check's question. It asks nothing. The address is the one the person said yes to: a hub
+# that has another by now gets no token.
+tracker_from_claude() {
+  office_on
+  tracker_told || return 1
+  if [ "$STATE" != open ]; then
+    tracker_switch on
+    return
+  fi
+  if [ "$ADDRESS" != "$1" ]; then
+    refuse TRACKER_ADDRESS_CHANGED "$MOVED ~/.pazmo/bin/pazmo-office tracker on --check 로 다시 확인하세요."
+  fi
+  if ! from_claude; then
+    refuse TRACKER_CLAUDE_NONE "이 Mac의 Claude Code에 같은 주소의 Jira 연결이 없어 아무것도 바꾸지 않았습니다. Mac 터미널에서 ~/.pazmo/bin/pazmo-office tracker on 을 실행하세요."
+  fi
+  claude_jira token "$ADDRESS" | tracker_connect
+  CODE=$?
+  case "$CODE" in
+    3) refuse TRACKER_TOKEN_REFUSED "Jira가 Claude Code에 저장된 토큰을 받지 않아 작업 기록을 켜지 않았습니다. Mac 터미널에서 ~/.pazmo/bin/pazmo-office tracker on 을 실행해 토큰을 새로 넣으세요." ;;
+    4) refuse TRACKER_ADDRESS_CHANGED "$MOVED ~/.pazmo/bin/pazmo-office tracker on --check 로 다시 확인하세요." ;;
+  esac
+  return "$CODE"
+}
+
+# tracker on (easy-tracker-setup T4): a person at a terminal is asked; without one it turns the switch alone, as before.
+tracker_on() {
+  case "$#:\${1:-}" in
+    0:)
+      if [ -t 0 ] && [ -t 2 ]; then tracker_ask on; else tracker_switch on; fi ;;
+    1:--check) tracker_check ;;
+    1:--after-install) if [ -t 0 ] && [ -t 2 ]; then tracker_ask install; fi ;;
+    2:--from-claude) tracker_from_claude "$2" ;;
+    *) usage ;;
+  esac
 }
 
 # mac status (claude-plugin-installs-office T1, D1): the hub's setup check for this Mac's member and the Office version
@@ -894,7 +1141,11 @@ case "\${1:-}" in
     exit ;;
   tracker)
     case "\${2:-}" in
-      on | off | status | guide)
+      on)
+        shift 2
+        tracker_on "$@"
+        exit ;;
+      off | status | guide)
         shift
         tracker_switch "$@"
         exit ;;
@@ -1627,6 +1878,15 @@ ${MAC_COMMAND}COMMAND_EOF
   }
 
 ${indent(GUIDES)}
+  # The install is done and its record says so: now the Mac's command asks once whether to turn 작업 기록 on, when there is
+  # something to ask (easy-tracker-setup E3, E4, E8). Without a terminal nothing is asked. No answer makes the install a
+  # failure: Ctrl-C reaches this line's shell too, which only waits (the command starts with the signals as they were).
+  tracker_question() {
+    if [ "$TTY" != /dev/tty ]; then return 0; fi
+    trap : INT QUIT
+    "$MAC_COMMAND" tracker on --after-install <"$TTY" 2>"$TTY" || :
+  }
+
   # Colima and docker, only the missing ones.
   install_tools() {
     if [ -z "$MISSING" ]; then
@@ -1722,6 +1982,7 @@ ${indent(GUIDES)}
 
   REC_STEP=""
   install_status done
+  tracker_question
 }
 
 main "$@"

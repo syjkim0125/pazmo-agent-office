@@ -15,7 +15,9 @@ import {
   readTrackerCheck,
   tokenFromInput,
   trackerCheckPath,
+  trackerConnect,
   trackerLogin,
+  writeTrackerCheck,
   writeTrackerToken,
 } from "../src/team/tracker-token.ts";
 import { tempRoot } from "./runner-fixture.mjs";
@@ -34,9 +36,11 @@ const sha = (s) => createHash("sha256").update(s).digest("hex");
 function hub({ server = SERVER, fail, checks = [] } = {}) {
   const reports = [];
   const projects = [];
+  const order = [];
   let asked = 0;
   return {
     reports,
+    order,
     projects,
     checks,
     asked: () => asked,
@@ -63,6 +67,11 @@ function hub({ server = SERVER, fail, checks = [] } = {}) {
           throw e;
         }
         reports.push(r);
+        order.push(`token ${r.state}`);
+      },
+      async setTrackerRecords(on) {
+        if (fail?.switch) throw fail.switch;
+        order.push(`records ${on}`);
       },
     }),
   };
@@ -410,4 +419,109 @@ test("easy-tracker-setup T3 E11: a result that did not reach the Hub is sent aga
   const busy = await looking([CHECK(1, "ABC")], () => assert.fail("busy"), { canCheck: () => may });
   may = false;
   assert.deepEqual(await busy.w.tick(), { ran: false });
+});
+
+// ---- easy-tracker-setup T4 (E3, E4, E8, E9, H1): the token of a person who said yes, `container tracker-login --on` ----
+
+const JIRA = "https://jira.example.com";
+const JIRA_SERVER = { ...SERVER, settings: [{ name: "JIRA_URL", value: JIRA }] };
+const NEW = "new-token-1234567890";
+const OLD = "old-token-0987654321";
+/** One yes: `answer` is what the check finds; `old` is a token in place and what its last check said. */
+async function connect(answer, { h = hub({ server: JIRA_SERVER }), old, address = JIRA, token = NEW, ...o } = {}) {
+  const root = tempRoot();
+  const tokenFile = join(root, "secrets", "tracker-token");
+  if (old) {
+    writeTrackerToken(OLD, tokenFile);
+    writeTrackerCheck(root, { key: "k", at: 1, state: old });
+  }
+  const checked = [];
+  const result = await trackerConnect(
+    Buffer.from(`${token}\n`),
+    {
+      root,
+      tokenFile,
+      link: () => LINK,
+      client: h.client,
+      claude: async () => SELECTION,
+      record: async (input) => {
+        checked.push([readTrackerToken(input.tokenFile), existsSync(tokenFile) ? readTrackerToken(tokenFile) : null, input.server]);
+        return answer;
+      },
+      ...o,
+    },
+    address === null ? {} : { address },
+  );
+  const left = existsSync(join(root, "secrets")) ? readdirSync(join(root, "secrets")) : [];
+  assert.deepEqual(left.filter((f) => f !== "tracker-token"), [], "no token beside the one in place");
+  if (token.trim()) assert.equal(JSON.stringify([result, h.reports]).includes(token), false, "the token is never said");
+  return { result, checked, h, root, inPlace: readTrackerToken(tokenFile), last: readTrackerCheck(root)?.state };
+}
+const WORKS = { kind: "done", issues: [], skipped: [], user: "qa-admin" };
+const REFUSED = { kind: "failed", code: "TOKEN_REFUSED", reason: "트래커가 이 토큰을 받지 않습니다." };
+
+test("easy-tracker-setup T4 E3: a token that works is checked before it takes its place; the Hub hears it, then 작업 기록 goes on, and the two lines say so", async () => {
+  for (const old of [undefined, "ok", "refused"]) {
+    const c = await connect(WORKS, { old });
+    assert.deepEqual(c.result, { state: "on", lines: ["작업 기록을 켰습니다.", "작업 기록 연결됨: qa-admin"] });
+    assert.deepEqual(c.checked, [[NEW, old ? OLD : null, JIRA_SERVER]], "the earlier one was still in place while it was checked");
+    assert.deepEqual([c.inPlace, c.last], [NEW, "ok"]);
+    assert.deepEqual(c.h.reports, [{ state: "ok", user: "qa-admin" }]);
+    assert.deepEqual(c.h.order, ["token ok", "records true"]);
+  }
+});
+
+test("easy-tracker-setup T4 E8: a token the tracker refuses goes nowhere and turns nothing on; the one in place stays and the Hub hears nothing", async () => {
+  for (const old of [undefined, "ok"]) {
+    const c = await connect(REFUSED, { old });
+    assert.deepEqual(c.result, { state: "refused", lines: [] });
+    assert.deepEqual([c.inPlace, c.last], [old ? OLD : null, old]);
+    assert.deepEqual(c.h.order, []);
+  }
+});
+
+test("easy-tracker-setup T4: a tracker that does not answer now keeps the yes: the token and 작업 기록 on, checked later; a token that worked is never replaced by one nobody could check", async () => {
+  const later = "토큰을 아직 확인하지 못했습니다: 트래커가 응답하지 않습니다. Office가 나중에 다시 확인합니다.";
+  for (const old of [undefined, "refused"]) {
+    const c = await connect(DOWN, { old });
+    assert.deepEqual(c.result, { state: "on", lines: ["작업 기록을 켰습니다.", later] });
+    assert.deepEqual([c.inPlace, c.last], [NEW, "unchecked"]);
+    assert.deepEqual([c.h.reports, c.h.order], [[], ["records true"]]);
+  }
+  const kept = await connect(DOWN, { old: "ok" });
+  assert.equal(kept.result.lines[1], "토큰을 아직 확인하지 못했습니다: 트래커가 응답하지 않습니다. 이미 있던 토큰을 그대로 쓰고, Office가 나중에 다시 확인합니다.");
+  assert.deepEqual([kept.inPlace, kept.last], [OLD, "ok"]);
+  const noClaude = await connect(WORKS, { claude: async () => null });
+  assert.deepEqual([noClaude.result.state, noClaude.checked, noClaude.inPlace], ["on", [], NEW]);
+});
+
+test("easy-tracker-setup T4 E9, H1: a Hub whose tracker is no longer at the address the person said yes to gets no token, and it is checked nowhere", async () => {
+  for (const server of [null, { ...JIRA_SERVER, settings: [{ name: "JIRA_URL", value: "https://jira2.example.com" }] }, { ...JIRA_SERVER, settings: [{ name: "JIRA_URL", value: `${JIRA}/jira` }] }, SERVER]) {
+    const c = await connect(WORKS, { h: hub({ server }), old: "ok" });
+    assert.deepEqual([c.result, c.checked, c.inPlace, c.h.order], [{ state: "moved", lines: [] }, [], OLD, []]);
+  }
+  // 직접 입력 has no address to hold it to.
+  assert.equal((await connect(WORKS, { h: hub({ server: SERVER }), address: null })).result.state, "on");
+});
+
+test("easy-tracker-setup T4: what fails before the token is checked changes nothing and says why; a Hub that is gone after it says what is left to do", async () => {
+  for (const [o, said] of [
+    [{ link: () => null }, /^이 Mac이 아직 허브에 연결되지 않았습니다\. 아무것도 바꾸지 않았습니다\./],
+    [{ h: hub({ fail: { server: new Error("ECONNREFUSED") } }) }, /^허브에 닿지 않습니다\. 아무것도 바꾸지 않았습니다\./],
+    [{ h: hub({ fail: { server: Object.assign(new Error("x"), { status: 401 }) } }) }, /연결이 해제됐습니다/],
+    [{ h: hub({ server: null }), address: null }, /트래커 MCP 서버가 없습니다/],
+    [{ token: "two words-secret" }, /^토큰 형식이 아닙니다.* 아무것도 바꾸지 않았습니다\.$/],
+    [{ token: " " }, /^토큰을 받지 못했습니다/],
+  ]) {
+    const c = await connect(WORKS, { old: "ok", ...o });
+    assert.equal(c.result.state, "failed", String(said));
+    assert.match(c.result.lines.join("\n"), said);
+    assert.deepEqual([c.checked, c.inPlace, c.h.order], [[], OLD, []]);
+  }
+  const off = await connect(WORKS, { h: hub({ server: JIRA_SERVER, fail: { switch: new Error("ECONNRESET") } }) });
+  assert.deepEqual([off.result.state, off.inPlace], ["failed", NEW]);
+  assert.match(off.result.lines[0], /작업 기록을 켜지 못했습니다\. 다시 실행하세요: ~\/\.pazmo\/bin\/pazmo-office tracker on$/);
+  const unheard = await connect(WORKS, { h: hub({ server: JIRA_SERVER, fail: { report: new Error("ECONNRESET") } }) });
+  assert.deepEqual(unheard.result, { state: "on", lines: ["작업 기록을 켰습니다.", "작업 기록 연결됨: qa-admin", "허브에 확인 결과를 알리지 못했습니다. Office가 나중에 다시 확인합니다."] });
+  assert.equal(unheard.last, undefined, "unrecorded, so that the Office checks it again and tells the Hub");
 });

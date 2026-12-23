@@ -124,6 +124,9 @@ export function existingIssueOf(v: unknown): string | null | undefined {
   return EXISTING_ISSUE.test(t) ? t : undefined;
 }
 
+/** easy-tracker-setup E3, E4: the tracker the Hub picked by name, as a member's Mac asks about it. No token is here. */
+export type TrackerConnection = { label: string; address: string; tokenPage: string };
+
 /**
  * easy-tracker-setup T3 (E11): one saved project key for the saver's Office to look up in the tracker, read only. `id`
  * names the save (project, key, saver, when, the tracker's address): an answer lands only while that is the save shown.

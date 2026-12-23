@@ -243,6 +243,8 @@ case "$name" in
           *" team plan --guide") printf -- '---\nname: pazmo-hub-upload\ndescription: test guide\n---\n# upload\n' ;;
           # What the Office printed for the Mac command's team plan that sends no words.
           *" container plan "*) if [ -n "\${FAKE_EXEC_OUT:-}" ]; then echo "$FAKE_EXEC_OUT"; fi ;;
+          # easy-tracker-setup T4: what the Office says tracker on has to ask; unset, an Office from before it.
+          *" container tracker setup") if [ -n "\${FAKE_SETUP:-}" ]; then echo "$FAKE_SETUP"; else echo '{"code":"ARGUMENT","error":"container tracker needs an action"}' >&2; exit 1; fi ;;
           # tracker-records-kit-plans T9: the Office's lines for tracker on|off|status|guide.
           *" container tracker "*) if [ -n "\${FAKE_EXEC_OUT:-}" ]; then echo "$FAKE_EXEC_OUT"; fi ;;
           # my-turn-on-hub: the Office's lines for mac waiting.
@@ -252,6 +254,14 @@ case "$name" in
         # What the Office printed for the Mac command's team upload, finish or plan.
         case "$*" in
           *" container upload"* | *" container finish "* | *" container plan "*) if [ -n "\${FAKE_EXEC_OUT:-}" ]; then echo "$FAKE_EXEC_OUT"; fi ;;
+          # easy-tracker-setup T4: the token of a person who said yes. Each one's standard input is kept (FAKE_LOG.token.<n>);
+          # it ends with the n-th of FAKE_CONNECT_EXITS (default 0) and, at 0, says FAKE_EXEC_OUT.
+          *" container tracker-login --on"*)
+            n=$(( $(cat "$FAKE_LOG.connect-n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE_LOG.connect-n"
+            cat "$FAKE_LOG.in.$name" > "$FAKE_LOG.token.$n"
+            i=0; end=0; for e in \${FAKE_CONNECT_EXITS:-0}; do i=$((i + 1)); if [ "$i" = "$n" ]; then end="$e"; fi; done
+            if [ "$end" = 0 ] && [ -n "\${FAKE_EXEC_OUT:-}" ]; then echo "$FAKE_EXEC_OUT"; fi
+            exit "$end" ;;
           # tracker-records-kit-plans T5: the Office's lines for tracker login; FAKE_TRACKER_EXIT is its exit status.
           *" container tracker-login") if [ -n "\${FAKE_EXEC_OUT:-}" ]; then echo "$FAKE_EXEC_OUT"; fi; exit "\${FAKE_TRACKER_EXIT:-0}" ;;
         esac ;;
@@ -279,8 +289,9 @@ function world(t, { macGit = true } = {}) {
   const put = (path) => symlinkSync(FAKE_FILE, path);
   for (const name of ["brew", "colima", "docker"]) put(join(prefix, "bin", name));
   // launchctl too: the real one would answer for this Mac's own Office.
+  // open too: no test opens a browser (easy-tracker-setup T4).
   // curl too: the start script at login asks the hub what the Mac's files are (mac-upload-starts-kit-plan T7).
-  for (const name of ["uname", "sysctl", "arch", "security", "hostname", "launchctl", "sleep", "dscl", "xcode-select", "curl"]) put(join(fakebin, name));
+  for (const name of ["uname", "sysctl", "arch", "security", "hostname", "launchctl", "sleep", "dscl", "xcode-select", "curl", "open"]) put(join(fakebin, name));
   // This Mac's own git, unless the test reads the real one's configuration under this HOME (macGit: false).
   if (macGit) put(join(fakebin, "git"));
   writeFileSync(log, "");
@@ -3093,6 +3104,328 @@ test("tracker-records-kit-plans T9, S7, E2: tracker on, off, status and guide ha
     assert.match(usage.stderr, /tracker on \| off \| status \| guide \[--project <프로젝트 이름 또는 id>\]/);
     assert.deepEqual(w.calls(), [], `${args.join(" ")} touches nothing`);
   }
+});
+
+// ---- easy-tracker-setup T4 (E3, E4, E5, E8, E9): tracker on asks once, and the install line asks at its end ----
+
+const JIRA = "https://jira.example.com";
+const TOKEN_PAGE = `${JIRA}/secure/ViewProfile.jspa?selectedTab=com.atlassian.pats.pats-plugin:jira-user-personal-access-tokens`;
+const jiraSetup = (address = JIRA, sw = "off") =>
+  ["state=open", `switch=${sw}`, "label=Jira", `address=${address}`, `host=${address.slice("https://".length)}`, `page=${address}/secure/ViewProfile.jspa?selectedTab=com.atlassian.pats.pats-plugin:jira-user-personal-access-tokens`].join("\n");
+const E3_QUESTION = "이 Mac의 Claude Code에 Jira(jira.example.com)가 이미 연결돼 있습니다. 이 연결로 내 작업 기록을 켤까요? [Y/n]";
+const E4_QUESTION = "Jira에 내 작업 기록을 남길까요? [Y/n]";
+const TOKEN_PROMPT = "Jira 토큰을 붙여 넣고 Enter를 누르세요(화면에 보이지 않습니다): ";
+const LATER = "나중에 켜려면 ~/.pazmo/bin/pazmo-office tracker on 을 실행하세요.";
+const CONNECTED = "작업 기록을 켰습니다.\n작업 기록 연결됨: qa-admin";
+const CLAUDE_TOKEN = "claude-code-jira-token-0123456789";
+const TYPED_TOKEN = "typed-jira-token-9876543210";
+const CONNECT = (address = JIRA) => `docker exec -i pazmo-office pazmo-office container tracker-login --on${address ? ` --address ${address}` : ""}`;
+const jiraServer = (url, token = CLAUDE_TOKEN) => ({ type: "stdio", command: "uvx", args: ["mcp-atlassian"], env: { JIRA_URL: url, JIRA_PERSONAL_TOKEN: token } });
+/** This Mac's Claude Code as it keeps its MCP servers: `servers` for the user, `project` for one folder only. */
+const claudeCode = (w, servers, project = {}) =>
+  writeFileSync(join(w.home, ".claude.json"), JSON.stringify({ numStartups: 3, mcpServers: servers, projects: { "/work": { mcpServers: project } } }, null, 2), { mode: 0o600 });
+/** The tokens the Office got, in order. */
+const tokensSent = (w) => readdirSync(w.root).filter((f) => f.startsWith("calls.log.token.")).sort().map((f) => readFileSync(join(w.root, f), "utf8"));
+const forgetTokens = (w) => readdirSync(w.root).filter((f) => /^calls\.log\.(token|connect-n|in)/.test(f)).forEach((f) => rmSync(join(w.root, f)));
+const opened = (w) => w.calls().filter((c) => c.startsWith("open "));
+
+// A terminal a person answers at: each step waits for its words to show after the step before, then types its answer
+// (null: the terminal is closed instead); a first step without words is typed before anything shows. The exit status is the command's (-<n>: ended by the signal n).
+const PTY_STEPS = `import json, os, pty, sys
+steps = json.loads(sys.argv[1])
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[2], sys.argv[2:])
+seen, at = b"", 0
+if steps and steps[0][0] == "":
+    os.write(fd, steps.pop(0)[1].encode())
+while True:
+    try:
+        d = os.read(fd, 4096)
+    except OSError:
+        break
+    if not d:
+        break
+    seen += d
+    while steps and seen.find(steps[0][0].encode(), at) >= 0:
+        words, answer = steps.pop(0)
+        at = seen.find(words.encode(), at) + len(words.encode())
+        if answer is None:
+            os.close(fd)
+            fd = -1
+            break
+        os.write(fd, answer.encode())
+    if fd < 0:
+        break
+sys.stdout.buffer.write(seen)
+sys.stdout.flush()
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) & 255)
+`;
+function atTerminal(w, argv, env, steps) {
+  writeFileSync(w.log, "");
+  forgetTokens(w);
+  return new Promise((resolve, reject) => {
+    const child = spawn("python3", ["-c", PTY_STEPS, JSON.stringify(steps), ...argv], {
+      cwd: "/",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 30_000,
+      env: { PATH: `${join(w.root, "fakebin")}:/usr/bin:/bin`, HOME: w.home, PAZMO_BREW_PREFIX: w.prefix, FAKE_LOG: w.log, LANG: "en_US.UTF-8", ...env },
+    });
+    let shown = "";
+    child.stdout.setEncoding("utf8").on("data", (c) => (shown += c));
+    child.stderr.resume();
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code, shown: shown.replaceAll("\r\n", "\n") }));
+  });
+}
+const trackerOn = (w, env, steps) => atTerminal(w, [commandPath(w), "tracker", "on"], { ...ON, FAKE_EXEC_OUT: CONNECTED, ...env }, steps);
+/** Nothing went to the Office but questions: no token, no switch. */
+const changedNone = (w) => {
+  assert.deepEqual(tokensSent(w), []);
+  assert.equal(w.docker().some((c) => / tracker-login| tracker (on|off)$/.test(c)), false, w.docker().join("\n"));
+};
+const NO_PTY = !HAS_PTY && "no python3 pty";
+const NO_JXA = !DARWIN && "osascript is macOS's";
+
+test("easy-tracker-setup T4 E3, E9: with the hub's Jira in this Mac's Claude Code, tracker on asks E3's question; Enter or y hands its token to the Office on standard input only, with the address asked about, and no token is asked for", { skip: NO_PTY || NO_JXA }, async (t) => {
+  const w = await installed(t);
+  claudeCode(w, { other: { type: "http", url: "https://mcp.example.com" }, "my jira": jiraServer(`${JIRA}/`) });
+  for (const yes of ["\n", "y\n", "Y\n"]) {
+    const r = await trackerOn(w, { FAKE_SETUP: jiraSetup() }, [[E3_QUESTION, yes]]);
+    assert.equal(r.code, 0, r.shown);
+    assert.ok(r.shown.endsWith(`${CONNECTED}\n`), r.shown);
+    assert.deepEqual(tokensSent(w), [`${CLAUDE_TOKEN}\n`]);
+    assert.equal(w.docker().at(-1), CONNECT());
+    assert.equal(r.shown.includes(E4_QUESTION) || r.shown.includes(TOKEN_PROMPT), false);
+    assert.deepEqual(opened(w), []);
+    assert.equal(readFileSync(w.log, "utf8").includes(CLAUDE_TOKEN), false, "in no command's arguments");
+    assert.equal(r.shown.includes(CLAUDE_TOKEN), false, "never shown");
+  }
+  const kept = readdirSync(join(w.home, ".pazmo"), { recursive: true, withFileTypes: true }).filter((f) => f.isFile());
+  for (const f of kept) assert.equal(readFileSync(join(f.parentPath, f.name), "utf8").includes(CLAUDE_TOKEN), false, `${f.name} holds no token`);
+});
+
+test("easy-tracker-setup T4 E3, E4, E9: n, an input that ends and Ctrl-C at the question are no: nothing changes and the line says how to turn it on later; an Enter typed before the question showed is no answer", { skip: NO_PTY || NO_JXA }, async (t) => {
+  const w = await installed(t);
+  for (const [servers, question] of [[{ jira: jiraServer(JIRA) }, E3_QUESTION], [{}, E4_QUESTION]]) {
+    claudeCode(w, servers);
+    for (const [answer, code] of [["n\n", 0], ["N\n", 0], ["\x04", 0], ["\x03", 130], ["maybe\n", null]]) {
+      const r = await trackerOn(w, { FAKE_SETUP: jiraSetup() }, code === null ? [[question, answer], [question, "n\n"]] : [[question, answer]]);
+      assert.equal(r.code, code ?? 0, JSON.stringify([answer, r.shown]));
+      assert.ok(r.shown.endsWith(`${LATER}\n`), r.shown);
+      assert.equal(r.shown.split(LATER).length, 2, "said once");
+      changedNone(w);
+      assert.deepEqual(opened(w), []);
+    }
+  }
+  // The Office takes a moment to say what to ask; what was typed meanwhile is dropped.
+  const early = await trackerOn(w, { FAKE_SETUP: jiraSetup() }, [["", "\n\ny\n"], [E4_QUESTION, "n\n"]]);
+  assert.equal(early.code, 0, early.shown);
+  assert.ok(early.shown.endsWith(`${LATER}\n`), early.shown);
+  assert.equal(early.shown.includes(TOKEN_PROMPT), false, early.shown);
+  changedNone(w);
+});
+
+test("easy-tracker-setup T4 E4: without that Jira in Claude Code, tracker on asks E4's question, opens the Jira page that makes a token and takes one token without showing it; no token or Ctrl-C there changes nothing", { skip: NO_PTY }, async (t) => {
+  const w = await installed(t);
+  const steps = [[E4_QUESTION, "\n"], [TOKEN_PROMPT, `${TYPED_TOKEN}\n`]];
+  const r = await trackerOn(w, { FAKE_SETUP: jiraSetup() }, steps);
+  assert.equal(r.code, 0, r.shown);
+  assert.ok(r.shown.endsWith(`${CONNECTED}\n`), r.shown);
+  assert.deepEqual(opened(w), [`open ${TOKEN_PAGE}`]);
+  assert.ok(r.shown.includes(`브라우저에 Jira의 토큰 만드는 화면을 엽니다: ${TOKEN_PAGE}\n`), r.shown);
+  assert.deepEqual(tokensSent(w), [`${TYPED_TOKEN}\n`]);
+  assert.equal(r.shown.includes(TYPED_TOKEN), false, "the token is not shown");
+  assert.equal(readFileSync(w.log, "utf8").includes(TYPED_TOKEN), false, "nor an argument");
+
+  const noBrowser = await trackerOn(w, { FAKE_SETUP: jiraSetup(), FAKE_FAIL: "open" }, steps);
+  assert.equal(noBrowser.code, 0, noBrowser.shown);
+  assert.match(noBrowser.shown, /브라우저를 열지 못했습니다\. 위 주소를 브라우저에서 여세요\./);
+
+  const empty = await trackerOn(w, { FAKE_SETUP: jiraSetup() }, [[E4_QUESTION, "\n"], [TOKEN_PROMPT, "\n"]]);
+  assert.equal(empty.code, 1);
+  assert.ok(empty.shown.endsWith(`토큰을 받지 못해 작업 기록을 켜지 않았습니다.\n${LATER}\n`), empty.shown);
+  changedNone(w);
+  const cut = await trackerOn(w, { FAKE_SETUP: jiraSetup() }, [[E4_QUESTION, "\n"], [TOKEN_PROMPT, "\x03"]]);
+  assert.equal(cut.code, 130);
+  assert.ok(cut.shown.endsWith(`${LATER}\n`), cut.shown);
+  changedNone(w);
+
+  // The token was refused, or the hub's address changed meanwhile: neither turns it on.
+  const refused = await trackerOn(w, { FAKE_SETUP: jiraSetup(), FAKE_CONNECT_EXITS: "3" }, steps);
+  assert.equal(refused.code, 1);
+  assert.ok(refused.shown.endsWith("Jira가 이 토큰을 받지 않아 작업 기록을 켜지 않았습니다. 다시 넣으려면 ~/.pazmo/bin/pazmo-office tracker on 을 실행하세요.\n"), refused.shown);
+  const moved = await trackerOn(w, { FAKE_SETUP: jiraSetup(), FAKE_CONNECT_EXITS: "4" }, steps);
+  assert.equal(moved.code, 4);
+  assert.match(moved.shown, /허브의 트래커 주소가 바뀌어 토큰을 쓰지 않았습니다\. 아무것도 바꾸지 않았습니다\. 다시 실행하세요/);
+
+  // 직접 입력: 트래커 in place of Jira, no page opened, no address to hold the token to.
+  const direct = await trackerOn(w, { FAKE_SETUP: "state=open\nswitch=off" }, [["트래커에 내 작업 기록을 남길까요? [Y/n]", "\n"], ["트래커 토큰을 붙여 넣고 Enter를 누르세요(화면에 보이지 않습니다): ", `${TYPED_TOKEN}\n`]]);
+  assert.equal(direct.code, 0, direct.shown);
+  assert.deepEqual(opened(w), []);
+  assert.equal(w.docker().at(-1), CONNECT(null));
+});
+
+test("easy-tracker-setup T4 E8: a Claude Code token Jira does not take is said so, and the token is asked for as in E4 without another question", { skip: NO_PTY || NO_JXA }, async (t) => {
+  const w = await installed(t);
+  claudeCode(w, { jira: jiraServer(JIRA) });
+  const r = await trackerOn(w, { FAKE_SETUP: jiraSetup(), FAKE_CONNECT_EXITS: "3 0" }, [[E3_QUESTION, "\n"], [TOKEN_PROMPT, `${TYPED_TOKEN}\n`]]);
+  assert.equal(r.code, 0, r.shown);
+  assert.match(r.shown, /Jira가 Claude Code에 저장된 토큰을 받지 않습니다\. 토큰을 새로 넣으세요\.\n브라우저에 Jira의 토큰 만드는 화면을 엽니다/);
+  assert.equal(r.shown.includes(E4_QUESTION), false);
+  assert.deepEqual(tokensSent(w), [`${CLAUDE_TOKEN}\n`, `${TYPED_TOKEN}\n`]);
+  assert.ok(r.shown.endsWith(`${CONNECTED}\n`), r.shown);
+  assert.equal([CLAUDE_TOKEN, TYPED_TOKEN].some((x) => r.shown.includes(x)), false);
+});
+
+test("easy-tracker-setup T4 E3, E8, H1: Claude Code's Jira counts only at the hub's address, whatever its case, port or last slash, in the user's own settings and with a real token; tracker on --check says which without the token", { skip: NO_JXA }, async (t) => {
+  const w = await installed(t);
+  const check = async (address = JIRA) => {
+    const r = await command(w, ["tracker", "on", "--check"], { ...ON, FAKE_SETUP: jiraSetup(address) });
+    assert.equal(r.code, 0, r.text);
+    assert.equal(r.text.includes(CLAUDE_TOKEN), false);
+    changedNone(w);
+    return r.stdout;
+  };
+  const ask = (address) => `next=ask\nsay=이 Mac의 Claude Code에 Jira(${address.slice(8)})가 이미 연결돼 있습니다. 이 연결로 내 작업 기록을 켤까요?\nrun=~/.pazmo/bin/pazmo-office tracker on --from-claude ${address}\n`;
+  const terminalOnly = "next=terminal\nrun=~/.pazmo/bin/pazmo-office tracker on\n";
+  assert.equal(await check(), terminalOnly, "no ~/.claude.json");
+  writeFileSync(join(w.home, ".claude.json"), '{"mcpServers": {"jira": {"env": {"JIRA_PERSONAL_TOKEN"');
+  assert.equal(await check(), terminalOnly, "a file it cannot read");
+  for (const [url, address] of [
+    [JIRA, JIRA],
+    [`${JIRA}/`, JIRA],
+    ["HTTPS://Jira.Example.COM:443//", JIRA],
+    [`${JIRA}:8443/jira/`, `${JIRA}:8443/jira`],
+  ]) {
+    claudeCode(w, { "내 Jira": jiraServer(url) });
+    assert.equal(await check(address), ask(address), url);
+  }
+  for (const url of ["http://jira.example.com", "https://jira.example.com.evil.example", "https://jira2.example.com", `${JIRA}/jira`, `${JIRA}:8443`, "https://jira.example.com@evil.example", "https://me@jira.example.com", `${JIRA}?x=1`, "${JIRA_URL}", "", 7]) {
+    claudeCode(w, { jira: jiraServer(url) });
+    assert.equal(await check(), terminalOnly, String(url));
+  }
+  for (const token of ["", "${JIRA_PERSONAL_TOKEN}", "short", "two words 123", null]) {
+    claudeCode(w, { jira: jiraServer(JIRA, token) });
+    assert.equal(await check(), terminalOnly, String(token));
+  }
+  claudeCode(w, {}, { jira: jiraServer(JIRA) });
+  assert.equal(await check(), terminalOnly, "a project's own server");
+  // The first with a token is the one, past another Jira and one without a token.
+  claudeCode(w, { a: jiraServer("https://other.example.com", "other-jira-token-000"), b: jiraServer(JIRA, "${T}"), c: jiraServer(JIRA) });
+  assert.equal(await check(), ask(JIRA));
+});
+
+test("easy-tracker-setup T4 E5, E9: tracker on --from-claude, after a yes in the conversation, turns it on without a terminal and asks nothing; another address, no such connection or a refused token is a refusal that says what to do", { skip: NO_JXA }, async (t) => {
+  const w = await installed(t);
+  claudeCode(w, { jira: jiraServer(JIRA) });
+  const go = (env = {}, address = JIRA) => {
+    forgetTokens(w);
+    return command(w, ["tracker", "on", "--from-claude", address], { ...ON, FAKE_SETUP: jiraSetup(), FAKE_EXEC_OUT: CONNECTED, ...env });
+  };
+  const ok = await go();
+  assert.deepEqual([ok.code, ok.stdout, ok.stderr], [0, `${CONNECTED}\n`, ""]);
+  assert.deepEqual(tokensSent(w), [`${CLAUDE_TOKEN}\n`]);
+  assert.equal(w.docker().at(-1), CONNECT());
+  assert.equal(readFileSync(w.log, "utf8").includes(CLAUDE_TOKEN), false);
+
+  const refusal = (r) => [r.code, JSON.parse(r.stderr.trim()).code];
+  const elsewhere = "https://jira2.example.com";
+  claudeCode(w, { jira: jiraServer(JIRA), two: jiraServer(elsewhere) });
+  assert.deepEqual(refusal(await go({ FAKE_SETUP: jiraSetup(elsewhere) })), [1, "TRACKER_ADDRESS_CHANGED"], "the yes was to another address");
+  assert.deepEqual(tokensSent(w), []);
+  assert.deepEqual(refusal(await go({ FAKE_CONNECT_EXITS: "4" })), [1, "TRACKER_ADDRESS_CHANGED"], "changed while the token went");
+  const refused = await go({ FAKE_CONNECT_EXITS: "3" });
+  assert.deepEqual(refusal(refused), [1, "TRACKER_TOKEN_REFUSED"]);
+  assert.match(refused.stderr, /Mac 터미널에서 ~\/\.pazmo\/bin\/pazmo-office tracker on 을 실행해 토큰을 새로 넣으세요/);
+  claudeCode(w, {});
+  assert.deepEqual(refusal(await go()), [1, "TRACKER_CLAUDE_NONE"]);
+  assert.deepEqual(tokensSent(w), []);
+  assert.deepEqual(opened(w), []);
+  assert.deepEqual(refusal(await go({ FAKE_STATES: "pazmo-office=false" })), [1, "OFFICE_OFF"]);
+});
+
+test("easy-tracker-setup T4 E5, E8: with nothing to ask, tracker on turns the switch alone, at a terminal too, and --check says that or how it stands; without a terminal tracker on never asks", async (t) => {
+  const w = await installed(t);
+  const INSPECT = "docker container inspect --format {{.State.Running}} pazmo-office";
+  const SETUP = "docker exec pazmo-office pazmo-office container tracker setup";
+  const SWITCH = "docker exec pazmo-office pazmo-office container tracker on";
+  const check = async (FAKE_SETUP) => (await command(w, ["tracker", "on", "--check"], { ...ON, FAKE_SETUP })).stdout;
+  assert.equal(await check("state=connected\nswitch=on\nrow=작업 기록 연결됨: qa-admin"), "next=done\nsay=작업 기록 연결됨: qa-admin\n");
+  assert.equal(await check("state=waiting\nswitch=on"), "next=done\n");
+  for (const state of ["state=connected\nswitch=off\nrow=작업 기록 연결됨: qa-admin", "state=none\nswitch=off"]) assert.equal(await check(state), "next=on\nrun=~/.pazmo/bin/pazmo-office tracker on\n");
+  const old = await command(w, ["tracker", "on", "--check"], ON);
+  assert.equal(old.code, 1, "an Office that cannot say");
+  assert.match(old.stderr, /"code":"ARGUMENT"/);
+
+  const piped = await command(w, ["tracker", "on"], { ...ON, FAKE_SETUP: jiraSetup(), FAKE_EXEC_OUT: "작업 기록을 켰습니다." });
+  assert.deepEqual([piped.code, piped.stdout], [0, "작업 기록을 켰습니다.\n"]);
+  assert.deepEqual(w.docker(), [INSPECT, SWITCH]);
+  for (const args of [["--check", "x"], ["--from-claude"], ["--from-claude", JIRA, "x"], ["--yes"], ["--after-install", "x"]]) assert.equal((await command(w, ["tracker", "on", ...args], ON)).code, 2, args.join(" "));
+  if (!HAS_PTY) return;
+  for (const FAKE_SETUP of ["state=connected\nswitch=off\nrow=x", "state=none\nswitch=off", "state=waiting\nswitch=on", ""]) {
+    const r = await trackerOn(w, { FAKE_SETUP, FAKE_EXEC_OUT: "작업 기록을 켰습니다." }, []);
+    assert.deepEqual([r.code, r.shown], [0, "작업 기록을 켰습니다.\n"], FAKE_SETUP);
+    assert.deepEqual(w.docker(), [INSPECT, SETUP, INSPECT, SWITCH]);
+  }
+});
+
+test("easy-tracker-setup T4 E3, E4, E8: the install line, as pasted, asks once it is done: its record says done before the question, and no answer, not Ctrl-C nor a closed window either, makes it a failure", { skip: NO_PTY }, async (t) => {
+  const pasted = (w, env, steps) => {
+    writeFileSync(join(w.root, "install.sh"), script());
+    return atTerminal(w, ["/bin/sh", "-c", `cat '${join(w.root, "install.sh")}' | sh`], { ...READY, FAKE_STATUS_SEEN: "1", FAKE_SETUP: jiraSetup(), FAKE_EXEC_OUT: CONNECTED, ...env }, steps);
+  };
+  const done = (w) => assert.deepEqual(told(readStatus(w)), { state: "done", step: "", passed: STEPS, reason: undefined, fix: undefined });
+  const w = world(t);
+  if (DARWIN) {
+    claudeCode(w, { jira: jiraServer(JIRA) });
+    const yes = await pasted(w, {}, [[E3_QUESTION, "\n"]]);
+    assert.equal(yes.code, 0, yes.shown);
+    assert.ok(yes.shown.endsWith(`${CONNECTED}\n`), yes.shown);
+    assert.ok(yes.shown.indexOf("==> 내 Mac 연결") < yes.shown.indexOf(E3_QUESTION));
+    assert.deepEqual(tokensSent(w), [`${CLAUDE_TOKEN}\n`]);
+    const asked = statusSeen(w).filter((x) => x.call.includes(" container tracker"));
+    assert.deepEqual(asked.map((x) => [x.call, x.status.state]), [["docker exec pazmo-office pazmo-office container tracker setup", "done"], [CONNECT(), "done"]]);
+    assert.equal(readFileSync(statusFile(w), "utf8").includes(CLAUDE_TOKEN), false);
+    done(w);
+    rmSync(join(w.home, ".claude.json"));
+  }
+  for (const [steps, env = {}] of [
+    [[[E4_QUESTION, "n\n"]]],
+    [[[E4_QUESTION, "\x04"]]],
+    [[[E4_QUESTION, "\x03"]]],
+    [[[E4_QUESTION, "\n"], [TOKEN_PROMPT, "\x03"]]],
+    [[[E4_QUESTION, "\n"], [TOKEN_PROMPT, `${TYPED_TOKEN}\n`]], { FAKE_CONNECT_EXITS: "1" }],
+  ]) {
+    const r = await pasted(w, env, steps);
+    assert.equal(r.code, 0, JSON.stringify([steps, r.shown]));
+    if (!env.FAKE_CONNECT_EXITS) {
+      assert.ok(r.shown.endsWith(`${LATER}\n`), r.shown);
+      changedNone(w);
+    }
+    done(w);
+  }
+  if (SH_TRAPS_SIGNALS) {
+    await pasted(w, {}, [[E4_QUESTION, null]]);
+    changedNone(w);
+    done(w);
+  }
+
+  // E8: connected already, no tracker, one it still checks, a hub that cannot say: no question and not a word.
+  const plain = await pasted(w, { FAKE_SETUP: "" }, []);
+  for (const FAKE_SETUP of ["state=connected\nswitch=off\nrow=작업 기록 연결됨: qa-admin", "state=none\nswitch=off", "state=waiting\nswitch=on"]) {
+    const r = await pasted(w, { FAKE_SETUP }, []);
+    assert.deepEqual([r.code, r.shown], [0, plain.shown], FAKE_SETUP);
+    changedNone(w);
+    done(w);
+  }
+  // No terminal: the hub's tracker is not even looked at.
+  writeFileSync(w.log, "");
+  const none = await w.run(script(), { env: { ...READY, FAKE_SETUP: jiraSetup() } });
+  assert.equal(none.code, 0, none.text);
+  assert.equal(w.docker().some((c) => c.includes(" container tracker")), false);
+  assert.equal(none.text.includes("[Y/n]"), false);
+  done(w);
 });
 
 // ---- mac-command-follows-hub: the start script goes on looking until the logout ----

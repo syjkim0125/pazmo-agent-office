@@ -10,11 +10,14 @@ import type { MacClient, MacLinkFile, TrackerRecordsView } from "./mac.ts";
  * `on` and `off` turn the member's own switch, the same one as the 작업 기록 연동 page's 내 설정; `status` says it;
  * `guide` prints a project's 기록 안내 글 (every project's without --project), read only. The lines are what the person
  * (or their claude, word for word) reads; the first line of `on` is E2's `작업 기록을 켰습니다.`. No token is read,
- * asked for or printed here: it goes in only with `tracker login`, in the Mac's own terminal.
+ * asked for or printed here: it goes in only with `tracker login` and `tracker on`, from the Mac.
+ *
+ * easy-tracker-setup T4 (E3~E5, E8): `setup` is for the Mac's own command, not a person: what `tracker on` and the install
+ * line need to know before they ask, as `name=value` lines (`setupLines`). It changes nothing.
  */
 
-export type TrackerSwitchAction = "on" | "off" | "status" | "guide";
-export const TRACKER_SWITCH_ACTIONS: readonly string[] = ["on", "off", "status", "guide"];
+export type TrackerSwitchAction = "on" | "off" | "status" | "guide" | "setup";
+export const TRACKER_SWITCH_ACTIONS: readonly string[] = ["on", "off", "status", "guide", "setup"];
 
 /** E2: what the person hears once the switch is on, and once it is off. */
 export const TRACKER_TURNED_ON = "작업 기록을 켰습니다.";
@@ -29,6 +32,8 @@ const NO_GUIDE = "기록 안내 글이 없습니다. 이 프로젝트의 일은 
 export type TrackerSwitchDeps = {
   link: () => MacLinkFile | null;
   client: (file: MacLinkFile) => Pick<MacClient, "trackerRecords" | "setTrackerRecords">;
+  /** Whether this Office holds a tracker token, for `setup`; it is not read out. */
+  tokenInPlace?: () => boolean;
 };
 
 const statusOf = (error: unknown) =>
@@ -80,6 +85,25 @@ function switchLines(action: "on" | "off" | "status", view: TrackerRecordsView):
   return lines;
 }
 
+/**
+ * What the Mac's command reads before it asks (src/hub/installer.ts `tracker_told`). `state` is
+ * - `none`: the Hub has no tracker; `connected`: the member's token works (작업 기록 연결됨);
+ * - `waiting`: the switch is on and this Office holds a token that nobody could check yet (the tracker did not answer):
+ *   the Office checks it by itself, so there is nothing to ask;
+ * - `open`: there is something to ask. Then, for a tracker the Hub picked by name, its `label`, its `address`, that
+ *   address as the question shows it (`host`) and the page where a person makes a token (`page`).
+ * Each value is one line without a control character (`parseConnection`, `parseRow`).
+ */
+function setupLines(view: TrackerRecordsView, tokenInPlace: boolean): string[] {
+  const on = `switch=${view.recordsOn ? "on" : "off"}`;
+  if (!view.server) return ["state=none", on];
+  if (view.tracker?.state === "pass") return ["state=connected", on, `row=${view.tracker.text}`];
+  // The row of a token the tracker refused, or of none, says the command that puts one in.
+  if (view.recordsOn && tokenInPlace && !view.tracker?.command) return ["state=waiting", on];
+  const c = view.connection;
+  return ["state=open", on, ...(c ? [`label=${c.label}`, `address=${c.address}`, `host=${c.address.replace(/^https:\/\//, "")}`, `page=${c.tokenPage}`] : [])];
+}
+
 /** The projects' 기록 안내 글, or the one `project` names (by id, then by its one exact name). */
 function guideLines(view: TrackerRecordsView, project: string | undefined): string[] {
   const names = view.projects.map((p) => p.name).join(", ");
@@ -125,6 +149,7 @@ export async function trackerSwitch(action: TrackerSwitchAction, o: { project?: 
   } catch (error) {
     throw hubFailure(error, file.hub, changing);
   }
+  if (action === "setup") return setupLines(view, d.tokenInPlace?.() ?? false);
   return action === "guide" ? guideLines(view, o.project) : switchLines(action, view);
 }
 

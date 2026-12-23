@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fail, noSymlinks, OfficeError } from "../cli/project.ts";
 import { HUB_MAC_PROTOCOL } from "../hub/protocol.ts";
 import type { SetupRow } from "../hub/setup.ts";
-import { TRACKER_PROJECT_KEY, type KitRecordServer, type TrackerProjectCheck, type TrackerProjectReport } from "../hub/tracker-protocol.ts";
+import { TRACKER_PROJECT_KEY, type KitRecordServer, type TrackerConnection, type TrackerProjectCheck, type TrackerProjectReport } from "../hub/tracker-protocol.ts";
 import type { MacRepo, MacState } from "../hub/store.ts";
 import { hubCall, printable } from "../runtime/hub-link.ts";
 import { COMMIT } from "./office-version.ts";
@@ -325,9 +325,23 @@ export type TrackerRecordsView = {
   recordsOn: boolean;
   server: boolean;
   tracker: SetupRow | null;
+  /** easy-tracker-setup E3, E4: the tracker picked by name; null for 직접 입력, none, or a Hub from before it. */
+  connection: TrackerConnection | null;
   projects: { id: string; name: string; guide: string | null }[];
 };
 const guideText = (text: string) => text.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, " ");
+/**
+ * The connection's values go to the Mac's sh and its browser, so each is a plain one: a short name, an https address as
+ * the Hub stores it and a page under it. Anything else counts as none (the Mac then asks without a page).
+ */
+function parseConnection(v: unknown): TrackerConnection | null {
+  if (!isObject(v) || !isStr(v.label) || !isStr(v.address) || !isStr(v.tokenPage)) return null;
+  const { label, address, tokenPage } = v;
+  const url = /^https:\/\/(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])(?::\d{1,5})?(?:\/[A-Za-z0-9._~-]+)*$/;
+  return /^[\p{L}\p{N}]+(?: [\p{L}\p{N}]+)*$/u.test(label) && label.length <= 30 && address.length <= 300 && url.test(address) && tokenPage.length <= 600 && tokenPage.startsWith(`${address}/`) && /^[A-Za-z0-9._~:/?&=%[\]-]+$/.test(tokenPage)
+    ? { label, address, tokenPage }
+    : null;
+}
 function parseTrackerRecords(reply: unknown): TrackerRecordsView {
   if (!isObject(reply) || typeof reply.recordsOn !== "boolean" || typeof reply.server !== "boolean" || !Array.isArray(reply.projects))
     return badResponse();
@@ -337,7 +351,7 @@ function parseTrackerRecords(reply: unknown): TrackerRecordsView {
       ? { id: p.id, name: printable(p.name), guide: p.guide === null ? null : guideText(p.guide) }
       : badResponse(),
   );
-  return { recordsOn: reply.recordsOn, server: reply.server, tracker, projects };
+  return { recordsOn: reply.recordsOn, server: reply.server, tracker, connection: parseConnection(reply.connection), projects };
 }
 
 /** The Mac routes a connected Mac uses, under its Mac token. Hub errors pass through with their `status` and `code`. */

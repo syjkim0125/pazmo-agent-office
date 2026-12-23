@@ -67,7 +67,7 @@ export function macApi(
     beat?: () => void;
     /** tracker-records-kit-plans T5: the Hub's 작업 기록 settings (the server an Office checks a token on, the token
      * states). Absent: the tracker routes are 404, as on a hub from before them, and /api/mac/setup has no tracker row. */
-    tracker?: Pick<TrackerSettings, "team" | "officeSettings" | "projectChecks" | "setProjectCheck" | "token" | "setTokenState" | "forgetToken" | "recordsOn" | "setRecords" | "guides">;
+    tracker?: Pick<TrackerSettings, "team" | "officeSettings" | "projectChecks" | "setProjectCheck" | "token" | "setTokenState" | "forgetToken" | "recordsOn" | "setRecords" | "guides" | "connection">;
     /** tracker-records-kit-plans T9: the Hub's projects (id and name), each with its 기록 안내 글 on
      * `/api/mac/tracker-records`. Absent: none are listed. */
     projects?: (member: Member) => { id: string; name: string }[];
@@ -164,10 +164,13 @@ export function macApi(
       const view = (m: NonNullable<typeof mac>) => {
         const server = tracker.team().kind !== null;
         const guides = tracker.guides();
+        // easy-tracker-setup E3, E4: with the picked tracker's name, address and token page. An Office from before reads past it.
+        const connection = tracker.connection();
         return {
           recordsOn: tracker.recordsOn(m.member.id),
           server,
           ...(server ? { tracker: trackerRow(tracker.token(m.member.id), store.macSetup(m, o.install?.() ?? null).rows) } : {}),
+          ...(connection ? { connection } : {}),
           projects: (o.projects?.(m.member) ?? []).map((p) => ({ id: p.id, name: p.name, guide: guides.get(p.id)?.guide ?? null })),
         };
       };

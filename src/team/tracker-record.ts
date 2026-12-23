@@ -79,7 +79,7 @@ export type TrackerRecordResult =
       /** plan_started: the Story's key (the existing issue's for E6) and each share's Task. */
       story?: string;
       tasks?: { shareId: string; key: string }[];
-      /** whoami: the tracker's id of the token's user. */
+      /** whoami: the tracker's id of the token's user, the login name in Jira. */
       user?: string;
       /** project_check: the project's name, taken from the tracker's own result and made one plain line. */
       projectName?: string;
@@ -277,7 +277,7 @@ ${tasks}`;
 export function trackerPrompt(event: TrackerEvent, guide: string | null): string {
   const head = `You record one event of Pazmo Office's work in the team's tracker. Use only the tracker tools you have (mcp__${TRACKER_SERVER}__*). This run is not interactive: ask nothing, do nothing else.`;
   if (event.kind === "whoami")
-    return `${head}\n\nThis is a token check: call the tracker's tool that tells who the token belongs to (whoami or the like) and nothing else. Answer with its user id as "user". If the tracker refuses the token itself (unauthorized, 401, 403, an invalid or expired token), answer ok false and add "token": "refused" to that answer; for any other failure (no answer, a timeout, a server error) answer ok false without "token".\n\n${ANSWER}\n`;
+    return `${head}\n\nThis is a token check: call the tracker's tool that tells who the token belongs to (whoami or the like) and nothing else. Answer with its user id as "user": the one the person logs in with where the tracker shows it (in Jira the profile's "name", not its "key" such as JIRAUSER10100). If the tracker refuses the token itself (unauthorized, 401, 403, an invalid or expired token), answer ok false and add "token": "refused" to that answer; for any other failure (no answer, a timeout, a server error) answer ok false without "token".\n\n${ANSWER}\n`;
   if (event.kind === "project_check")
     return `${head}
 
@@ -634,18 +634,15 @@ function readable(reason: string, token: string | null, max = REASON_MAX): strin
 
 const unchecked = (what: string) => stop("ANSWER_INVALID", `기록용 claude의 답을 확인할 수 없습니다(${what}). Office가 다시 시도합니다.`);
 
-/**
- * E11: the name of the project `projectKey` in what the tracker's tools returned: an object with that key and a name (a
- * project, also inside an issue), read as data, so no text an issue or a project holds passes for it.
- */
-function projectNameIn(results: string[], projectKey: string): string | null {
+/** What `pick` first takes of the objects in the tracker's tool results, read as data, never as text. */
+function pickIn(results: string[], pick: (o: Record<string, unknown>) => string | null): string | null {
   const find = (v: unknown): string | null => {
     if (!v || typeof v !== "object") return null;
-    const o = v as Record<string, unknown>;
-    if (typeof o.key === "string" && o.key.toUpperCase() === projectKey.toUpperCase() && typeof o.name === "string") return o.name;
-    for (const x of Object.values(o)) {
-      const name = find(x);
-      if (name !== null) return name;
+    const own = pick(v as Record<string, unknown>);
+    if (own !== null) return own;
+    for (const x of Object.values(v)) {
+      const inner = find(x);
+      if (inner !== null) return inner;
     }
     return null;
   };
@@ -654,13 +651,29 @@ function projectNameIn(results: string[], projectKey: string): string | null {
       let v = JSON.parse(r);
       // A server's structured answer may come as {"result": "<the same text>"}.
       if (typeof v?.result === "string") v = JSON.parse(v.result);
-      const name = find(v);
-      if (name !== null) return name;
+      const found = find(v);
+      if (found !== null) return found;
     } catch {
-      // not JSON: no project in it
+      // not JSON: nothing in it
     }
   return null;
 }
+/**
+ * E11: the name of the project `projectKey` in what the tracker's tools returned: an object with that key and a name (a
+ * project, also inside an issue), so no text an issue or a project holds passes for it.
+ */
+const projectNameIn = (results: string[], projectKey: string): string | null =>
+  pickIn(results, (o) => (typeof o.key === "string" && o.key.toUpperCase() === projectKey.toUpperCase() && typeof o.name === "string" ? o.name : null));
+/**
+ * easy-tracker-setup E3: the login name of the user claude named, where the tracker shows a user as Jira does: a `key`
+ * (JIRAUSER10100 for people made since Jira 8), a `name` (the login name) and a display name. The person reads this as
+ * 작업 기록 연결됨: <내 아이디>. Any other shape of user is left as claude named it.
+ */
+const loginNameIn = (results: string[], user: string): string | null =>
+  pickIn(results, (o) => {
+    const shown = o.display_name ?? o.displayName;
+    return typeof o.key === "string" && typeof shown === "string" && key(o.name) && [o.key, o.name, shown, o.email, o.emailAddress].includes(user) ? (o.name as string) : null;
+  });
 /**
  * E11: whether an error of the tracker says that the field project has no value `projectKey`, as Jira refuses such a search
  * ("The value 'ABC' does not exist for the field 'project'."); its other languages quote the same two words. A tracker
@@ -719,9 +732,10 @@ export function checkAnswer(event: TrackerEvent, t: Transcript, token: string | 
   const out: Extract<TrackerRecordResult, { kind: "done" }> = { kind: "done", issues: [], skipped };
   switch (event.kind) {
     case "whoami": {
-      if (!key(a.user) || !seen(a.user as string)) return unchecked("user");
-      if (token && (a.user as string).includes(token)) return unchecked("user");
-      return { ...out, user: a.user as string };
+      const user = typeof a.user === "string" ? (loginNameIn(t.results, a.user) ?? a.user) : null;
+      if (!user || !key(user) || !seen(user)) return unchecked("user");
+      if (token && user.includes(token)) return unchecked("user");
+      return { ...out, user };
     }
     case "plan_started": {
       if (event.existingIssue) given.add(event.existingIssue);

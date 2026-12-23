@@ -18,6 +18,8 @@ export type TrackerPreset = {
   image: string;
   /** The environment variable the server reads the person's token from. */
   tokenName: string;
+  /** The address a server with these settings sends the person's token to, or null when they name none. */
+  addressIn(settings: { name: string; value: string }[]): string | null;
   /** The server's settings for the tracker at `base`. */
   settings(base: string): { name: string; value: string }[];
   /** The 이슈 주소, with `{key}` where the issue key goes. */
@@ -183,6 +185,7 @@ export const TRACKER_PRESETS: Record<TrackerPresetId, TrackerPreset> = {
     // mcp-atlassian 0.24.10
     image: "ghcr.io/sooperset/mcp-atlassian@sha256:e8e3f1be949fca69f41727fda254fe6ec62ff0793987b0a31af93be00a255e23",
     tokenName: "JIRA_PERSONAL_TOKEN",
+    addressIn: (settings) => settings.find((s) => s.name === "JIRA_URL")?.value ?? null,
     settings: (base) => jiraSettings(base, JIRA_TOOLS),
     issueUrl: (base) => `${base}/browse/{key}`,
     tokenPage: (base) => `${base}/secure/ViewProfile.jspa?selectedTab=com.atlassian.pats.pats-plugin:jira-user-personal-access-tokens`,
