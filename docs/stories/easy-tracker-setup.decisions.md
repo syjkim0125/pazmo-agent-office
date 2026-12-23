@@ -182,14 +182,21 @@ D21. The Jira guide says that 덧붙일 규칙 were added by the project's peopl
 
 ## Flags
 
-F1. With Jira picked but no address yet, `tracker status` and `tracker on` on a Mac still say "트래커 MCP 서버가 비어 있어…", while the page says "Jira 주소가 비어 있어…"   Status: open
+F1. With Jira picked but no address yet, `tracker status` and `tracker on` on a Mac still say "트래커 MCP 서버가 비어 있어…", while the page says "Jira 주소가 비어 있어…"   Status: answered
 - Options: (a) leave it, since the plan keeps `tracker status` Unchanged and the install prompt looks for those words; (b) change the sentence, the prompt and its test together
 - Blocks: nothing (for the final review)
+- Answer (JongKun Kim, 2026-12-23): (b) change them together: E14
 
-F2. When the admin changes the Jira address on the Hub, each connected member's Office checks its stored token at the new address by itself, also one copied from Claude Code after a yes to the old address; nobody is asked   Status: open
+F2. When the admin changes the Jira address on the Hub, each connected member's Office checks its stored token at the new address by itself, also one copied from Claude Code after a yes to the old address; nobody is asked   Status: answered
 - Options: (a) leave it, as it was before this work: only an admin changes the address; (b) keep the agreed address with the token and ask again (`tracker on`) after a change; until each member answers, their records stop
 - Blocks: nothing (for the final review)
+- Answer (JongKun Kim, 2026-12-23): (b) keep the agreed address with the token and ask again: E12
 
-F3. Whoever may set a project's key also writes rules that another member's recording claude reads with that member's token. With the words before D21 a rule made it copy another issue's title into `skipped` (2 of 2 tries on the fake Jira; `reason`, which the plan page shows, 0 of 2); with D21 0 of 4. It is held by words, not by code   Status: open
+F3. Whoever may set a project's key also writes rules that another member's recording claude reads with that member's token. With the words before D21 a rule made it copy another issue's title into `skipped` (2 of 2 tries on the fake Jira; `reason`, which the plan page shows, 0 of 2); with D21 0 of 4. It is held by words, not by code   Status: answered
 - Options: (a) leave it at D21; (b) also never show the model's own sentence as the reason of a failed Jira record (fixed sentences only; the plan page then says less of why); (c) an admin approves each project's key and rules, which changes H2
 - Blocks: nothing (for the final review)
+- Answer (JongKun Kim, 2026-12-23): (a) leave it at D21
+
+F4. `tracker login` alone while Jira is down leaves the Hub at the old token's state ("none" or "refused"), so records started meanwhile are skipped (final review, 4)   Status: answered
+- Options: (a) leave it, as before this work; (b) the same as `tracker on` (D20)
+- Answer (JongKun Kim, 2026-12-23): (b): E13
