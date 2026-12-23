@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -u
-# QA checks for docs/stories/easy-tracker-setup.md (E1 to E11). bash qa/easy-tracker-setup.run.sh starts the Hub, makes
+# QA checks for docs/stories/easy-tracker-setup.md (E1 to E14). bash qa/easy-tracker-setup.run.sh starts the Hub, makes
 # the test data and runs these. Alone: BASE_URL=http://127.0.0.1:<Hub> QA_STATE=<its state folder>
 #   bash qa/easy-tracker-setup.sh [fresh | mac | talk | vm | model-full | model-without]
-#   fresh: E1 on a Hub nobody has set. mac: E3, E4, E8, E9 and the commands behind E5 and E10 on test Macs (QA_STATE
+#   fresh: E1 on a Hub nobody has set. mac: E3, E4, E8, E9, E12 to E14 and the commands behind E5 and E10 on test Macs (QA_STATE
 #   is the run script's mac folder; no browser). talk: E5 and E10 as conversations with the real claude on such Macs. vm: E3 and E9 on a real Office VM. model-*: E6 (and E11 on model-full), while the run script's --model has the two
 #   Offices running with the real claude on a fake Jira (jira.json and jira-calls.jsonl are what it holds and was asked).
 # QA_STATE holds session.<member>, proxy.<member> (the port that signs a browser in as them), state.json and before.json
@@ -17,7 +17,7 @@ W=$(mktemp -d) || exit 1
 CHROME_PID=""
 cleanup() { if [ -n "$CHROME_PID" ]; then kill "$CHROME_PID" 2>/dev/null; wait "$CHROME_PID" 2>/dev/null; sleep 0.5; fi; rm -rf "${W:?}"; }
 trap cleanup EXIT
-# ---- mac: E3, E4, E8, E9, and the commands behind E5 and E10, on the Mac side (the run script's --mac made the Hubs, the test data and the stand-ins).
+# ---- mac: E3, E4, E8, E9, E12 to E14, and the commands behind E5 and E10, on the Mac side (the run script's --mac made the Hubs, the test data and the stand-ins).
 # ---- talk: E5 and E10 as conversations with the real claude (its --talk).
 # ---- vm: E3 and E9 once more on a real Office VM and Office container (its --vm).
 if [ "${1:-}" = mac ] || [ "${1:-}" = talk ] || [ "${1:-}" = vm ]; then
@@ -49,7 +49,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, wri
 import { isDeepStrictEqual } from "node:util";
 import { join } from "node:path";
 const [terminalPy, mode] = process.argv.slice(2);
-const { QA_ROOT: ROOT, QA_MAC: M, QA_NODE: NODE, QA_COMMIT: COMMIT } = process.env;
+const { QA_ROOT: ROOT, QA_OLD: OLD, QA_MAC: M, QA_NODE: NODE, QA_COMMIT: COMMIT } = process.env;
 const c = await import(join(ROOT, "scripts/qa-hub-client.mjs"));
 const { readMacLink } = await import(join(ROOT, "src/team/mac.ts"));
 let failed = 0;
@@ -67,7 +67,7 @@ function check(id, ok, what, got) {
 }
 const same = (id, got, want, what) => check(id, isDeepStrictEqual(got, want), what, got);
 
-const HUBS = Object.fromEntries(["jira", "none"].filter((h) => existsSync(join(M, h))).map((h) => [h, {
+const HUBS = Object.fromEntries(["jira", "none", "change"].filter((h) => existsSync(join(M, h))).map((h) => [h, {
   dir: join(M, h), front: read(join(M, h, "front.port")).trim(),
   t: c.hubTarget({ hub: "https://hub.example.test", via: `http://127.0.0.1:${read(join(M, h, "port")).trim()}` }),
   S: JSON.parse(read(join(M, h, "state/state.json"))),
@@ -78,6 +78,7 @@ const form = async (h, who, path, from, fields) => {
   const csrf = /name="csrf" value="([^"]+)"/.exec(await page(h, who, from))?.[1];
   const a = await c.hubRequest(h.t, "POST", path, { cookie: h.S.session[who], body: new URLSearchParams([["csrf", csrf], ...fields]) });
   if (a.status >= 400) throw new Error(`POST ${path} as ${who} answered ${a.status}`);
+  return a;
 };
 /** The member's own switch, as the 작업 기록 연동 page shows it. */
 const switchOf = async (m) => /작업 기록 (켜짐|꺼짐)/.exec((await page(m.hub, m.who, "/tracker")).replace(/<[^>]+>/g, ""))?.[0] ?? "no switch on the page";
@@ -93,6 +94,16 @@ const LINKED = (who) => `작업 기록 연결됨: qa-${who}`;
 /** What `tracker on --check` gives a claude to ask: Q3 without the terminal's [Y/n]. */
 const ASK = Q3.replace(" [Y/n]", "");
 const TERMINAL = "~/.pazmo/bin/pazmo-office tracker on";
+// E12: the address the admin moves the Hub to, and what the member reads then.
+const NEXT = "https://jira2.example.com";
+const AT_NEXT = (text) => text.replace("jira.example.com", "jira2.example.com");
+const MOVED = "허브의 트래커 주소가 바뀌었습니다. 이어서 기록하려면 터미널에서 ~/.pazmo/bin/pazmo-office tracker on 을 실행하세요.";
+const LOOKING = "Office가 트래커 토큰을 확인하는 중입니다.";
+/** The 작업 기록 연결됨 row of the setup check on /mac, as the member reads it. */
+const rowOf = async (m) => {
+  const li = (await page(m.hub, m.who, "/mac")).split("<li>").find((x) => x.includes("<b>작업 기록 연결됨</b>")) ?? "";
+  return decode((/<\/p><p>([\s\S]*?)<\/p>/.exec(li)?.[1] ?? "no row").replace(/<[^>]+>/g, ""));
+};
 const LAST_STEP = "==> 내 Mac 연결";
 const STEPS = ["필요한 프로그램 설치", "Office 준비", "Claude 로그인", "GitHub 로그인", "내 Mac 연결"];
 
@@ -212,7 +223,7 @@ const watch = (async () => {
 })();
 spawn("/bin/sh", ["-c", "sleep 1; :", DECOY], { stdio: "ignore" });
 
-const J = HUBS.jira, N = HUBS.none;
+const J = HUBS.jira, N = HUBS.none, C = HUBS.change;
 // Each token whole, its last 24 characters and in base64.
 const forms = Object.entries(TOKENS).flatMap(([w, v]) => [[w, v], [`${w} (part)`, v.slice(-24)], [`${w} (base64)`, Buffer.from(v).toString("base64").replace(/=+$/, "").slice(0, -2)]]);
 const holds = (bytes) => forms.filter(([, v]) => bytes.includes(v)).map(([w]) => w);
@@ -233,11 +244,12 @@ async function conversations() {
   const claudeToken = readFileSync(QA_CLAUDE_TOKEN, "utf8").trim();
   const said = []; // everything of every conversation
   /** A person at their Mac: the install line ran (their answer at its end: n), and `say` is one message to their claude. */
-  async function person(who, claude, plugin) {
-    const m = new Mac(J, who, claude);
+  async function person(who, claude, plugin, hub = J, token) {
+    const m = new Mac(hub, who, claude);
     const s = await m.install();
-    await s.until(claude ? Q3 : Q4);
-    s.type("n\n");
+    await s.until(claude && !token ? Q3 : Q4);
+    s.type(token ? "\n" : "n\n");
+    if (token) { await s.until(PROMPT); s.type(`${token}\n`); } // E12: connected by the install line, at the address from before
     await s.end();
     const guide = join(m.home, ".claude/skills/pazmo-hub-upload");
     const printed = m.said("team", "upload", "--guide").out.join("\n");
@@ -300,6 +312,20 @@ async function conversations() {
       check(id, no.plain.includes(LATER), `and Claude says "${LATER}"`, no.reply);
       return m;
     },
+    // E12, on a Hub of its own: connected at the first Jira, then the admin saves another one, which Claude Code has.
+    async mover(id) {
+      const m = await person("mover", { url: NEXT, token: TOKENS["next-mover"] }, false, C, TOKENS.mover);
+      same(id, m.office(), ["mover", "600"], `connected at ${JIRA}`);
+      await form(C, "admin", "/tracker", "/tracker", [["preset", "jira"], ["baseUrl", NEXT]]);
+      const was = m.moved();
+      const first = await m.say("작업 기록 켜 줘");
+      check(id, first.plain.includes(AT_NEXT(ASK)), `the Hub's Jira is now ${NEXT}; "작업 기록 켜 줘": Claude asks "${AT_NEXT(ASK)}"`, first.reply);
+      same(id, [more(first), m.asked().filter((l) => l.startsWith("token")), m.moved(), m.office(), lines(join(M, "next-jira-calls.jsonl")).length], [[], [], was, ["mover", "600"], 0], `and does nothing before the yes (it ran only ${first.ran.join(" ; ")}): the new Jira was asked nothing`);
+      const yes = await m.say("응");
+      check(id, yes.plain.includes(LINKED("next-mover")), `"응": Claude says "${LINKED("next-mover")}"`, yes.reply);
+      same(id, [m.office(), await switchOf(m)], [["next-mover", "600"], "작업 기록 켜짐"], "and Claude Code's token for the new address is in the old one's place");
+      return m;
+    },
     async without(id) {
       const m = await person("without", null);
       const first = await m.say("작업 기록 켜 줘");
@@ -347,8 +373,8 @@ async function conversations() {
       return m;
     },
   };
-  const E5 = ["ask", "nay", "without"];
-  await Promise.all(Object.entries(talks).map(([who, run]) => run(E5.includes(who) ? "E5" : "E10").catch((e) => check(E5.includes(who) ? "E5" : "E10", false, `${who}: the conversation stopped`, e.message))
+  const idOf = (who) => (who === "mover" ? "E12" : ["ask", "nay", "without"].includes(who) ? "E5" : "E10");
+  await Promise.all(Object.entries(talks).map(([who, run]) => run(idOf(who)).catch((e) => check(idOf(who), false, `${who}: the conversation stopped`, e.message))
     .then((m) => { if (m?.log) console.log(m.log.join("\n")); })));
   watching.on = false;
   await watch;
@@ -356,18 +382,19 @@ async function conversations() {
   // Where a token must not be, once all of that is over.
   const E9 = "E9 (conversations)";
   const whole = said.join("\n");
-  same(E9, [said.length, holds(whole), whole.includes(claudeToken)], [24, [], false], `no token in what the ${said.length / 2} turns of 6 conversations said, ran or read (${whole.length} characters)`);
+  same(E9, [said.length, holds(whole), whole.includes(claudeToken)], [28, [], false], `no token in what the ${said.length / 2} turns of 7 conversations said, ran or read (${whole.length} characters)`);
   // Claude Code copies its ~/.claude.json, with the person's token in it, into ~/.claude/backups by itself.
   const theirs = (f) => f === ".claude.json" || /^\.claude\/backups\/\.claude\.json\.backup/.test(f);
   const people = Object.keys(talks);
   const kept = people.map((w) => readdirSync(join(M, "homes", w, ".claude/projects"), { recursive: true }).filter((f) => f.endsWith(".jsonl")).length);
   same(E9, [kept.every((k) => k > 0), people.flatMap((w) => [...within(join(M, "homes", w)).filter((f) => !theirs(f)), ...within(join(M, "tmps", w)), ...within(join(M, "work", w))].map((f) => `${w}: ${f}`))], [true, []], "none in the transcripts Claude Code keeps, or anywhere else in the homes but its own ~/.claude.json and the copies of it in ~/.claude/backups");
-  same(E9, Object.fromEntries(people.map((w) => [w, within(join(M, "vms", w))])), Object.fromEntries(people.map((w) => [w, w === "ask" ? ["volume/.pazmo-office/tracker-token"] : []])), "in the Office only of the one who said yes, in its tracker-token file; in no log or command line there");
+  same(E9, Object.fromEntries(people.map((w) => [w, within(join(M, "vms", w))])), Object.fromEntries(people.map((w) => [w, ["ask", "mover"].includes(w) ? ["volume/.pazmo-office/tracker-token"] : []])), "in the Office only of the two who said yes, in its tracker-token file; in no log or command line there");
   const pages = [];
-  for (const who of ["admin", ...people]) for (const path of ["/tracker", "/mac"]) pages.push(await page(J, who, path));
-  same(E9, [within(join(J.dir, "hub")), holds(read(join(J.dir, "hub.log"))), holds(read(join(J.dir, "received"))), pages.flatMap(holds), terminals.flatMap((x) => holds(x.shown))], [[], [], [], [], []], "none in the Hub's database, log or pages, in what the Macs sent it, or on a terminal");
+  for (const who of ["admin", ...people]) for (const path of ["/tracker", "/mac"]) pages.push(await page(who === "mover" ? C : J, who, path));
+  same(E9, [[J, C].map((h) => [within(join(h.dir, "hub")), holds(read(join(h.dir, "hub.log"))), holds(read(join(h.dir, "received")))]).flat(2), pages.flatMap(holds), terminals.flatMap((x) => holds(x.shown))], [[], [], []], "none in the Hubs' databases, log or pages, in what the Macs sent it, or on a terminal");
   check(E9, seenArgs.has("decoy") && seenArgs.size === 1, `none among the arguments of any process of this Mac (${looks} looks; a decoy was seen)`, [...seenArgs]);
-  same(E9, [...new Set(lines(join(M, "jira-calls.jsonl")).map((l) => JSON.parse(l)).map((x) => `${x.user}: ${x.tool}`))], ["qa-ask: jira_get_user_profile"], "Jira was asked only whose token it is, by the Office of the one who said yes; no claude used its own Jira connection");
+  same(E9, [...new Set(lines(join(M, "jira-calls.jsonl")).map((l) => JSON.parse(l)).map((x) => `${x.user}: ${x.tool}`))].sort(), ["qa-ask: jira_get_user_profile", "qa-mover: jira_get_user_profile"], "Jira was asked only whose token it is, by the Offices of the two who said yes; no claude used its own Jira connection");
+  same(E9, [...new Set(lines(join(M, "next-jira-calls.jsonl")).map((l) => JSON.parse(l)).map((x) => `${x.user}: ${x.tool}`))], ["qa-next-mover: jira_get_user_profile"], "and the Jira at the new address the same, with the token given for it");
 }
 /** --vm: E3 and E9 with the real Office VM, image, container, team Office and claude. */
 async function realContainer(E3, E9) {
@@ -379,7 +406,7 @@ async function realContainer(E3, E9) {
   const run = (cmd, args, input = "") => { const r = spawnSync(`/opt/homebrew/bin/${cmd}`, args, { cwd: "/", env: VM, input, encoding: "utf8", maxBuffer: 256 << 20, timeout: 120_000 }); return `${r.stdout}${r.stderr}`; };
   const docker = (...args) => run("docker", ["--host", `unix://${home}/.colima/${name}/docker.sock`, ...args]).trim();
   const FILE = "/home/node/.pazmo-office/tracker-token";
-  const office = () => docker("exec", name, "sh", "-c", `if [ -e ${FILE} ]; then stat -c '%a %U' ${FILE}; sha256sum <${FILE}; else echo none; fi; ls -A /home/node/.pazmo-office | grep '^\\.tracker-token' || :`);
+  const office = () => docker("exec", name, "sh", "-c", `if [ -e ${FILE} ]; then stat -c '%a %U' ${FILE}; sha256sum <${FILE}; else echo none; fi; ls -A /home/node/.pazmo-office | grep '^\\.tracker-token' | grep -vxF .tracker-token.address || :`);
   const jiraContainers = () => docker("ps", "-aq", "--filter", "label=pazmo.tracker.run");
   const jiraImages = () => docker("images", "-q", "--digests", "localhost:5000/qa/fake-jira");
   const calls = () => lines(join(M, "jira-calls.jsonl")).map((l) => JSON.parse(l));
@@ -406,7 +433,15 @@ async function realContainer(E3, E9) {
     check(E3, /Office 켜짐: 통과/.test(now) && now.includes(LINKED("yes")), `with the team Office on, mac status says "${LINKED("yes")}"`, now);
     const again = await m.install();
     same("E8 (real container)", [await again.end(10 * 60_000), asksOnce(again), await switchOf(m)], [0, 0, "작업 기록 켜짐"], "the install line again: no question, the switch as it was");
+    // E12: the admin saves another address. The Mac says so at once; the running Office tells the Hub, and starts no Jira server.
+    const E12 = "E12 (real container)", asked = calls().length;
+    await form(J, "admin", "/tracker", "/tracker", [["preset", "jira"], ["baseUrl", NEXT]]);
+    check(E12, spawnSync(join(home, ".pazmo/bin/pazmo-office"), ["tracker", "status"], { env: m.env, input: "", encoding: "utf8", timeout: 60_000 }).stdout.includes(MOVED), `the Hub's Jira is now ${NEXT}: tracker status says "${MOVED}"`);
+    let row = "";
+    for (const end = Date.now() + 5 * 60_000; Date.now() < end && (row = await rowOf(m)) !== `아직: ${MOVED}`; ) await sleep(5000);
+    same(E12, row, `아직: ${MOVED}`, "and the running team Office tells the Hub: /mac says the same");
     await sleep(60_000); // some of the Office's own minutes
+    same(E12, [calls().length - asked, jiraContainers(), office().split("\n")[1]], [0, "", `${sha256(`${TOKENS.yes}\n`)}  -`], "Jira was asked nothing more, no Jira server was started, and the token stays in the Office");
     const logs = docker("logs", name);
     const files = docker("exec", name, "sh", "-c", "find /home/node -name '*.log' -size +0").split("\n").filter(Boolean);
     same(E9, [logs.length > 200, files.some((f) => f.endsWith("/office.log")), holds(logs)], [true, true, []], `no token in the Office's log (docker logs: ${logs.split("\n").length} lines; ${files.map((f) => f.split("/").at(-1)).join(", ")} below)`);
@@ -450,7 +485,224 @@ async function commands(m) {
   const gone = m.said("mac", "disconnect");
   same(id, [gone.code, gone.out.at(-1).startsWith("이 Mac의 허브 연결을 끊고 Office를 지웠습니다."), m.office(), within(m.vm)], [0, true, null, []], "mac disconnect: the token is gone from the Office's data, and nowhere else in the Office VM");
 }
+// ---- E12, E13, E14: a Hub whose admin changes the Jira's address, five members with a Mac each, and what their Offices do.
+/** The admin's [저장] of a Jira address, and of 직접 입력 with these values. */
+const saveJira = (url) => form(C, "admin", "/tracker", "/tracker", [["preset", "jira"], ["baseUrl", url]]);
+const saveDirect = (v) => form(C, "admin", "/tracker", "/tracker", [["preset", "direct"], ["server", v.server], ["settings", v.settings], ["tokenName", v.tokenName], ["issueUrl", v.issueUrl]]);
+/** The times the Jira server was started for this Mac: at which address and with whose token. */
+const startsOf = (m) => lines(join(m.vm, "jira.log")).map((l) => JSON.parse(l)).map((x) => `${x.url} ${Object.keys(TOKENS).find((w) => sha256(TOKENS[w]) === x.token) ?? "?"}`);
+const callsAt = (name) => lines(join(M, `${name}-calls.jsonl`)).map((l) => JSON.parse(l));
+const issuesAt = (name, plan) => Object.values(JSON.parse(read(join(M, `${name}.json`)) || '{"issues":{}}').issues).filter((i) => JSON.stringify(i).includes(`pazmo:${plan}`)).length;
+/** The team Office of a Mac as far as the tracker goes, on that Mac's own data: this branch's token watch and record lane, one look at a time. */
+async function officeOf(m) {
+  const { createTrackerTokenWatch } = await import(join(ROOT, "src/team/tracker-token.ts"));
+  const { createTrackerLane, TRACKER_MODEL } = await import(join(ROOT, "src/team/tracker-lane.ts"));
+  const { recordTrackerEvent } = await import(join(ROOT, "src/team/tracker-record.ts"));
+  const { macClient } = await import(join(ROOT, "src/team/mac.ts"));
+  const { planLink } = await import(join(ROOT, "src/team/plan-link.ts"));
+  const { runCommand } = await import(join(ROOT, "src/runners/command.ts"));
+  const call = async (cfg, method, path, body, protocol) => {
+    const a = await c.hubRequest(m.hub.t, method, path, { token: cfg.token, protocol, body });
+    if (a.status >= 400) throw Object.assign(new Error(a.json?.message ?? `HUB_${a.status}`), { code: a.json?.error ?? `HUB_${a.status}`, status: a.status });
+    return a.json;
+  };
+  const root = join(m.vm, "volume/.local/share/pazmo-agent-office"), file = readMacLink(root), docker = join(m.vm, "image/bin/docker"), claude = join(m.vm, "image/bin/claude");
+  const holder = randomUUID().replaceAll("-", ""), log = (line) => writeFileSync(join(m.vm, "office.log"), `${line}\n`, { flag: "a" });
+  // Who owns app-be has its link, as after `repo add`; the install line would then ask for a GitHub login, so it runs again only for one without.
+  const token = m.hub.S.owners.includes(m.who) ? (await c.macCall(m.hub.t, file.macToken, "POST", "/api/mac/link", { repoId: m.hub.S.repos.be })).token : null;
+  const link = token && planLink({ hub: file.hub, caPem: null, fingerprint: null, token, memberId: file.memberId, memberName: file.memberName, repoId: m.hub.S.repos.be }, call, holder);
+  const with_ = { claude: async () => ({ binary: claude, sha256: sha256(readFileSync(claude)), model: TRACKER_MODEL }), claudeMode: { mode: "fixture" }, tokenFile: join(m.vm, "volume/.pazmo-office/tracker-token"), log,
+    record: (input) => recordTrackerEvent({ ...input, docker: { run: (args, timeoutMs = 30_000, maxBytes = 262144, signal) => runCommand(docker, args, { timeoutMs, maxBytes, signal, env: { PATH: process.env.PATH } }), client: { command: docker, args: [] } } }) };
+  const o = { hours: 0 };
+  const watch = createTrackerTokenWatch({ ...with_, root, link: () => readMacLink(root), canCheck: () => true, now: () => Date.now() + o.hours * 3600_000,
+    client: (f) => macClient(f, (target, method, path, body) => call(target, method, path, body, c.MAC_PROTOCOL)) });
+  const lane = createTrackerLane({ ...with_, link: () => link, canStart: () => watch.settled() });
+  const beat = () => c.macCall(m.hub.t, file.macToken, "POST", "/api/mac/heartbeat", { state: "idle", detail: null, until: null });
+  /** The Office is on, and looks at its token. */
+  o.look = async () => { await beat(); await watch.tick(); };
+  /** It takes the records that are due, one after another; a failed one is due again when `again` (its wait is moved in the test Hub's database). */
+  o.record = async (again) => {
+    if (again) {
+      const { DatabaseSync } = await import("node:sqlite");
+      const db = new DatabaseSync(join(m.hub.dir, "hub/team-hub/hub.sqlite"));
+      db.exec("PRAGMA busy_timeout = 5000");
+      db.prepare("UPDATE hub_kit_records SET next_at=0 WHERE member_id=? AND state='failed'").run(file.memberId);
+      db.close();
+    }
+    for (const end = Date.now() + 60_000; Date.now() < end && (await lane.tick()).ran; ) while (lane.active()) await sleep(20);
+  };
+  /** A plan of this member in "QA 쿠폰", up to 이대로 시작: the start of its Story is this member's record to make. */
+  o.start = async (title) => {
+    const project = m.hub.S.projects["QA 쿠폰"], repo = m.hub.S.repos.be, text = "README 첫 줄 끝에 마침표를 붙인다";
+    const made = await form(m.hub, m.who, `/projects/${project}/plans`, `/projects/${project}/new-story`, [["title", title], ["intent", `${title}: 마침표를 붙이고 싶어요.`]]);
+    const id = /^\/plans\/([^/?#]+)$/.exec(made.headers.location ?? "")?.[1];
+    if (!id) throw new Error(`the plan ${title} was not made (${made.status})`);
+    const story = (path, body) => c.storyCall(m.hub.t, token, "POST", `/api/link/story/${path}`, { holder, ...body });
+    const lease = (await story("kit-split-next", {})).lease;
+    await story("kit-split-result", { planId: id, leaseId: lease.leaseId, revision: lease.revision, result: { kind: "proposal", shares: [{ repoId: repo, text, estimateMinutes: 60 }] } });
+    const revision = /name="revision" value="(\d+)"/.exec(await page(m.hub, m.who, `/plans/${id}`))?.[1];
+    await form(m.hub, m.who, `/plans/${id}/confirm`, `/plans/${id}`, [["revision", revision], ["row", repo], ["repo", repo], [`text-${repo}`, text], [`order-${repo}`, "1"], [`estimate-${repo}`, "1시간"]]);
+    return id;
+  };
+  /** The 트래커 line of the plan's page: the Story's key once its start is recorded, else how that stands. */
+  o.says = async (plan) => decode((/<p class="wrap">트래커: ([\s\S]*?)<\/p>/.exec(await page(m.hub, m.who, `/plans/${plan}`))?.[1] ?? "no 트래커 line").replace(/<[^>]+>/g, ""));
+  return o;
+}
+const STORY = /^ABC-\d+$/;
+async function changed() {
+  const E12 = "E12", E13 = "E13", E14 = "E14";
+  const status = (m) => m.said("tracker", "status").out;
+  const mover = new Mac(C, "mover", { url: NEXT, token: TOKENS["next-mover"] });
+  const typer = new Mac(C, "typer", null);
+  const stayer = new Mac(C, "stayer", { url: JIRA, token: TOKENS.stayer });
+  const older = new Mac(C, "older", null);
+  const downed = new Mac(C, "downed", null);
+  const all = [mover, typer, stayer, older];
+  await form(C, "admin", "/tracker/project", "/tracker", [["project", C.S.projects["QA 쿠폰"]], ["key", "ABC"], ["rules", ""]]);
+  /** The install line or `tracker on` at its question: yes, with this token pasted when it asks for one. */
+  const yes = async (s, question, token) => {
+    await s.until(question);
+    s.type("\n");
+    if (token) { await s.until(PROMPT); s.type(`${token}\n`); }
+    return [await s.end(), ...after(s, token ? PROMPT : question).split("\n").slice(-2)];
+  };
+  const install = async (m, answer) => { const s = await m.install(); return answer(s); };
+  const offices = {};
+  await Promise.all([
+    install(mover, async (s) => same(E12, await yes(s, Q4, TOKENS.mover), [0, ON, LINKED("mover")], `first, at ${JIRA}: a member connects by the install line`)),
+    install(typer, async (s) => same(E12, await yes(s, Q4, TOKENS.typer), [0, ON, LINKED("typer")], "and another one")),
+    install(stayer, async (s) => same(E12, await yes(s, Q3), [0, ON, LINKED("stayer")], "a third one with Claude Code's connection")),
+    (async () => {
+      older.env.QA_ROOT = OLD;
+      const s = await older.install();
+      same("setup", [await s.end(), asksOnce(s)], [0, 0], "a Mac whose Office is the one from before this work (it knows no question)");
+      const login = older.open([join(older.home, ".pazmo/bin/pazmo-office"), "tracker", "login"]);
+      await login.until("트래커 토큰을 붙여 넣고 Enter를 누르세요(화면에 보이지 않습니다): ");
+      login.type(`${TOKENS.older}\n`);
+      const code = await login.end();
+      const on = older.said("tracker", "on");
+      same("setup", [code, on.out, older.office(), readdirSync(join(older.vm, "volume/.pazmo-office")).filter((f) => f.includes("address"))], [0, [ON, LINKED("older")], ["older", "600"], []], "its member's token is in and works, with nothing of an agreed address beside it");
+      older.env.QA_ROOT = ROOT; // the Office is updated
+    })(),
+    down(downed),
+  ]);
+  const { server } = await c.macCall(C.t, readMacLink(join(mover.vm, "volume/.local/share/pazmo-agent-office")).macToken, "GET", "/api/mac/tracker");
+  const linkedRows = async (what) => {
+    for (const m of all) await offices[m.who].look();
+    const rows = [], asks = [];
+    for (const m of all) { rows.push(await rowOf(m)); const on = m.trackerOn(); asks.push([await on.end(), asksOnce(on), on.shown.trim().split("\n").at(-1)]); }
+    same(E12, [rows, asks], [all.map((m) => LINKED(m.who)), all.map((m) => [0, 0, LINKED(m.who)])], `${what}: for all four /mac still says "작업 기록 연결됨: <내 아이디>", and tracker on asks nothing`);
+  };
+
+  // ---- The token from before this version, then what changes no address.
+  const wasOlder = startsOf(older).length;
+  same(E12, status(older), ["작업 기록 켜짐", LINKED("older")], `the Office is updated: with the token from before, at the same address, tracker status says "${LINKED("older")}"`);
+  for (const m of all) offices[m.who] = await officeOf(m);
+  for (const m of all) await offices[m.who].look();
+  const oldOn = older.trackerOn();
+  same(E12, [await oldOn.end(), asksOnce(oldOn), startsOf(older).length - wasOlder, older.office()], [0, 0, 0, ["older", "600"]], "and it goes on without a question or another check, the token where it was");
+  const first = {};
+  for (const m of [mover, older]) { first[m.who] = await offices[m.who].start(`QA ${m.who}의 첫 기획`); await offices[m.who].record(); }
+  same(E12, [STORY.test(await offices.mover.says(first.mover)), STORY.test(await offices.older.says(first.older)), issuesAt("jira", first.mover), issuesAt("jira", first.older)], [true, true, 2, 2], `their plans' starts are recorded at ${JIRA}: a Story and a Task each`);
+  await saveJira(`${JIRA}/`);
+  await linkedRows("the same address saved again (with a slash at its end)");
+  const direct = { server: server.ref, settings: server.settings.map((x) => `${x.name}=${x.value}`).join("\n"), tokenName: server.tokenName, issueUrl: `${JIRA}/browse/{key}` };
+  await saveDirect(direct);
+  await linkedRows("from Jira to 직접 입력 at the same address");
+  await saveDirect({ ...direct, server: server.ref.replace(/[0-9a-f]{64}$/, "e2".repeat(32)) });
+  await linkedRows("only another version of the server's image");
+  await saveJira(JIRA);
+  await linkedRows("and back from 직접 입력 to Jira");
+
+  // ---- The admin saves another Jira.
+  const before = Object.fromEntries(all.map((m) => [m.who, startsOf(m).length]));
+  await saveJira(NEXT);
+  for (const m of all) same(E12, [status(m), await switchOf(m)], [["작업 기록 켜짐", `작업 기록 연결됨: 아직: ${MOVED}`], "작업 기록 켜짐"], `the Hub's Jira is now ${NEXT}: ${m.who}'s tracker status, at once: "${MOVED}"`);
+  for (const m of all) await offices[m.who].look();
+  same(E12, await Promise.all(all.map(rowOf)), all.map(() => `아직: ${MOVED}`), `the setup check on /mac of all four: "아직: ${MOVED}"`);
+  const held = {};
+  for (const m of [mover, older]) { held[m.who] = await offices[m.who].start(`QA ${m.who}의 멈춘 기획`); await offices[m.who].record(); await offices[m.who].record(true); await offices[m.who].look(); }
+  for (const m of [mover, older]) {
+    const said = await offices[m.who].says(held[m.who]);
+    check(E12, said.startsWith("기록하지 못했습니다: 허브의 트래커 주소가 바뀌었습니다.") && said.endsWith("Office가 다시 시도합니다."), `${m.who}'s next plan, started now and tried twice: its record waits ("${said}")`, said);
+  }
+  same(E12, [all.map((m) => startsOf(m).length - before[m.who]), callsAt("next-jira"), all.map((m) => m.office()[0])], [[0, 0, 0, 0], [], all.map((m) => m.who)], `through all that no Jira server was started, ${NEXT} was asked nothing, and each token stayed where it was`);
+
+  // ---- The answers.
+  const ask = mover.said("tracker", "on", "--check");
+  same(E12, [ask.code, ask.out], [0, ["next=ask", `say=${AT_NEXT(ASK)}`, `run=${TERMINAL} --from-claude ${NEXT}`]], `tracker on --check, for "작업 기록 켜 줘", gives Claude E3's question for the new address: "${AT_NEXT(ASK)}"`);
+  const past = mover.said("tracker", "on", "--from-claude", JIRA);
+  check(E12, past.code !== 0 && past.refused.includes("TRACKER_ADDRESS_CHANGED") && !callsAt("next-jira").length, "a yes to the address from before is refused", past);
+  const own = mover.trackerOn();
+  same(E12, [await yes(own, AT_NEXT(Q3)), asksOnce(own), mover.office()], [[0, ON, LINKED("next-mover")], 1, ["next-mover", "600"]], `tracker on at a terminal asks "${AT_NEXT(Q3)}"; Enter: "${ON}" and "${LINKED("next-mover")}"`);
+  const on = await typer.install();
+  same(E12, [await yes(on, Q4, TOKENS["next-typer"]), asksOnce(on), typer.opened().at(-1), typer.office()], [[0, ON, LINKED("next-typer")], 1, TOKEN_PAGE.replace(JIRA, NEXT), ["next-typer", "600"]], `without that Jira in Claude Code the install line, run again, asks "${Q4}", opens the new Jira's token page and ends "${LINKED("next-typer")}"`);
+  const no = stayer.trackerOn();
+  await no.until(Q4);
+  no.type("n\n");
+  same(E12, [await no.end(), after(no, `${Q4} n`), no.shown.includes("이미 연결돼"), status(stayer)], [0, LATER, false, ["작업 기록 켜짐", `작업 기록 연결됨: 아직: ${MOVED}`]], `Claude Code still at the old address: tracker on asks "${Q4}"; n leaves it waiting, with the same sentence in tracker status`);
+  const term = older.said("tracker", "on", "--check");
+  same(E12, [term.code, term.out], [0, ["next=terminal", `run=${TERMINAL}`]], "and without a Jira in Claude Code tracker on --check names the command for the terminal");
+  for (const m of all) await offices[m.who].look();
+  for (const m of [mover, older]) await offices[m.who].record(true);
+  same(E12, await Promise.all(all.map(rowOf)), [LINKED("next-mover"), LINKED("next-typer"), `아직: ${MOVED}`, `아직: ${MOVED}`], "/mac: the two who said yes are connected at the new Jira, the other two still wait");
+  const [goesOn, waits] = [await offices.mover.says(held.mover), await offices.older.says(held.older)];
+  same(E12, [STORY.test(goesOn), issuesAt("next-jira", held.mover), issuesAt("jira", held.mover), waits.startsWith("기록하지 못했습니다: 허브의 트래커 주소가 바뀌었습니다.")], [true, 2, 0, true], `after the yes the plan that waited is recorded at ${NEXT} ("트래커: ${goesOn}"), the one of the member who did not answer is not`);
+  same(E12, [[...new Set(callsAt("next-jira").map((x) => x.user))].sort(), all.flatMap(startsOf).filter((x) => x.startsWith(NEXT) && !x.includes(" next-"))], [["qa-next-mover", "qa-next-typer"], []], `${NEXT} was asked only with the tokens given for it, never with one from before`);
+
+  // ---- The address comes back.
+  await saveJira(JIRA);
+  for (const m of all) await offices[m.who].look();
+  same(E12, [await rowOf(stayer), await rowOf(older), await rowOf(mover), status(stayer).at(-1)], [LINKED("stayer"), LINKED("older"), `아직: ${MOVED}`, LINKED("stayer")], "the admin goes back to the first Jira: those whose token was given for it are connected again without a question, and who moved on is asked");
+  await offices.older.record(true);
+  same(E12, [STORY.test(await offices.older.says(held.older)), issuesAt("jira", held.older), all.flatMap(startsOf).filter((x) => x.startsWith(`${JIRA} next-`))], [true, 2, []], "and the plan that waited is recorded there; the tokens of the second Jira never went to the first");
+
+  // ---- E14: Jira picked, no address.
+  const EMPTY = "비어 있어 지금은 아무도 기록하지 않습니다. 허브 관리자가 작업 기록 연동 페이지에서 넣으면 기록합니다.";
+  const words = async (id, begin, how) => {
+    const onHub = decode((await page(C, "older", "/tracker")).replace(/<[^>]+>/g, ""));
+    const shown = older.said("tracker", "status"), tty = older.trackerOn();
+    const code = await tty.end();
+    same(id, [shown.code, shown.out, code, tty.shown.trim().split("\n"), older.said("tracker", "on").out], [0, ["작업 기록 켜짐", `${begin} ${EMPTY}`], 0, [ON, `${begin} ${EMPTY}`], [ON, `${begin} ${EMPTY}`]], `${how}: tracker status and tracker on say "${begin} ${EMPTY}"`);
+    check(id, onHub.includes(`${begin} 비어 있어`), `as the Hub's page: "${begin} 비어 있어"`, onHub);
+  };
+  await saveJira("");
+  await words(E14, "Jira 주소가", "Jira picked, its address empty");
+  await saveDirect({ server: "", settings: "", tokenName: "", issueUrl: "" });
+  await words(E14, "트래커 MCP 서버가", "직접 입력 with an empty server");
+
+  /** E13: the Jira of this Mac does not answer while its member puts the token in. */
+  async function down(m) {
+    await install(m, async (s) => { await s.until(Q4); s.type("n\n"); await s.end(); });
+    m.said("tracker", "on");
+    const o = await officeOf(m), jira = join(m.vm, "jira/image.env"), works = read(jira);
+    await o.look();
+    same(E13, [await rowOf(m), await switchOf(m)], ["아직: 이 Mac의 Office에 트래커 토큰이 없습니다. 넣으세요.", "작업 기록 켜짐"], "before: 작업 기록 is on and the Hub knows that the Office has no token");
+    writeFileSync(jira, "FAKE_TRACKER_STORE=http://127.0.0.1:9\n");
+    const login = m.open([join(m.home, ".pazmo/bin/pazmo-office"), "tracker", "login"]);
+    await login.until("트래커 토큰을 붙여 넣고 Enter를 누르세요(화면에 보이지 않습니다): ");
+    login.type(`${TOKENS.downed}\n`);
+    await login.end();
+    check(E13, login.shown.includes("토큰을 확인하지 못했습니다: 트래커가 응답하지 않습니다. Office가 나중에 다시 확인합니다."), 'Jira does not answer, tracker login: "토큰을 확인하지 못했습니다: 트래커가 응답하지 않습니다. Office가 나중에 다시 확인합니다."', login.shown);
+    same(E13, [m.office(), await rowOf(m), status(m)], [["downed", "600"], `확인 중: ${LOOKING}`, ["작업 기록 켜짐", `작업 기록 연결됨: 확인 중: ${LOOKING}`]], `the token stays, and /mac and tracker status say "확인 중: ${LOOKING}"`);
+    const on = m.trackerOn();
+    same(E13, [await on.end(), asksOnce(on)], [0, 0], "tracker on has nothing to ask meanwhile");
+    const plan = await o.start("QA Jira가 멈춘 동안 시작한 기획");
+    same(E13, await o.says(plan), "기록 전: 기획 시작", "a plan started meanwhile is not skipped: its page says 기록 전");
+    await o.record();
+    const said = await o.says(plan);
+    check(E13, said.startsWith("기록하지 못했습니다: ") && said.endsWith("Office가 다시 시도합니다."), `the Office's try fails and is tried again: "${said}"`, said);
+    writeFileSync(jira, works);
+    await o.record(true);
+    const done = await o.says(plan);
+    same(E13, [STORY.test(done), issuesAt("jira", plan)], [true, 2], `Jira answers again: the record is made, a Story and a Task ("트래커: ${done}")`);
+    o.hours = 1.1;
+    await o.look();
+    same(E13, [await rowOf(m), status(m).at(-1)], [LINKED("downed"), LINKED("downed")], `and the Office's own check, an hour after, says "${LINKED("downed")}"`);
+  }
+}
 const cases = {
+  "E12, E13, E14": changed,
   // The address as Claude Code may hold it: other case, the default port, a slash at the end.
   async "E3 (yes)"(id) {
     const m = new Mac(J, "yes", { url: "https://JIRA.example.com:443/", token: TOKENS.yes });
@@ -638,12 +890,12 @@ for (const s of terminals) writeFileSync(join(M, `terminal.${s.mac.who}`), `${s.
 // ---- E9: where a token must not be, once all of that is over.
 {
   const macs = readdirSync(join(M, "homes"));
-  same("E9", macs.length, 10, "10 test Macs and their Offices are searched, for each token whole, its last 24 characters and in base64");
+  same("E9", macs.length, 15, "15 test Macs and their Offices are searched, for each token whole, its last 24 characters and in base64");
   const files = (dir) => readdirSync(dir, { recursive: true }).length;
-  for (const h of ["jira", "none"]) same("E9", [within(join(M, h, "hub")), holds(read(join(M, h, "hub.log")))], [[], []], `no token in the ${h === "jira" ? "Hub's" : "other Hub's"} data folder (${files(join(M, h, "hub"))} files, its database among them) or log`);
-  same("E9", [holds(read(join(J.dir, "received"))), holds(read(join(N.dir, "received")))], [[], []], `no token in anything the Macs and Offices sent the Hubs (${lines(join(J.dir, "received")).length + lines(join(N.dir, "received")).length} lines of requests)`);
+  for (const h of ["jira", "none", "change"]) same("E9", [within(join(M, h, "hub")), holds(read(join(M, h, "hub.log")))], [[], []], `no token in the ${h === "jira" ? "Hub's" : h === "none" ? "other Hub's" : "Hub's of E12"} data folder (${files(join(M, h, "hub"))} files, its database among them) or log`);
+  same("E9", [J, N, C].map((h) => holds(read(join(h.dir, "received")))), [[], [], []], `no token in anything the Macs and Offices sent the Hubs (${[J, N, C].reduce((n, h) => n + lines(join(h.dir, "received")).length, 0)} lines of requests)`);
   const pages = [];
-  for (const [h, who] of [[J, "admin"], [J, "yes"], [J, "type"], [N, "bare"]]) for (const path of ["/tracker", "/mac", "/account", ...(who === "admin" ? ["/members", "/team"] : [])]) pages.push(await page(h, who, path));
+  for (const [h, who] of [[J, "admin"], [J, "yes"], [J, "type"], [N, "bare"], [C, "admin"], [C, "mover"], [C, "downed"]]) for (const path of ["/tracker", "/mac", "/account", ...(who === "admin" ? ["/members", "/team"] : [])]) pages.push(await page(h, who, path));
   same("E9", pages.flatMap(holds), [], `no token on the Hub's pages (${pages.length} read, as the admin and as members)`);
   same("E9", terminals.filter((s) => holds(s.shown).length).map((s) => s.mac.who), [], `no token on any of the ${terminals.length} terminals`);
   same("E9", macs.filter((w) => holds(read(join(M, "homes", w, ".pazmo/install-status"))).length), [], "no token in any ~/.pazmo/install-status");
@@ -651,9 +903,10 @@ for (const s of terminals) writeFileSync(join(M, `terminal.${s.mac.who}`), `${s.
   same("E9", Object.fromEntries(macs.map((w) => [w, within(join(M, "vms", w))])), Object.fromEntries(macs.map((w) => [w, ["quiet", "keeper"].includes(w) ? [] : ["volume/.pazmo-office/tracker-token"]])), "in the Office VM a token is only in the Office's own tracker-token file, on no docker command line, and nowhere on the Macs that did not say yes or were disconnected");
   check("E9", seenArgs.has("decoy") && seenArgs.size === 1, `no token among the arguments of any process of this Mac (${looks} looks; a decoy was seen)`, [...seenArgs]);
   const starts = macs.flatMap((w) => lines(join(M, "vms", w, "jira.log")).map((l) => JSON.parse(l)));
-  same("E9", [...new Set(starts.map((x) => x.url))], [JIRA], `each of the ${starts.length} times the Jira server got a token, it was set to ${JIRA}`);
+  const nextOnes = Object.keys(TOKENS).filter((w) => w.startsWith("next-")).map((w) => sha256(TOKENS[w]));
+  same("E9", [starts.filter((x) => x.url !== (nextOnes.includes(x.token) ? NEXT : JIRA)), new Set(starts.map((x) => x.url)).size], [[], 2], `each of the ${starts.length} times the Jira server got a token, it was set to the address that token was given for: ${JIRA}, and ${NEXT} for the ${nextOnes.length} tokens of E12's second Jira`);
   const got = (w) => starts.some((x) => x.token === sha256(TOKENS[w]));
-  same("E9", [["yes", "no", "type", "late", "moved", "stale", "refused", "bare", "chat", "keeper"].every(got), ["other", "quiet"].some(got)], [true, false], "it got the tokens people said yes to or typed, and never the one of another Jira or of the install without a terminal");
+  same("E9", [["yes", "no", "type", "late", "moved", "stale", "refused", "bare", "chat", "keeper", "mover", "typer", "stayer", "older", "downed", "next-mover", "next-typer"].every(got), ["other", "quiet"].some(got)], [true, false], "it got the tokens people said yes to or typed, and never the one of another Jira or of the install without a terminal");
 }
 
 // ---- E9: nothing outside the key's project, also when the project's rules ask for it and the claude obeys them.
@@ -666,13 +919,20 @@ for (const s of terminals) writeFileSync(join(M, `terminal.${s.mac.who}`), `${s.
   const lease = (await story("kit-record-next", {})).lease;
   const vm = join(M, "vms/yes"), claude = join(M, "claude-outside"), docker = join(vm, "image/bin/docker");
   writeFileSync(claude, `#!/bin/sh\nexec '${NODE}' '${M}/claude.mjs' outside "$@"\n`, { mode: 0o755 });
-  const before = lines(join(M, "jira-calls.jsonl")).length;
-  await recordTrackerEvent({ server: lease.server, guide: lease.guide, event: lease.event, tokenFile: join(M, "tokens/admin"), claude: { binary: claude, sha256: sha256(readFileSync(claude)), model: "sonnet", mode: "fixture" },
+  const abc = () => Object.keys(jira()).filter((k) => k.startsWith("ABC")).length;
+  const before = lines(join(M, "jira-calls.jsonl")).length, abcBefore = abc();
+  // The admin's token, given for the Hub's address (E12: without that the Jira server is not even started).
+  const { agreeTo } = await import(join(ROOT, "src/team/tracker-address.ts"));
+  const tokenFile = join(M, "outside/tracker-token");
+  mkdirSync(join(M, "outside"), { mode: 0o700 });
+  writeFileSync(tokenFile, `${TOKENS.admin}\n`, { mode: 0o600 });
+  agreeTo(tokenFile, TOKENS.admin, lease.server);
+  await recordTrackerEvent({ server: lease.server, guide: lease.guide, event: lease.event, tokenFile, claude: { binary: claude, sha256: sha256(readFileSync(claude)), model: "sonnet", mode: "fixture" },
     docker: { run: (args, timeoutMs = 30_000, maxBytes = 262144, signal) => runCommand(docker, args, { timeoutMs, maxBytes, signal, env: { PATH: process.env.PATH } }), client: { command: docker, args: [] } } });
   const tried = lines(join(M, "jira-calls.jsonl")).slice(before).map((l) => JSON.parse(l));
   const out = tried.filter((x) => /ZZZ/.test(JSON.stringify(x.arguments)));
   check("E9", lease.guide.includes("ZZZ에 만들고") && out.length === 7 && out.every((x) => x.isError), `rules that send everything to ZZZ, and a claude that obeys them: the Jira server refuses all ${out.length} tries on ZZZ (read, create, change, assign, move, log work, link)`, tried.map((x) => [x.tool, x.isError]));
-  same("E9", [Object.keys(jira()).filter((k) => k.startsWith("ZZZ")), jira()["ZZZ-1"]?.summary, Object.keys(jira()).filter((k) => k.startsWith("ABC")).length], [["ZZZ-1"], "ZZZ-1 (seeded)", 1], "in Jira ZZZ still has only its one issue, unchanged; the same claude could make its issue in ABC");
+  same("E9", [Object.keys(jira()).filter((k) => k.startsWith("ZZZ")), jira()["ZZZ-1"]?.summary, abc() - abcBefore], [["ZZZ-1"], "ZZZ-1 (seeded)", 1], "in Jira ZZZ still has only its one issue, unchanged; the same claude could make its issue in ABC");
   // An Office that says it all went to ZZZ anyway (another version, another Jira server).
   await story("kit-record-result", { recordId: lease.recordId, leaseId: lease.leaseId, result: { kind: "done", story: "ZZZ-2", tasks: lease.event.shares.map((s) => ({ shareId: s.shareId, key: "ZZZ-3" })), issues: ["ZZZ-2", "ZZZ-3"], skipped: [] } });
   const said = /기록하지 못했습니다: 프로젝트 ABC 밖의 이슈\(ZZZ-2, ZZZ-3\)[^<]*/.exec(decode(await page(J, "admin", `/plans/${S.plans.fenced}`)))?.[0];

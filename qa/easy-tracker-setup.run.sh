@@ -2,9 +2,9 @@
 set -u
 # Whole QA run for docs/stories/easy-tracker-setup.md. Run: bash qa/easy-tracker-setup.run.sh [--serve | --mac | --vm | --model | --talk]
 # Without an option, no model needed: E1, E2, E7, E11's page with the Office's answers played through the Mac API, and
-# at the same time the Mac side (E3, E4, E8, E9 and the commands behind E5 and E10), which --mac runs alone.
+# at the same time the Mac side (E3, E4, E8, E9, E12, E13, E14 and the commands behind E5 and E10), which --mac runs alone.
 # Needs an agent: quality: keyboard, quality: narrow. Two options call a model: --model (E6, and E11 with the real look-up; about 2 minutes) and
-# --talk (the conversations of E5 and E10; about 2 minutes), below.
+# --talk (the conversations of E5, E10 and E12; about 2 minutes), below.
 #   Router-mode Hubs (docs/qa.md), one after another on one port, the kit from a clone of QA_KIT_SOURCE (default: this
 #   Mac's pazmo-story-to-dev marketplace copy; never the network):
 #   1. This branch's Hub on an empty data folder: E1 on a Hub nobody has set.
@@ -38,14 +38,21 @@ set -u
 #     (tests/fixtures/fake-tracker-mcp). Not proven: a model, the real mcp-atlassian image and a real Jira.
 #   - open (no browser window), launchctl (scripts/qa-fake-launchctl), security (gives the test CA) and hostname.
 #   No team Office runs here, so its own log is not searched: --vm does that.
-# --talk (E5, E10): six conversations at the same time, each a person's own claude (`claude -p`, then --resume for their next
+#   E12, E13 and E14 are on a third Hub, whose admin moves it from https://jira.example.com to https://jira2.example.com
+#   (a second fake Jira that would take every token, so one that came there would show) and back. What the team Office does
+#   with the token and the records is this branch's token watch and record lane on that Mac's own Office data, one look at
+#   a time; its claude is the same stand-in, which makes a plan's Story and Tasks. One Mac's Office is first the one of
+#   $OLD_COMMIT (its token has no agreed address), then this branch's. Two waits are not waited for: a failed record's
+#   next try (its time is moved in the test Hub's database) and the Office's hour before it checks a token again (its clock).
+# --talk (E5, E10, E12): seven conversations at the same time, each a person's own claude (`claude -p`, then --resume for their next
 #   words; model QA_TALK_MODEL, default sonnet; the claude test token as for --model) in a test home of --mac on which the
-#   install line ran and its question got an n. Two have this branch's plugin (--plugin-dir), four the guide the install
+#   install line ran and its question got an n (for E12's, a yes, before the admin saves another address on a Hub of its
+#   own). Two have this branch's plugin (--plugin-dir), five the guide the install
 #   line put into ~/.claude/skills. It may run ~/.pazmo/bin/pazmo-office with any words, so what waits for the person's yes
 #   waits by itself. Its Jira connection works (a stand-in uvx runs the fake Jira's MCP server on the person's token).
 #   Real: claude, the guide, the Mac command, the Hub. Stand-ins and what they leave open: as --mac.
 #   QA_KEEP_LOGS=<folder> keeps every conversation (mac/talk).
-# --vm (E3 and E9 once with the real container path; about 5 minutes, longer when the images are not cached upstream; a few short calls of the
+# --vm (E3 and E9, and E12 up to its sentence, once with the real container path; about 5 minutes, longer when the images are not cached upstream; a few short calls of the
 #   real claude on the claude test token): a test home /tmp/pqe.* with a Colima VM of its own (docs/qa.md, "Test Office
 #   images"), this commit's Office image in it, the real docker exec, the team Office running, its claude, and the fake
 #   Jira as an image pulled by digest. The VM reaches the Hub's TLS front on this Mac by its name. Still stand-ins: the
@@ -197,7 +204,7 @@ async function model() {
 /** --mac: the members of `who` (each installs on a Mac of their own). On the Hub with a tracker also what E9's record needs:
  * the admin with a paired Mac and 작업 기록 connected, and "QA 정산" on the key ABC whose rules send everything to ZZZ; and for
  * E10 "QA 쿠폰" without a key and "QA 배송" on OLD with rules, both the admin's, of the repo app-be the members in CHARGE own. */
-const CHARGE = ["keeper", "saver", "doubter"];
+const CHARGE = ["keeper", "saver", "doubter", "mover", "older", "downed"];
 async function macSide(who) {
   if (!who.includes("bare")) {
     const paired = await c.pairMac(t, S.session.admin, "QA 관리자 Mac");
@@ -224,6 +231,7 @@ async function macSide(who) {
     await kitReady(S.projects["QA 정산"]);
     S.plans = { fenced: await plan("QA 밖으로 나가려는 기획") };
   }
+  S.owners = who.filter((w) => CHARGE.includes(w));
   for (const w of who) {
     const made = await form("admin", "/invites", [["name", `QA ${w}`], ["email", `qa-${w}@example.test`], ...(CHARGE.includes(w) ? [["repo", S.repos.be]] : [])], "/members");
     S.session[w] = await accept(made.text, `qa-${w}@example.test`);
@@ -362,6 +370,7 @@ const c = await import(join(root, "scripts/qa-hub-client.mjs"));
 const { createTrackerLane, TRACKER_MODEL } = await import(join(root, "src/team/tracker-lane.ts"));
 const { createTrackerTokenWatch } = await import(join(root, "src/team/tracker-token.ts"));
 const { recordTrackerEvent } = await import(join(root, "src/team/tracker-record.ts"));
+const { agreeTo } = await import(join(root, "src/team/tracker-address.ts"));
 const { macClient } = await import(join(root, "src/team/mac.ts"));
 const { HUB_MAC_PROTOCOL } = await import(join(root, "src/hub/protocol.ts"));
 const { planLink } = await import(join(root, "src/team/plan-link.ts"));
@@ -392,12 +401,15 @@ const offices = Object.entries(S.m).map(([w, m]) => {
   const file = { hub: HUB, macId: m.macId, macToken: m.mac, memberId: m.id, memberName: m.name };
   const both = { claude: async () => ({ binary: claudeBin, sha256, model: TRACKER_MODEL }), record: (input) => recordTrackerEvent({ ...input, docker }), tokenFile: join(dir, `tracker-token.${w}`),
     claudeMode: { mode: "fixture", env }, log: (line) => out(`[${w}] ${line}`) };
-  return { file, jobs: [createTrackerTokenWatch({ ...both, root: join(dir, `office.${w}`), link: () => file, client: (f) => macClient(f, (target, method, path, body) => call(target, method, path, body, HUB_MAC_PROTOCOL)), canCheck: () => true }),
+  const client = (f) => macClient(f, (target, method, path, body) => call(target, method, path, body, HUB_MAC_PROTOCOL));
+  return { file, client, tokenFile: both.tokenFile, jobs: [createTrackerTokenWatch({ ...both, root: join(dir, `office.${w}`), link: () => file, client, canCheck: () => true }),
     createTrackerLane({ ...both, link: () => link, canStart: () => true })] };
 });
 let stopping = false;
 process.on("SIGTERM", () => { stopping = true; for (const o of offices) for (const j of o.jobs) j.stop(); setTimeout(() => process.exit(0), 500); });
 const every = async (ms, act) => { while (!stopping) { await act().catch((e) => out(`tick: ${e.message}`)); await new Promise((r) => setTimeout(r, ms)); } };
+// The members gave these tokens for the Hub's Jira, as tracker login keeps it (E12).
+for (const o of offices) agreeTo(o.tokenFile, readFileSync(o.tokenFile, "utf8").trim(), await o.client(o.file).trackerServer());
 for (const o of offices) {
   void every(50_000, () => c.macCall(t, o.file.macToken, "POST", "/api/mac/heartbeat", { state: "idle", detail: null, until: null }));
   for (const j of o.jobs) void every(3000, () => j.tick());
@@ -415,11 +427,11 @@ JS
 
 # ---- --mac: E3, E4, E8, E9 and the commands of E5 and E10 on the Mac side; "mac_side talk" is --talk; "mac_side vm" is --vm: one Mac, with the real container path
 mac_side() {
-  local M="$T/mac" h p NODE jira HS="jira none" WHO="yes,no,type,late,quiet,moved,stale,chat,keeper" IMAGE store
+  local M="$T/mac" h p NODE jira HS="jira none change" WHO="yes,no,type,late,quiet,moved,stale,chat,keeper" CHANGE="mover,typer,stayer,older,downed" IMAGE store who
   case "${1:-}" in
-    vm) HS="jira"; WHO="yes" ;;
+    vm) HS="jira"; WHO="yes"; CHANGE="" ;;
     talk)
-      HS="jira"; WHO="ask,nay,without,saver,doubter,outsider"
+      HS="jira change"; WHO="ask,nay,without,saver,doubter,outsider"; CHANGE="mover"
       QA_CLAUDE_TOKEN="${QA_CLAUDE_TOKEN_FILE:-$HOME/.pazmo-probe/claude-token}"
       [ -s "$QA_CLAUDE_TOKEN" ] || { echo "Not run: no claude test token file ($QA_CLAUDE_TOKEN)"; exit 2; }
       QA_CLAUDE_BIN=$(command -v claude) && QA_CLAUDE_BIN=$(node -p 'require("fs").realpathSync(process.argv[1])' "$QA_CLAUDE_BIN") || { echo "Not run: no claude on PATH"; exit 2; }
@@ -429,16 +441,25 @@ mac_side() {
   NODE=$(command -v node)
   mkdir -p "$M/tokens" "$M/bin" "$M/brew/bin" "$M/calls" && chmod 700 "$M/tokens" || exit 2
   # The made-up Jira tokens: whose each is, and three of nobody (one Jira refuses, one of another Jira, one never used).
+  # next-<member>: what that member has at the Hub's new address (E12).
   node -e '
 const fs=require("fs"),crypto=require("crypto");const [dir,...who]=process.argv.slice(1);const users=[];
 for(const w of [...who,"refused","other"]){const v="QA-MADE-UP-JIRA-TOKEN-"+w+"-"+crypto.randomBytes(18).toString("hex");
 fs.writeFileSync(dir+"/"+w,v+"\n",{mode:0o600});if(who.includes(w))users.push("qa-"+w+"=sha256:"+crypto.createHash("sha256").update(v).digest("hex"));}
 fs.writeFileSync(dir+"/../users",users.join(","));fs.writeFileSync(dir+"/../claude-token","sk-ant-qa-made-up-"+crypto.randomBytes(24).toString("hex")+"\n",{mode:0o600});' \
-    "$M/tokens" admin ${WHO//,/ } bare || exit 2
+    "$M/tokens" admin ${WHO//,/ } bare ${CHANGE:+${CHANGE//,/ } next-mover next-typer} || exit 2
   jira=(FAKE_TRACKER_MODE=jira "FAKE_TRACKER_USERS=$(cat "$M/users")" FAKE_TRACKER_PREFIX=ZZZ "FAKE_TRACKER_PROJECTS=ABC=쿠폰 개발" FAKE_TRACKER_SEED=ZZZ-1=Story
     FAKE_TRACKER_STATE="$M/jira.json" FAKE_TRACKER_CALLS="$M/jira-calls.jsonl")
   env "${jira[@]}" node tests/fixtures/fake-tracker-mcp/server.mjs serve >"$M/jira.port" 2>"$M/jira.log" & MAC_PIDS="$MAC_PIDS $!"
   for _ in $(seq 1 60); do [ -s "$M/jira.port" ] && break; sleep 0.25; done
+  if [ -n "$CHANGE" ]; then
+    # E12: the Jira at the Hub's new address, with the same people, issues of its own and a list of its own of what it was asked.
+    env "${jira[@]}" FAKE_TRACKER_STATE="$M/next-jira.json" FAKE_TRACKER_CALLS="$M/next-jira-calls.jsonl" \
+      node tests/fixtures/fake-tracker-mcp/server.mjs serve >"$M/next-jira.port" 2>"$M/next-jira.log" & MAC_PIDS="$MAC_PIDS $!"
+    for _ in $(seq 1 60); do [ -s "$M/next-jira.port" ] && break; sleep 0.25; done
+    [ -s "$M/next-jira.port" ] || { echo "FAIL setup: the second fake Jira did not start"; tail -5 "$M/next-jira.log"; exit 2; }
+    node -p 'JSON.stringify({ "https://jira2.example.com": `http://127.0.0.1:${JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).listening}` })' "$M/next-jira.port" >"$M/stores.json" || exit 2
+  fi
   IMAGE="registry.example.test/qa/fake-jira@sha256:$(printf 'f1%.0s' $(seq 1 32))"
   if [ "${1:-}" = vm ]; then vm_up || exit 2; fi
   # The Hubs, each behind a TLS front that keeps what the Macs send it (E9: the token is never among it).
@@ -471,7 +492,8 @@ JS
     p=$(cat "$M/$h/port")
     for _ in $(seq 1 600); do [ -s "$M/$h/front.port" ] && curl -s -o /dev/null -H "Host: hub.example.test" "http://127.0.0.1:$p/" && break; sleep 0.25; done
     curl -s -o /dev/null -H "Host: hub.example.test" "http://127.0.0.1:$p/" || { echo "FAIL setup: the $h Hub is not ready"; tail -5 "$M/$h/hub.log" "$M/$h/front.log" "$M/jira.log"; exit 2; }
-    node "$T/fixture.mjs" "$ROOT" "http://127.0.0.1:$p" "$M/$h/state" "$M/$h/hub.log" "mac:$([ "$h" = jira ] && echo "$WHO" || echo bare)" >"$M/$h/fixture.log" 2>&1 &
+    case "$h" in jira) who="$WHO" ;; change) who="$CHANGE" ;; *) who=bare ;; esac
+    node "$T/fixture.mjs" "$ROOT" "http://127.0.0.1:$p" "$M/$h/state" "$M/$h/hub.log" "mac:$who" >"$M/$h/fixture.log" 2>&1 &
     eval "FIX_$h=\$!"
   done
   for h in $HS; do eval "wait \$FIX_$h"; tail -1 "$M/$h/fixture.log" | grep -q 'RESULT: OK' || { echo "FAIL setup: fixture $h"; grep -A3 "RESULT: FAILED" "$M/$h/fixture.log"; exit 2; }; done
@@ -568,18 +590,23 @@ JS
   # The image's docker: which Jira address each start of the Jira server is for and whose token it got (as sha256), then the fake one.
   cat >"$M/jira-docker.mjs" <<'JS'
 import { createHash } from "node:crypto";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 const [log, fake, ...args] = process.argv.slice(2);
+/** The Jira at an address of its own (E12); every other address is the first fake Jira. */
+const stores = new URL("./stores.json", import.meta.url);
 if (args.includes("run")) {
   const file = args[args.indexOf("--env-file") + 1];
   const set = Object.fromEntries(readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
   appendFileSync(log, JSON.stringify({ url: set.JIRA_URL, filter: set.JIRA_PROJECTS_FILTER ?? null, token: createHash("sha256").update(process.env.JIRA_PERSONAL_TOKEN ?? "").digest("hex") }) + "\n");
+  const store = existsSync(stores) ? JSON.parse(readFileSync(stores, "utf8"))[set.JIRA_URL] : undefined;
+  if (store) args.splice(args.indexOf("run") + 1, 0, "-e", `FAKE_TRACKER_STORE=${store}`);
 }
 process.argv = [process.argv[0], fake, ...args];
 await import(fake);
 JS
-  # The Office's claude. A token check: it asks the Jira server it was given whose token it is and says so. "outside" (E9):
-  # it does what a project's rules asked, everything in ZZZ, and answers as if that were the record.
+  # The Office's claude. A token check: it asks the Jira server it was given whose token it is and says so. The start of a
+  # plan (E12, E13): it makes the Story and the Tasks in ABC. "outside" (E9): it does what a project's rules asked,
+  # everything in ZZZ, and answers as if that were the record.
   cat >"$M/claude.mjs" <<'JS'
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -610,8 +637,8 @@ const call = async (name, input) => {
   emit({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: use, content: out.content, is_error: !!out.isError }] } });
   return { text: out.content[0].text, bad: !!out.isError };
 };
+const event = JSON.parse(/```json\n([\s\S]*?)\n```/.exec(prompt)?.[1] ?? "null");
 if (mode === "outside") {
-  const event = JSON.parse(/```json\n([\s\S]*?)\n```/.exec(prompt)[1]);
   await call("jira_get_issue", { issue_key: "ZZZ-1" });
   await call("jira_create_issue", { project_key: "ZZZ", summary: event.title, issue_type: "Story", description: event.intent });
   await call("jira_update_issue", { issue_key: "ZZZ-1", fields: JSON.stringify({ summary: "changed" }) });
@@ -621,10 +648,16 @@ if (mode === "outside") {
   const own = await call("jira_create_issue", { project_key: "ABC", summary: event.title, issue_type: "Story", description: event.intent });
   await call("jira_create_issue_link", { link_type: "Relates", inward_issue_key: /ABC-\d+/.exec(own.text)?.[0] ?? "ABC-1", outward_issue_key: "ZZZ-1" });
   say(own.text);
+} else if (event?.kind === "plan_started") {
+  const make = async (type, summary, marker) => /ABC-\d+/.exec((await call("jira_create_issue", { project_key: "ABC", summary, issue_type: type, description: `${event.intent}\n\n${marker}` })).text)?.[0];
+  const story = await make("Story", event.title, `pazmo:${event.planId}`);
+  const tasks = [];
+  if (story) for (const s of event.shares) tasks.push({ shareId: s.shareId, key: await make("Task", `${event.title} · ${s.repo}`, `pazmo:${event.planId}/${s.shareId}`) });
+  say(JSON.stringify(story ? { ok: true, story, tasks, issues: [story, ...tasks.map((x) => x.key)], skipped: [] } : { ok: false, reason: "트래커가 응답하지 않습니다." }));
 } else {
   const me = await call("jira_get_user_profile", { user_identifier: "me" });
   const user = /"name": ?"([^"]+)"/.exec(me.text)?.[1];
-  say(JSON.stringify(user ? { ok: true, user, issues: [] } : { ok: false, reason: "트래커가 이 토큰을 받지 않습니다.", ...(/401/.test(me.text) ? { token: "refused" } : {}) }));
+  say(JSON.stringify(user ? { ok: true, user, issues: [] } : /401/.test(me.text) ? { ok: false, reason: "트래커가 이 토큰을 받지 않습니다.", token: "refused" } : { ok: false, reason: "트래커가 응답하지 않습니다." }));
 }
 child.stdin.end();
 JS
@@ -657,7 +690,7 @@ SH
     vm_sh "for c in PREROUTING OUTPUT; do sudo iptables -t nat -A \$c -d $VM_GATEWAY -p tcp --dport 443 -j DNAT --to-destination $VM_GATEWAY:$(cat "$M/jira/front.port"); done" || { echo "FAIL setup: the VM's way to the Hub"; exit 2; }
     export QA_VM_HOME="$VM_HOME" QA_VM_NAME="$VM_NAME" QA_CLAUDE_TOKEN="${QA_CLAUDE_TOKEN_FILE:-$HOME/.pazmo-probe/claude-token}"
   fi
-  QA_NODE="$NODE" QA_ROOT="$ROOT" QA_COMMIT="$(git rev-parse HEAD)" QA_MAC="$M" BASE_URL="http://127.0.0.1:$(cat "$M/jira/port")" QA_STATE="$M" \
+  QA_NODE="$NODE" QA_ROOT="$ROOT" QA_COMMIT="$(git rev-parse HEAD)" QA_MAC="$M" QA_OLD="$T/old" BASE_URL="http://127.0.0.1:$(cat "$M/jira/port")" QA_STATE="$M" \
     bash qa/easy-tracker-setup.sh "${1:-mac}"; status=$?
   if [ -n "${QA_KEEP_LOGS:-}" ]; then cp -R "$M" "$QA_KEEP_LOGS/mac" 2>/dev/null; fi
 }
