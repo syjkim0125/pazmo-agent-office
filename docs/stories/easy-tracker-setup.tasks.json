@@ -19,7 +19,7 @@
       "rounds": 0
     },
     "E5": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E6": {
@@ -39,7 +39,7 @@
       "rounds": 0
     },
     "E10": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E11": {
@@ -116,7 +116,7 @@
         "Unchanged"
       ],
       "design": "A Mac command and /api/mac route that save a project's key as this Mac's member (same store rule as the page), skills/pazmo-hub-upload/SKILL.md, the plugin's skill text, src/hub/install-prompt.ts with docs/INSTALL-WITH-CLAUDE.md (same words, compared by a test), docs/STATUS.md. No real company name or address anywhere.",
-      "status": "built",
+      "status": "passed",
       "commits": [
         "fd36076"
       ],

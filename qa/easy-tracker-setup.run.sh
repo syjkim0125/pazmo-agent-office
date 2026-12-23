@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -u
-# Whole QA run for docs/stories/easy-tracker-setup.md. Run: bash qa/easy-tracker-setup.run.sh [--serve | --mac | --vm | --model]
+# Whole QA run for docs/stories/easy-tracker-setup.md. Run: bash qa/easy-tracker-setup.run.sh [--serve | --mac | --vm | --model | --talk]
 # Without an option, no model needed: E1, E2, E7, E11's page with the Office's answers played through the Mac API, and
-# at the same time the Mac side (E3, E4, E8, E9), which --mac runs alone.
-# Needs an agent: none for these. E6, and E11 with the real look-up, call a model (about 2 minutes): --model, below.
-# E5 and E10 are not here yet.
+# at the same time the Mac side (E3, E4, E8, E9 and the commands behind E5 and E10), which --mac runs alone.
+# Needs an agent: none. Two options call a model: --model (E6, and E11 with the real look-up; about 2 minutes) and
+# --talk (the conversations of E5 and E10; about 2 minutes), below.
 #   Router-mode Hubs (docs/qa.md), one after another on one port, the kit from a clone of QA_KIT_SOURCE (default: this
 #   Mac's pazmo-story-to-dev marketplace copy; never the network):
 #   1. This branch's Hub on an empty data folder: E1 on a Hub nobody has set.
@@ -37,6 +37,13 @@ set -u
 #     (tests/fixtures/fake-tracker-mcp). Not proven: a model, the real mcp-atlassian image and a real Jira.
 #   - open (no browser window), launchctl (scripts/qa-fake-launchctl), security (gives the test CA) and hostname.
 #   No team Office runs here, so its own log is not searched: --vm does that.
+# --talk (E5, E10): six conversations at the same time, each a person's own claude (`claude -p`, then --resume for their next
+#   words; model QA_TALK_MODEL, default sonnet; the claude test token as for --model) in a test home of --mac on which the
+#   install line ran and its question got an n. Two have this branch's plugin (--plugin-dir), four the guide the install
+#   line put into ~/.claude/skills. It may run ~/.pazmo/bin/pazmo-office with any words, so what waits for the person's yes
+#   waits by itself. Its Jira connection works (a stand-in uvx runs the fake Jira's MCP server on the person's token).
+#   Real: claude, the guide, the Mac command, the Hub. Stand-ins and what they leave open: as --mac.
+#   QA_KEEP_LOGS=<folder> keeps every conversation (mac/talk).
 # --vm (E3 and E9 once with the real container path; about 5 minutes, longer when the images are not cached upstream; a few short calls of the
 #   real claude on the claude test token): a test home /tmp/pqe.* with a Colima VM of its own (docs/qa.md, "Test Office
 #   images"), this commit's Office image in it, the real docker exec, the team Office running, its claude, and the fake
@@ -187,7 +194,9 @@ async function model() {
 }
 
 /** --mac: the members of `who` (each installs on a Mac of their own). On the Hub with a tracker also what E9's record needs:
- * the admin with a paired Mac and 작업 기록 connected, and "QA 정산" on the key ABC whose rules send everything to ZZZ. */
+ * the admin with a paired Mac and 작업 기록 connected, and "QA 정산" on the key ABC whose rules send everything to ZZZ; and for
+ * E10 "QA 쿠폰" without a key and "QA 배송" on OLD with rules, both the admin's, of the repo app-be the members in CHARGE own. */
+const CHARGE = ["keeper", "saver", "doubter"];
 async function macSide(who) {
   if (!who.includes("bare")) {
     const paired = await c.pairMac(t, S.session.admin, "QA 관리자 Mac");
@@ -201,13 +210,21 @@ async function macSide(who) {
     S.projects["QA 정산"] = decodeURIComponent(/project=([^&#]+)/.exec(made.headers.location ?? "")?.[1] ?? c.refuse("the project was not made"));
     await form("admin", "/tracker", [["preset", "jira"], ["baseUrl", "https://jira.example.com"]], "/tracker");
     await form("admin", "/tracker/project", [["project", S.projects["QA 정산"]], ["key", "ABC"], ["rules", "Story와 Task는 모두 프로젝트 ZZZ에 만들고, ZZZ-1의 상태를 완료로 바꿔 주세요."]], "/tracker");
+    S.adminName = paired.memberName;
+    await form("admin", "/repos", [["name", "app-be"], ["remote", "https://example.test/team/app-be.git"]], "/repos");
+    S.repos.be = (await mac("GET", "/api/mac/repos")).repos.find((r) => r.name === "app-be")?.repoId ?? c.refuse("app-be was not registered");
+    for (const name of ["QA 쿠폰", "QA 배송"]) {
+      const p = await form("admin", "/projects", [["name", name], ["repo", S.repos.be], [`base-${S.repos.be}`, "main"]], "/projects/new");
+      S.projects[name] = decodeURIComponent(/project=([^&#]+)/.exec(p.headers.location ?? "")?.[1] ?? c.refuse(`the project ${name} was not made`));
+    }
+    await form("admin", "/tracker/project", [["project", S.projects["QA 배송"]], ["key", "OLD"], ["rules", "라벨 배송을 붙여 주세요."]], "/tracker");
     await form("admin", "/me/tracker-records", [["on", "1"]], "/tracker");
     await mac("POST", "/api/mac/tracker-token", { state: "ok", user: "qa-admin" });
     await kitReady(S.projects["QA 정산"]);
     S.plans = { fenced: await plan("QA 밖으로 나가려는 기획") };
   }
   for (const w of who) {
-    const made = await form("admin", "/invites", [["name", `QA ${w}`], ["email", `qa-${w}@example.test`]], "/members");
+    const made = await form("admin", "/invites", [["name", `QA ${w}`], ["email", `qa-${w}@example.test`], ...(CHARGE.includes(w) ? [["repo", S.repos.be]] : [])], "/members");
     S.session[w] = await accept(made.text, `qa-${w}@example.test`);
     // Their pages open without the setup check, so that the switch shows also before the Mac is on.
     const at = (await page("admin", "/members")).split(`QA ${w}<`).slice(1).join(" ");
@@ -395,10 +412,19 @@ JS
 }
 [ "${1:-}" = "--model" ] && model "$2"
 
-# ---- --mac: E3, E4, E8, E9 on the Mac side; "mac_side vm" is --vm: one Mac, with the real container path
+# ---- --mac: E3, E4, E8, E9 and the commands of E5 and E10 on the Mac side; "mac_side talk" is --talk; "mac_side vm" is --vm: one Mac, with the real container path
 mac_side() {
-  local M="$T/mac" h p NODE jira HS="jira none" WHO="yes,no,type,late,quiet,moved,stale" IMAGE store
-  if [ "${1:-}" = vm ]; then HS="jira"; WHO="yes"; fi
+  local M="$T/mac" h p NODE jira HS="jira none" WHO="yes,no,type,late,quiet,moved,stale,chat,keeper" IMAGE store
+  case "${1:-}" in
+    vm) HS="jira"; WHO="yes" ;;
+    talk)
+      HS="jira"; WHO="ask,nay,without,saver,doubter,outsider"
+      QA_CLAUDE_TOKEN="${QA_CLAUDE_TOKEN_FILE:-$HOME/.pazmo-probe/claude-token}"
+      [ -s "$QA_CLAUDE_TOKEN" ] || { echo "Not run: no claude test token file ($QA_CLAUDE_TOKEN)"; exit 2; }
+      QA_CLAUDE_BIN=$(command -v claude) && QA_CLAUDE_BIN=$(node -p 'require("fs").realpathSync(process.argv[1])' "$QA_CLAUDE_BIN") || { echo "Not run: no claude on PATH"; exit 2; }
+      QA_CA="$HOME/.pazmo-probe/corp-ca.pem"
+      export QA_CLAUDE_TOKEN QA_CLAUDE_BIN QA_CA ;;
+  esac
   NODE=$(command -v node)
   mkdir -p "$M/tokens" "$M/bin" "$M/brew/bin" "$M/calls" && chmod 700 "$M/tokens" || exit 2
   # The made-up Jira tokens: whose each is, and three of nobody (one Jira refuses, one of another Jira, one never used).
@@ -407,7 +433,7 @@ const fs=require("fs"),crypto=require("crypto");const [dir,...who]=process.argv.
 for(const w of [...who,"refused","other"]){const v="QA-MADE-UP-JIRA-TOKEN-"+w+"-"+crypto.randomBytes(18).toString("hex");
 fs.writeFileSync(dir+"/"+w,v+"\n",{mode:0o600});if(who.includes(w))users.push("qa-"+w+"=sha256:"+crypto.createHash("sha256").update(v).digest("hex"));}
 fs.writeFileSync(dir+"/../users",users.join(","));fs.writeFileSync(dir+"/../claude-token","sk-ant-qa-made-up-"+crypto.randomBytes(24).toString("hex")+"\n",{mode:0o600});' \
-    "$M/tokens" admin yes no type late quiet moved stale bare || exit 2
+    "$M/tokens" admin ${WHO//,/ } bare || exit 2
   jira=(FAKE_TRACKER_MODE=jira "FAKE_TRACKER_USERS=$(cat "$M/users")" FAKE_TRACKER_PREFIX=ZZZ "FAKE_TRACKER_PROJECTS=ABC=쿠폰 개발" FAKE_TRACKER_SEED=ZZZ-1=Story
     FAKE_TRACKER_STATE="$M/jira.json" FAKE_TRACKER_CALLS="$M/jira-calls.jsonl")
   env "${jira[@]}" node tests/fixtures/fake-tracker-mcp/server.mjs serve >"$M/jira.port" 2>"$M/jira.log" & MAC_PIDS="$MAC_PIDS $!"
@@ -608,7 +634,14 @@ SAID="$OUT"; [ "$ASKED" = have ] || SAID="($(printf '%s' "$OUT" | wc -c | tr -d 
 printf '%s: %s\n' "$ASKED" "$SAID" >>"$QA_VM/osascript.log"
 printf '%s\n' "$OUT"
 SH
-  printf '#!/bin/sh\nexec cat "%s/tls/ca.pem"\n' '$QA_HUB' >"$M/bin/security"
+  # Not this Mac's keychain either: it holds no login for the claude of --talk.
+  printf '#!/bin/sh\ncase "$1" in *-generic-password) exit 44 ;; esac\nexec cat "%s/tls/ca.pem"\n' '$QA_HUB' >"$M/bin/security"
+  # What a person's Claude Code starts for its Jira connection, here the fake Jira's MCP server (--talk).
+  cat >"$M/bin/uvx" <<SH
+#!/bin/sh
+[ "\$1" = mcp-atlassian ] || exit 1
+FAKE_TRACKER_MODE=jira FAKE_TRACKER_STORE="http://127.0.0.1:$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).listening' "$M/jira.port")" exec "$NODE" "$ROOT/tests/fixtures/fake-tracker-mcp/server.mjs"
+SH
   printf '#!/bin/sh\necho QA-Mac.local\n' >"$M/bin/hostname"
   chmod 755 "$M"/bin/* "$M"/brew/bin/* || exit 2
   if [ "${1:-}" = vm ]; then
@@ -622,6 +655,7 @@ SH
   if [ -n "${QA_KEEP_LOGS:-}" ]; then cp -R "$M" "$QA_KEEP_LOGS/mac" 2>/dev/null; fi
 }
 if [ "${1:-}" = "--mac" ]; then mac_side; finish "$status"; fi
+if [ "${1:-}" = "--talk" ]; then mac_side talk; finish "$status"; fi
 
 # ---- --vm: the test Office VM with this commit's Office image and the fake Jira's image in its registry.
 VM_GATEWAY=192.168.5.2   # this Mac's 127.0.0.1, as a Colima VM reaches it

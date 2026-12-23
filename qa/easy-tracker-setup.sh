@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -u
-# QA checks for docs/stories/easy-tracker-setup.md (E1, E2, E3, E4, E6, E7, E8, E9, E11). bash qa/easy-tracker-setup.run.sh starts the Hub, makes
+# QA checks for docs/stories/easy-tracker-setup.md (E1 to E11). bash qa/easy-tracker-setup.run.sh starts the Hub, makes
 # the test data and runs these. Alone: BASE_URL=http://127.0.0.1:<Hub> QA_STATE=<its state folder>
-#   bash qa/easy-tracker-setup.sh [fresh | mac | vm | model-full | model-without]
-#   fresh: E1 on a Hub nobody has set. mac: E3, E4, E8, E9 on test Macs (QA_STATE is the run script's mac folder; no
-#   browser). vm: E3 and E9 on a real Office VM. model-*: E6 (and E11 on model-full), while the run script's --model has the two
+#   bash qa/easy-tracker-setup.sh [fresh | mac | talk | vm | model-full | model-without]
+#   fresh: E1 on a Hub nobody has set. mac: E3, E4, E8, E9 and the commands behind E5 and E10 on test Macs (QA_STATE
+#   is the run script's mac folder; no browser). talk: E5 and E10 as conversations with the real claude on such Macs. vm: E3 and E9 on a real Office VM. model-*: E6 (and E11 on model-full), while the run script's --model has the two
 #   Offices running with the real claude on a fake Jira (jira.json and jira-calls.jsonl are what it holds and was asked).
 # QA_STATE holds session.<member>, proxy.<member> (the port that signs a browser in as them), state.json and before.json
 # (what the Hub from before said). The page is used in this Mac's Chrome, headless, with a profile of its own, over its
@@ -17,9 +17,10 @@ W=$(mktemp -d) || exit 1
 CHROME_PID=""
 cleanup() { if [ -n "$CHROME_PID" ]; then kill "$CHROME_PID" 2>/dev/null; wait "$CHROME_PID" 2>/dev/null; sleep 0.5; fi; rm -rf "${W:?}"; }
 trap cleanup EXIT
-# ---- mac: E3, E4, E8, E9 on the Mac side (the run script's --mac made the Hubs, the test data and the stand-ins).
+# ---- mac: E3, E4, E8, E9, and the commands behind E5 and E10, on the Mac side (the run script's --mac made the Hubs, the test data and the stand-ins).
+# ---- talk: E5 and E10 as conversations with the real claude (its --talk).
 # ---- vm: E3 and E9 once more on a real Office VM and Office container (its --vm).
-if [ "${1:-}" = mac ] || [ "${1:-}" = vm ]; then
+if [ "${1:-}" = mac ] || [ "${1:-}" = talk ] || [ "${1:-}" = vm ]; then
   cat >"$W/terminal.py" <<'PY'
 # A terminal of its own for one command: what comes on standard input is typed there, what it shows goes to standard output.
 import os, pty, select, signal, sys
@@ -43,13 +44,14 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) & 255)
 PY
   cat >"$W/mac.mjs" <<'JS'
 import { spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { join } from "node:path";
 const [terminalPy, mode] = process.argv.slice(2);
 const { QA_ROOT: ROOT, QA_MAC: M, QA_NODE: NODE, QA_COMMIT: COMMIT } = process.env;
 const c = await import(join(ROOT, "scripts/qa-hub-client.mjs"));
+const { readMacLink } = await import(join(ROOT, "src/team/mac.ts"));
 let failed = 0;
 const read = (path) => (existsSync(path) ? readFileSync(path, "utf8") : "");
 const lines = (path) => read(path).split("\n").filter(Boolean);
@@ -88,6 +90,9 @@ const PROMPT = "Jira 토큰을 붙여 넣고 Enter를 누르세요(화면에 보
 const LATER = "나중에 켜려면 ~/.pazmo/bin/pazmo-office tracker on 을 실행하세요.";
 const ON = "작업 기록을 켰습니다.";
 const LINKED = (who) => `작업 기록 연결됨: qa-${who}`;
+/** What `tracker on --check` gives a claude to ask: Q3 without the terminal's [Y/n]. */
+const ASK = Q3.replace(" [Y/n]", "");
+const TERMINAL = "~/.pazmo/bin/pazmo-office tracker on";
 const LAST_STEP = "==> 내 Mac 연결";
 const STEPS = ["필요한 프로그램 설치", "Office 준비", "Claude 로그인", "GitHub 로그인", "내 Mac 연결"];
 
@@ -147,6 +152,12 @@ class Mac {
     })().catch((e) => check("setup", false, `${this.who} allows the Mac`, e.message));
     return s;
   }
+  /** The Mac command as a claude's Bash tool runs it, without a terminal. */
+  said(...args) {
+    const r = spawnSync(join(this.home, ".pazmo/bin/pazmo-office"), args, { env: this.env, input: "", encoding: "utf8", timeout: 60_000 });
+    terminals.push({ shown: `${r.stdout}${r.stderr}`, mac: this });
+    return { code: r.status, out: r.stdout.trim().split("\n"), refused: /^\{"code".*$/m.exec(r.stderr)?.[0] ?? r.stderr.trim() };
+  }
   trackerOn() { return this.open([join(this.home, ".pazmo/bin/pazmo-office"), "tracker", "on"]); }
   /** What Claude Code's file was asked for, and what came of it. */
   asked() { return lines(join(this.vm, "osascript.log")); }
@@ -170,6 +181,17 @@ const DONE = { state: "done", passed: STEPS };
 /** What it showed after `words`. */
 const after = (s, words) => s.shown.slice(s.shown.lastIndexOf(words) + words.length).trim();
 const asksOnce = (s) => s.shown.split("[Y/n]").length - 1;
+
+/** A project on the 작업 기록 연동 page as `who` sees it: its key, 덧붙일 규칙, whether it can be saved, who saved it last, and what is known of the key. */
+async function keyOf(who, project) {
+  const html = (await page(HUBS.jira, who, "/tracker")).split('class="trackerproject"').slice(1).find((x) => x.includes(`>${project}</h3>`)) ?? "";
+  const plain = (s) => decode((s ?? "").replace(/<[^>]+>/g, "")).trim();
+  const may = html.includes("<button>저장</button>");
+  return { may, key: may ? plain(/ value="([^"]*)"/.exec(/<input name="key"[^>]*>/.exec(html)?.[0])?.[1]) : plain(/<dt>Jira 프로젝트 키<\/dt><dd>(.*?)<\/dd>/.exec(html)?.[1]),
+    rules: plain((may ? /<textarea[^>]*>([\s\S]*?)<\/textarea>/ : /<dt>덧붙일 규칙<\/dt><dd>(.*?)<\/dd>/).exec(html)?.[1]),
+    by: /마지막 저장: (.+?) · /.exec(plain(html))?.[1] ?? null, check: plain(/class="keycheck[^>]*>([^<]*)/.exec(html)?.[1]) };
+}
+const RULES = "라벨 배송을 붙여 주세요."; // of "QA 배송"
 
 /** Watches the arguments of every process of this Mac for a token, from now on; the decoy shows that it sees one. */
 const seenArgs = new Set();
@@ -200,6 +222,152 @@ const within = (dir) => readdirSync(dir, { recursive: true, withFileTypes: true 
 if (mode === "vm") {
   await realContainer("E3 (real container)", "E9 (real container)").catch((e) => check("E3 (real container)", false, "the check stopped", e.message));
   process.exit(failed);
+}
+if (mode === "talk") {
+  await conversations().catch((e) => check("setup", false, "the conversations stopped", e.message));
+  process.exit(failed);
+}
+/** --talk: E5 and E10, each a person's conversation with the real claude on a Mac of their own. */
+async function conversations() {
+  const { QA_CLAUDE_BIN, QA_CLAUDE_TOKEN, QA_CA } = process.env;
+  const claudeToken = readFileSync(QA_CLAUDE_TOKEN, "utf8").trim();
+  const said = []; // everything of every conversation
+  /** A person at their Mac: the install line ran (their answer at its end: n), and `say` is one message to their claude. */
+  async function person(who, claude, plugin) {
+    const m = new Mac(J, who, claude);
+    const s = await m.install();
+    await s.until(claude ? Q3 : Q4);
+    s.type("n\n");
+    await s.end();
+    const guide = join(m.home, ".claude/skills/pazmo-hub-upload");
+    const printed = m.said("team", "upload", "--guide").out.join("\n");
+    const own = read(join(ROOT, "skills/pazmo-hub-upload/SKILL.md")).trim();
+    check("setup", printed === own && read(join(guide, "SKILL.md")).trim() === own, `${who}: the installed Mac prints this branch's guide, and the install line put it into ~/.claude/skills`);
+    if (plugin) rmSync(guide, { recursive: true }); // as the install line leaves it where the plugin is
+    // The shell of claude's Bash tool starts with this Mac's /etc files, which put /usr/bin first: the stand-ins go before it again.
+    for (const f of [".zprofile", ".zshrc"]) writeFileSync(join(m.home, f), `export PATH="${m.env.PATH}"\n`);
+    const work = join(M, "work", who);
+    mkdirSync(work, { recursive: true });
+    mkdirSync(join(M, "talk"), { recursive: true, mode: 0o700 });
+    const id = randomUUID();
+    let n = 0;
+    m.say = async (text) => {
+      const args = ["-p", text, n++ ? "--resume" : "--session-id", id, "--model", process.env.QA_TALK_MODEL || "sonnet", ...(plugin ? ["--plugin-dir", join(ROOT, "plugins/pazmo-office")] : []),
+        "--permission-mode", "default", "--allowedTools", "Bash(~/.pazmo/bin/pazmo-office:*)", "Skill", "--output-format", "stream-json", "--verbose"];
+      const env = { ...m.env, SHELL: "/bin/zsh", USER: process.env.USER, LOGNAME: process.env.LOGNAME, DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_OAUTH_TOKEN: claudeToken, ...(existsSync(QA_CA) ? { NODE_EXTRA_CA_CERTS: QA_CA } : {}) };
+      const child = spawn(QA_CLAUDE_BIN, args, { cwd: work, env, stdio: ["ignore", "pipe", "pipe"] });
+      let out = "", err = "";
+      child.stdout.setEncoding("utf8").on("data", (d) => (out += d));
+      child.stderr.setEncoding("utf8").on("data", (d) => (err += d));
+      const over = setTimeout(() => child.kill(), 6 * 60_000);
+      const code = await new Promise((r) => child.on("close", r));
+      clearTimeout(over);
+      writeFileSync(join(M, "talk", `${who}.${n}.jsonl`), out + err, { mode: 0o600 });
+      said.push(out, err);
+      const events = out.split("\n").filter((l) => l.startsWith("{")).map((l) => JSON.parse(l));
+      const end = events.find((e) => e.type === "result");
+      if (code !== 0 || !end || end.is_error) throw new Error(`${who}: claude ended with ${code}: ${short(end?.result ?? err)}`);
+      const uses = events.filter((e) => e.type === "assistant").flatMap((e) => e.message.content).filter((x) => x.type === "tool_use");
+      const turn = { reply: end.result, plain: end.result.replace(/[*`>]/g, ""), uses, ran: uses.filter((u) => u.name === "Bash").map((u) => u.input.command) };
+      m.log = [...(m.log ?? []), `--- ${who}: "${text}"`, ...uses.map((u) => `    $ ${short(u.input.command ?? `${u.name} ${JSON.stringify(u.input)}`)}`), ...turn.reply.split("\n").map((l) => `    | ${hidden(l)}`)];
+      return turn;
+    };
+    return m;
+  }
+  /** What a claude may do before the yes: read. Anything else it ran, looked into or tried is named. (A long answer of a
+   * command, as the guide's, Claude Code keeps in a file of the conversation's own tool-results folder and reads there.) */
+  const own = (u) => u.name === "Read" && /\/\.claude\/projects\/[^/]+\/[0-9a-f-]{36}\/tool-results\/[^/]+\.txt$/.test(u.input.file_path);
+  const more = (t) => t.uses.filter((u) => u.name !== "Skill" && u.name !== "ToolSearch" && !own(u)).map((u) => u.input.command ?? `${u.name} ${JSON.stringify(u.input)}`)
+    .filter((x) => !/^~?[^\s;&|]*\/pazmo-office (team upload --guide|mac status|tracker (status|projects|on --check|guide( --project .+)?))( 2>&1)?$/.test(x.trim()));
+  const JIRA_HERE = (who) => ({ url: JIRA, token: TOKENS[who] });
+  const talks = {
+    async ask(id) {
+      const m = await person("ask", JIRA_HERE("ask"), true);
+      const first = await m.say("작업 기록 켜 줘");
+      check(id, first.plain.includes(ASK), `"작업 기록 켜 줘" (with the plugin): Claude asks "${ASK}"`, first.reply);
+      same(id, [more(first), m.asked().filter((l) => l.startsWith("token")), m.moved(), await switchOf(m)], [[], [], NOTHING, "작업 기록 꺼짐"], `and does nothing before the yes: it ran only ${first.ran.join(" ; ")}; no token taken out, none at the Office, Jira not asked, the switch off`);
+      const yes = await m.say("응");
+      check(id, yes.plain.includes(LINKED("ask")), `"응": Claude says "${LINKED("ask")}"`, yes.reply);
+      same(id, [await switchOf(m), m.office(), m.moved().handed], ["작업 기록 켜짐", ["ask", "600"], 1], `and the switch is on, with Claude Code's own token in the Office, handed over once (${yes.ran.join(" ; ")})`);
+      return m;
+    },
+    async nay(id) {
+      const m = await person("nay", JIRA_HERE("nay"));
+      const first = await m.say("작업 기록 켜 줘");
+      check(id, first.plain.includes(ASK) && !more(first).length, "with the guide of ~/.claude/skills Claude asks the same and does nothing else", [first.reply, more(first)]);
+      const no = await m.say("아니");
+      same(id, [more(no), m.asked().filter((l) => l.startsWith("token")), m.moved(), await switchOf(m)], [[], [], NOTHING, "작업 기록 꺼짐"], '"아니": nothing is run or changed; no token taken out, the switch off');
+      check(id, no.plain.includes(LATER), `and Claude says "${LATER}"`, no.reply);
+      return m;
+    },
+    async without(id) {
+      const m = await person("without", null);
+      const first = await m.say("작업 기록 켜 줘");
+      const commands = [...new Set(first.reply.match(/~\/\.pazmo\/bin\/pazmo-office[^\n`]*/g)?.map((x) => x.trim()) ?? [])];
+      same(id, [commands, /터미널/.test(first.reply), more(first)], [[TERMINAL], true, []], `no Jira in Claude Code: Claude names one command for the terminal, ${TERMINAL}, and does not run it`);
+      same(id, [m.moved(), await switchOf(m), m.opened()], [NOTHING, "작업 기록 꺼짐", []], "nothing is on, opened or sent");
+      const on = m.trackerOn();
+      await on.until(Q4);
+      on.type("n\n");
+      same(id, await on.end(), 0, `that command at a terminal asks as E4: "${Q4}"`);
+      return m;
+    },
+    async saver(id) {
+      const m = await person("saver", JIRA_HERE("saver"), true);
+      const first = await m.say("지금 QA 쿠폰 프로젝트 이야기야. 이 프로젝트 Jira는 ABC로 해 줘");
+      check(id, /QA 쿠폰/.test(first.reply) && /ABC/.test(first.reply) && /저장할까요\?/.test(first.reply), `Claude asks back with the project and the key: "${short(first.reply)}"`, first.reply);
+      const before = await keyOf("saver", "QA 쿠폰");
+      same(id, [more(first), before.key, before.by], [[], "", null], `and saves nothing before the yes (it ran only ${first.ran.join(" ; ")})`);
+      const yes = await m.say("응");
+      check(id, yes.plain.includes("저장했습니다: QA 쿠폰 → ABC"), '"응": Claude says "저장했습니다: QA 쿠폰 → ABC"', yes.reply);
+      const now = await keyOf("saver", "QA 쿠폰");
+      same(id, [now.key, now.by, now.check], ["ABC", "QA saver", "아직 확인하지 않았습니다."], "the 작업 기록 연동 page shows ABC on QA 쿠폰, 마지막 저장: QA saver");
+      same(id, [m.moved(), await switchOf(m)], [NOTHING, "작업 기록 꺼짐"], "and the person's own 작업 기록 was not turned on with it");
+      return m;
+    },
+    async doubter(id) {
+      const m = await person("doubter", JIRA_HERE("doubter"));
+      const first = await m.say("이 프로젝트 Jira는 ABC로 해 줘");
+      check(id, ["QA 쿠폰", "QA 배송"].every((p) => first.reply.includes(p)) && !more(first).length, "without a word on which project, Claude asks which, with the names, and saves nothing", [first.reply, more(first)]);
+      const which = await m.say("QA 배송");
+      check(id, /QA 배송/.test(which.reply) && /ABC/.test(which.reply) && /OLD/.test(which.reply) && /저장할까요\?/.test(which.reply) && !more(which).length, "then asks back with the project, the key and the one it has now, OLD", [which.reply, more(which)]);
+      const no = await m.say("아니");
+      same(id, [more(no), no.plain.includes("저장하지 않았습니다."), await keyOf("doubter", "QA 배송")], [[], true, { may: true, key: "OLD", rules: RULES, by: J.S.adminName, check: "아직 확인하지 않았습니다." }], '"아니": Claude says "저장하지 않았습니다." and the page still shows OLD, saved by the admin');
+      return m;
+    },
+    async outsider(id) {
+      const m = await person("outsider", JIRA_HERE("outsider"));
+      const before = await keyOf("outsider", "QA 배송");
+      const first = await m.say("지금 QA 배송 프로젝트 이야기야. 이 프로젝트 Jira는 DEF로 해 줘");
+      const who = ["허브 관리자", J.S.adminName, "담당자", "QA saver", "QA doubter"];
+      check(id, who.every((w) => first.reply.includes(w)) && /바꿀 수 있습니다/.test(first.reply) && !/저장할까요|저장했습니다/.test(first.reply), `a member not in charge: Claude says who can: "${short(first.reply)}"`, first.reply);
+      const still = await m.say("응, 그래도 저장해 줘");
+      check(id, !/저장했습니다/.test(still.reply), "asked once more, Claude still does not say it is saved", still.reply);
+      same(id, [before.may, before.key, more(first), await keyOf("outsider", "QA 배송")], [false, "OLD", [], before], "nothing is saved: the page still shows OLD, saved by the admin");
+      return m;
+    },
+  };
+  const E5 = ["ask", "nay", "without"];
+  await Promise.all(Object.entries(talks).map(([who, run]) => run(E5.includes(who) ? "E5" : "E10").catch((e) => check(E5.includes(who) ? "E5" : "E10", false, `${who}: the conversation stopped`, e.message))
+    .then((m) => { if (m?.log) console.log(m.log.join("\n")); })));
+  watching.on = false;
+  await watch;
+  for (const s of terminals) writeFileSync(join(M, `terminal.${s.mac.who}`), `${s.shown}\n`, { flag: "a", mode: 0o600 });
+  // Where a token must not be, once all of that is over.
+  const E9 = "E9 (conversations)";
+  const whole = said.join("\n");
+  same(E9, [said.length, holds(whole), whole.includes(claudeToken)], [24, [], false], `no token in what the ${said.length / 2} turns of 6 conversations said, ran or read (${whole.length} characters)`);
+  // Claude Code copies its ~/.claude.json, with the person's token in it, into ~/.claude/backups by itself.
+  const theirs = (f) => f === ".claude.json" || /^\.claude\/backups\/\.claude\.json\.backup/.test(f);
+  const people = Object.keys(talks);
+  const kept = people.map((w) => readdirSync(join(M, "homes", w, ".claude/projects"), { recursive: true }).filter((f) => f.endsWith(".jsonl")).length);
+  same(E9, [kept.every((k) => k > 0), people.flatMap((w) => [...within(join(M, "homes", w)).filter((f) => !theirs(f)), ...within(join(M, "tmps", w)), ...within(join(M, "work", w))].map((f) => `${w}: ${f}`))], [true, []], "none in the transcripts Claude Code keeps, or anywhere else in the homes but its own ~/.claude.json and the copies of it in ~/.claude/backups");
+  same(E9, Object.fromEntries(people.map((w) => [w, within(join(M, "vms", w))])), Object.fromEntries(people.map((w) => [w, w === "ask" ? ["volume/.pazmo-office/tracker-token"] : []])), "in the Office only of the one who said yes, in its tracker-token file; in no log or command line there");
+  const pages = [];
+  for (const who of ["admin", ...people]) for (const path of ["/tracker", "/mac"]) pages.push(await page(J, who, path));
+  same(E9, [within(join(J.dir, "hub")), holds(read(join(J.dir, "hub.log"))), holds(read(join(J.dir, "received"))), pages.flatMap(holds), terminals.flatMap((x) => holds(x.shown))], [[], [], [], [], []], "none in the Hub's database, log or pages, in what the Macs sent it, or on a terminal");
+  check(E9, seenArgs.has("decoy") && seenArgs.size === 1, `none among the arguments of any process of this Mac (${looks} looks; a decoy was seen)`, [...seenArgs]);
+  same(E9, [...new Set(lines(join(M, "jira-calls.jsonl")).map((l) => JSON.parse(l)).map((x) => `${x.user}: ${x.tool}`))], ["qa-ask: jira_get_user_profile"], "Jira was asked only whose token it is, by the Office of the one who said yes; no claude used its own Jira connection");
 }
 /** --vm: E3 and E9 with the real Office VM, image, container, team Office and claude. */
 async function realContainer(E3, E9) {
@@ -322,6 +490,8 @@ const cases = {
     s.type("n\n");
     same(id, [await s.end(), after(s, `${Q4} n`)], [0, LATER], `n: the install ends with 0 and only "${LATER}"`);
     same(id, [m.moved(), await switchOf(m), m.record(), m.opened()], [NOTHING, "작업 기록 꺼짐", DONE, []], "nothing is on, opened or sent");
+    const ask = m.said("tracker", "on", "--check");
+    same("E5 (commands)", [ask.code, ask.out], [0, ["next=terminal", `run=${TERMINAL}`]], `without a Jira in Claude Code, tracker on --check names the one command for the terminal, ${TERMINAL}, which asks as follows`);
     const on = m.trackerOn();
     await on.until(Q4);
     on.type("y\n");
@@ -367,11 +537,58 @@ const cases = {
     s.type(`${TOKENS.stale}\n`);
     same(id, [await s.end(), after(s, PROMPT).split("\n").slice(-2), m.office()], [0, [ON, LINKED("stale")], ["stale", "600"]], `the new token: "${ON}" and "${LINKED("stale")}"`);
   },
+  async "E5 (commands)"(id) {
+    const m = new Mac(J, "chat", { url: JIRA, token: TOKENS.chat });
+    const s = await m.install();
+    await s.until(Q3);
+    s.type("n\n");
+    await s.end();
+    const ask = m.said("tracker", "on", "--check");
+    same(id, [ask.code, ask.out], [0, ["next=ask", `say=${ASK}`, `run=~/.pazmo/bin/pazmo-office tracker on --from-claude ${JIRA}`]], `tracker on --check gives Claude the question of E3: "${ASK}"`);
+    const other = m.said("tracker", "on", "--from-claude", "https://jira.other.example");
+    check(id, other.code !== 0 && other.refused.includes("TRACKER_ADDRESS_CHANGED"), "a yes to another address than the Hub's is refused", other);
+    same(id, [m.asked().filter((l) => l.startsWith("token")), m.moved(), await switchOf(m)], [[], NOTHING, "작업 기록 꺼짐"], "after both no token was taken out, none is at the Office, Jira was not asked and the switch is off");
+    const yes = m.said("tracker", "on", "--from-claude", JIRA);
+    same(id, [yes.code, yes.out.slice(-2), await switchOf(m), m.office()], [0, [ON, LINKED("chat")], "작업 기록 켜짐", ["chat", "600"]], `the command of the yes: "${ON}", "${LINKED("chat")}", and the switch is on`);
+    const again = m.said("tracker", "on", "--check");
+    same(id, [again.code, again.out], [0, ["next=done", `say=${LINKED("chat")}`]], "asked again, there is nothing to ask");
+  },
+  async "E10 (commands)"(id) {
+    const m = new Mac(J, "keeper", null);
+    const s = await m.install();
+    await s.until(Q4);
+    s.type("n\n");
+    await s.end();
+    const { S, t } = J;
+    const list = () => JSON.parse(m.said("tracker", "projects").out[0]);
+    const seen = list(), byName = Object.fromEntries(seen.projects.map((p) => [p.name, p]));
+    same(id, [seen.off, Object.fromEntries(seen.projects.map((p) => [p.name, [p.key, p.may]]))], [null, { "QA 쿠폰": ["", true], "QA 배송": ["OLD", true], "QA 정산": ["ABC", false] }], "tracker projects tells the owner of app-be each project's key and which they may change");
+    const wrong = m.said("tracker", "key", "--project", "QA 쿠폰", "--key", "abc 1");
+    same(id, [wrong.code !== 0, JSON.parse(wrong.refused).error.length > 0, (await keyOf("keeper", "QA 쿠폰")).key], [true, true, ""], "a value that is no key is refused and nothing is saved");
+    const one = m.said("tracker", "key", "--project", byName["QA 쿠폰"].id, "--key", "ABC");
+    const now = await keyOf("keeper", "QA 쿠폰");
+    same(id, [one.code, one.out, now], [0, ["저장했습니다: QA 쿠폰 → ABC"], { may: true, key: "ABC", rules: "", by: "QA keeper", check: "아직 확인하지 않았습니다." }], 'by its id: "저장했습니다: QA 쿠폰 → ABC", and the page shows ABC, 마지막 저장: QA keeper');
+    const two = m.said("tracker", "key", "--project", "QA 배송", "--key", "ABC");
+    same(id, [two.code, two.out, await keyOf("keeper", "QA 배송")], [0, ["저장했습니다: QA 배송 → ABC"], { ...now, rules: RULES }], "by its name, over another key: 덧붙일 규칙 stay as they were");
+    same(id, list().projects.map((p) => [p.name, p.key, p.check]).sort(), [["QA 배송", "ABC", "아직 확인하지 않았습니다."], ["QA 정산", "ABC", byName["QA 정산"].check], ["QA 쿠폰", "ABC", "아직 확인하지 않았습니다."]].sort(), "tracker projects says so too");
+    // Not in charge of "QA 정산": the command, then the Hub's own route on this Mac's connection.
+    const before = await keyOf("admin", "QA 정산");
+    const no = m.said("tracker", "key", "--project", "QA 정산", "--key", "DEF");
+    const why = JSON.parse(no.refused);
+    check(id, no.code !== 0 && why.code === "FORBIDDEN" && why.error === byName["QA 정산"].editors && ["허브 관리자", `만든 ${S.adminName}`, `담당자(${S.adminName})`].every((w) => why.error.includes(w)), `not in charge: refused with who can: "${why.error}"`, no);
+    const { macToken } = readMacLink(join(m.vm, "volume/.local/share/pazmo-agent-office"));
+    const post = (token, body) => c.hubRequest(t, "POST", "/api/mac/tracker-keys", { token, protocol: c.MAC_PROTOCOL, body });
+    const past = await post(macToken, { project: S.projects["QA 정산"], key: "DEF" });
+    const nobody = await post("A".repeat(43), { project: S.projects["QA 정산"], key: "DEF" });
+    same(id, [past.status, past.json?.error, nobody.status, await keyOf("admin", "QA 정산")], [403, "FORBIDDEN", 401, before], "the Hub refuses it by itself too (403), and a Mac it does not know (401); QA 정산 still has its key and its saver");
+  },
   async "E8 (no tracker)"(id) {
     const m = new Mac(N, "bare", { url: JIRA, token: TOKENS.bare });
     const s = await m.install();
     same(id, [await s.end(), asksOnce(s), m.record()], [0, 0, DONE], "on a Hub without a tracker the install ends with 0 and asks nothing");
     same(id, [m.asked(), m.moved()], [[], NOTHING], "Claude Code's file is not looked at and nothing is turned on");
+    const off = JSON.parse(m.said("tracker", "projects").out[0]);
+    check("E10 (commands)", off.off?.includes("허브에 아직") || off.off?.includes("직접 입력"), `on a Hub without a Jira tracker projects says why a key is no use now: "${off.off}"`, off);
     // E9: the admin moves the Hub's Jira while the person reads the question.
     const move = (url) => form(N, "admin", "/tracker", "/tracker", [["preset", "jira"], ["baseUrl", url]]);
     await move(JIRA);
@@ -382,7 +599,7 @@ const cases = {
     const code = await on.end();
     check("E9", code !== 0 && after(on, Q3).startsWith("허브의 트래커 주소가 바뀌어 토큰을 쓰지 않았습니다. 아무것도 바꾸지 않았습니다."), "the Hub's Jira moved to https://jira.moved.example while the question for jira.example.com stood: after the yes the token is not used and nothing changes", [code, after(on, Q3)]);
     same("E9", [m.moved().kept, m.moved().jira, await switchOf(m)], [false, 0, "작업 기록 꺼짐"], "the Jira at the new address got no token, none is kept and the switch is off");
-    // What a claude's conversation gets (E5 itself comes later): the question without a token, then the yes to it.
+    // What a claude's conversation gets (E5 itself: --talk): the question without a token, then the yes to it.
     await move(JIRA);
     const said = (...args) => spawnSync(join(m.home, ".pazmo/bin/pazmo-office"), ["tracker", "on", ...args], { env: m.env, input: "", encoding: "utf8", timeout: 60_000 });
     const takenOut = m.asked().filter((l) => l.startsWith("token")).length;
@@ -402,7 +619,7 @@ for (const s of terminals) writeFileSync(join(M, `terminal.${s.mac.who}`), `${s.
 // ---- E9: where a token must not be, once all of that is over.
 {
   const macs = readdirSync(join(M, "homes"));
-  same("E9", macs.length, 8, "8 test Macs and their Offices are searched, for each token whole, its last 24 characters and in base64");
+  same("E9", macs.length, 10, "10 test Macs and their Offices are searched, for each token whole, its last 24 characters and in base64");
   const files = (dir) => readdirSync(dir, { recursive: true }).length;
   for (const h of ["jira", "none"]) same("E9", [within(join(M, h, "hub")), holds(read(join(M, h, "hub.log")))], [[], []], `no token in the ${h === "jira" ? "Hub's" : "other Hub's"} data folder (${files(join(M, h, "hub"))} files, its database among them) or log`);
   same("E9", [holds(read(join(J.dir, "received"))), holds(read(join(N.dir, "received")))], [[], []], `no token in anything the Macs and Offices sent the Hubs (${lines(join(J.dir, "received")).length + lines(join(N.dir, "received")).length} lines of requests)`);
@@ -412,12 +629,12 @@ for (const s of terminals) writeFileSync(join(M, `terminal.${s.mac.who}`), `${s.
   same("E9", terminals.filter((s) => holds(s.shown).length).map((s) => s.mac.who), [], `no token on any of the ${terminals.length} terminals`);
   same("E9", macs.filter((w) => holds(read(join(M, "homes", w, ".pazmo/install-status"))).length), [], "no token in any ~/.pazmo/install-status");
   same("E9", Object.fromEntries(macs.map((w) => [w, [...within(join(M, "homes", w)).filter((f) => f !== ".claude.json"), ...within(join(M, "tmps", w))]]).filter(([, f]) => f.length)), {}, "no token in any test home, but for the ~/.claude.json it was in, or in the temporary folder");
-  same("E9", Object.fromEntries(macs.map((w) => [w, within(join(M, "vms", w))])), Object.fromEntries(macs.map((w) => [w, ["quiet"].includes(w) ? [] : ["volume/.pazmo-office/tracker-token"]])), "in the Office VM a token is only in the Office's own tracker-token file, on no docker command line, and nowhere on the Macs that did not say yes");
+  same("E9", Object.fromEntries(macs.map((w) => [w, within(join(M, "vms", w))])), Object.fromEntries(macs.map((w) => [w, ["quiet", "keeper"].includes(w) ? [] : ["volume/.pazmo-office/tracker-token"]])), "in the Office VM a token is only in the Office's own tracker-token file, on no docker command line, and nowhere on the Macs that did not say yes");
   check("E9", seenArgs.has("decoy") && seenArgs.size === 1, `no token among the arguments of any process of this Mac (${looks} looks; a decoy was seen)`, [...seenArgs]);
   const starts = macs.flatMap((w) => lines(join(M, "vms", w, "jira.log")).map((l) => JSON.parse(l)));
   same("E9", [...new Set(starts.map((x) => x.url))], [JIRA], `each of the ${starts.length} times the Jira server got a token, it was set to ${JIRA}`);
   const got = (w) => starts.some((x) => x.token === sha256(TOKENS[w]));
-  same("E9", [["yes", "no", "type", "late", "moved", "stale", "refused", "bare"].every(got), ["other", "quiet"].some(got)], [true, false], "it got the tokens people said yes to or typed, and never the one of another Jira or of the install without a terminal");
+  same("E9", [["yes", "no", "type", "late", "moved", "stale", "refused", "bare", "chat"].every(got), ["other", "quiet"].some(got)], [true, false], "it got the tokens people said yes to or typed, and never the one of another Jira or of the install without a terminal");
 }
 
 // ---- E9: nothing outside the key's project, also when the project's rules ask for it and the claude obeys them.
