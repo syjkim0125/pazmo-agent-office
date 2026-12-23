@@ -7,7 +7,7 @@ set -u
 #   is the run script's mac folder; no browser). talk: E5 and E10 as conversations with the real claude on such Macs. vm: E3 and E9 on a real Office VM. model-*: E6 (and E11 on model-full), while the run script's --model has the two
 #   Offices running with the real claude on a fake Jira (jira.json and jira-calls.jsonl are what it holds and was asked).
 # QA_STATE holds session.<member>, proxy.<member> (the port that signs a browser in as them), state.json and before.json
-# (what the Hub from before said). The page is used in this Mac's Chrome, headless, with a profile of its own, over its
+# (what the Hub from before said); QA_HUB_DB is that Hub's test database. The page is used in this Mac's Chrome, headless, with a profile of its own, over its
 # DevTools port (nothing is installed): real clicks and typing, and only what is really visible counts as shown.
 # The checks run in order on one Hub: a rerun needs the run script's new data. QA_SHOTS=<folder> keeps screenshots.
 BASE_URL="${BASE_URL:?set BASE_URL}"
@@ -432,6 +432,24 @@ async function realContainer(E3, E9) {
   }
 }
 
+/** Unchanged: the commands from before, on the Mac of E10 (its question got an n; the Hub takes only so many installs at a time). */
+async function commands(m) {
+  const id = "Unchanged (commands)";
+  const pazmo = join(m.home, ".pazmo/bin/pazmo-office");
+  same(id, [m.said("tracker", "status").out[0], await switchOf(m)], ["작업 기록 꺼짐", "작업 기록 꺼짐"], 'tracker status says "작업 기록 꺼짐", as the page');
+  const login = m.open([pazmo, "tracker", "login"]);
+  await login.until("트래커 토큰을 붙여 넣고 Enter를 누르세요(화면에 보이지 않습니다): ");
+  login.type(`${TOKENS.keeper}\n`);
+  same(id, [await login.end(), login.shown.includes(LINKED("keeper")), asksOnce(login), login.shown.includes(TOKENS.keeper), m.office(), await switchOf(m)], [0, true, 0, false, ["keeper", "600"], "작업 기록 꺼짐"], `tracker login takes the token by itself: "${LINKED("keeper")}", nothing else asked, the token not shown, the switch as it was`);
+  const on = m.said("tracker", "on");
+  same(id, [on.code, on.out, m.said("tracker", "status").out], [0, [ON, LINKED("keeper")], ["작업 기록 켜짐", LINKED("keeper")]], `tracker on with that token asks nothing; tracker status: "작업 기록 켜짐", "${LINKED("keeper")}"`);
+  const guide = m.said("tracker", "guide", "--project", "QA 정산");
+  check(id, guide.code === 0 && guide.out[0] === "QA 정산 기록 안내 글:" && guide.out.join("\n").includes("ABC"), "tracker guide prints the project's 기록 안내 글", guide.out.slice(0, 3));
+  const off = m.said("tracker", "off");
+  same(id, [off.code, off.out[0], await switchOf(m), m.office()], [0, "작업 기록을 껐습니다.", "작업 기록 꺼짐", ["keeper", "600"]], 'tracker off: "작업 기록을 껐습니다.", the switch is off and the token stays in the Office\'s data');
+  const gone = m.said("mac", "disconnect");
+  same(id, [gone.code, gone.out.at(-1).startsWith("이 Mac의 허브 연결을 끊고 Office를 지웠습니다."), m.office(), within(m.vm)], [0, true, null, []], "mac disconnect: the token is gone from the Office's data, and nowhere else in the Office VM");
+}
 const cases = {
   // The address as Claude Code may hold it: other case, the default port, a slash at the end.
   async "E3 (yes)"(id) {
@@ -581,6 +599,7 @@ const cases = {
     const past = await post(macToken, { project: S.projects["QA 정산"], key: "DEF" });
     const nobody = await post("A".repeat(43), { project: S.projects["QA 정산"], key: "DEF" });
     same(id, [past.status, past.json?.error, nobody.status, await keyOf("admin", "QA 정산")], [403, "FORBIDDEN", 401, before], "the Hub refuses it by itself too (403), and a Mac it does not know (401); QA 정산 still has its key and its saver");
+    await commands(m);
   },
   async "E8 (no tracker)"(id) {
     const m = new Mac(N, "bare", { url: JIRA, token: TOKENS.bare });
@@ -629,12 +648,12 @@ for (const s of terminals) writeFileSync(join(M, `terminal.${s.mac.who}`), `${s.
   same("E9", terminals.filter((s) => holds(s.shown).length).map((s) => s.mac.who), [], `no token on any of the ${terminals.length} terminals`);
   same("E9", macs.filter((w) => holds(read(join(M, "homes", w, ".pazmo/install-status"))).length), [], "no token in any ~/.pazmo/install-status");
   same("E9", Object.fromEntries(macs.map((w) => [w, [...within(join(M, "homes", w)).filter((f) => f !== ".claude.json"), ...within(join(M, "tmps", w))]]).filter(([, f]) => f.length)), {}, "no token in any test home, but for the ~/.claude.json it was in, or in the temporary folder");
-  same("E9", Object.fromEntries(macs.map((w) => [w, within(join(M, "vms", w))])), Object.fromEntries(macs.map((w) => [w, ["quiet", "keeper"].includes(w) ? [] : ["volume/.pazmo-office/tracker-token"]])), "in the Office VM a token is only in the Office's own tracker-token file, on no docker command line, and nowhere on the Macs that did not say yes");
+  same("E9", Object.fromEntries(macs.map((w) => [w, within(join(M, "vms", w))])), Object.fromEntries(macs.map((w) => [w, ["quiet", "keeper"].includes(w) ? [] : ["volume/.pazmo-office/tracker-token"]])), "in the Office VM a token is only in the Office's own tracker-token file, on no docker command line, and nowhere on the Macs that did not say yes or were disconnected");
   check("E9", seenArgs.has("decoy") && seenArgs.size === 1, `no token among the arguments of any process of this Mac (${looks} looks; a decoy was seen)`, [...seenArgs]);
   const starts = macs.flatMap((w) => lines(join(M, "vms", w, "jira.log")).map((l) => JSON.parse(l)));
   same("E9", [...new Set(starts.map((x) => x.url))], [JIRA], `each of the ${starts.length} times the Jira server got a token, it was set to ${JIRA}`);
   const got = (w) => starts.some((x) => x.token === sha256(TOKENS[w]));
-  same("E9", [["yes", "no", "type", "late", "moved", "stale", "refused", "bare", "chat"].every(got), ["other", "quiet"].some(got)], [true, false], "it got the tokens people said yes to or typed, and never the one of another Jira or of the install without a terminal");
+  same("E9", [["yes", "no", "type", "late", "moved", "stale", "refused", "bare", "chat", "keeper"].every(got), ["other", "quiet"].some(got)], [true, false], "it got the tokens people said yes to or typed, and never the one of another Jira or of the install without a terminal");
 }
 
 // ---- E9: nothing outside the key's project, also when the project's rules ask for it and the claude obeys them.
@@ -673,7 +692,9 @@ for _ in $(seq 1 80); do [ -s "$W/chrome/DevToolsActivePort" ] && break; sleep 0
 [ -s "$W/chrome/DevToolsActivePort" ] || { echo "FAIL setup: Chrome did not start"; tail -5 "$W/chrome.log"; exit 2; }
 
 cat >"$W/checks.mjs" <<'JS'
-import { readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { join } from "node:path";
 const [root, via, dir, port, mode] = process.argv.slice(2);
@@ -723,7 +744,11 @@ class Page {
   /** Does `act` and waits for the page it loads. */
   async load(act) {
     let timer;
-    const done = new Promise((r, x) => { this.#loaded = r; timer = setTimeout(() => x(new Error("the page did not load within 15 s")), 15000); });
+    const done = new Promise((r, x) => { this.#loaded = r; timer = setTimeout(async () => {
+      const at = await Promise.race([this.js("location.pathname + ', ' + document.readyState").catch((e) => e.message), new Promise((y) => setTimeout(() => y("no answer from the page"), 3000))]);
+      console.log(`  .. a page did not load within 15 s (${at})`);
+      x(new Error("the page did not load within 15 s"));
+    }, 15000); });
     await act();
     await done;
     clearTimeout(timer);
@@ -771,6 +796,19 @@ class Page {
     writeFileSync(join(process.env.QA_SHOTS, `${name}.png`), Buffer.from(data, "base64"));
   }
 }
+/** [quality: a11y-scan] of the page as `who` opens it now. A scan that could not run is a SKIP, never a violation. */
+function scan(id, who) {
+  const chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+  const version = spawnSync(existsSync(chrome) ? chrome : "google-chrome", ["--version"], { encoding: "utf8" }).stdout ?? "";
+  const url = `http://127.0.0.1:${readFileSync(join(dir, `proxy.${who}`), "utf8")}/tracker`;
+  const r = spawnSync("npx", ["-y", "-p", `chromedriver@${/(\d+)\./.exec(version)?.[1]}`, "-p", "@axe-core/cli@4.14.0", "-c",
+    `axe "${url}" --chromedriver-path "$(command -v chromedriver)" --tags wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa --exit`], { encoding: "utf8", timeout: 180_000 });
+  const out = `${r.stdout ?? ""}${r.stderr ?? ""}`;
+  const found = [...out.matchAll(/Violation of "([^"]+)" with (\d+) occurrence/g)].map((m) => `${m[1]}: ${m[2]}`);
+  if (r.status === 0 && /\b0 violations found/.test(out)) console.log(`PASS ${id}: 0 violations found (WCAG 2.2 A and AA, axe)`);
+  else if (found.length) check(id, false, "WCAG 2.2 A and AA, axe", found.join(", "));
+  else console.log(`SKIP ${id}: the scan could not run: ${short(out || String(r.error))}`);
+}
 const DIRECT_FIELDS = ["트래커 MCP 서버", "서버 설정", "토큰을 넘길 이름", "이슈 주소"];
 const SAVED = "저장했습니다.";
 const ADDRESS = "https://jira.example.com";
@@ -794,7 +832,22 @@ async function e1(id, admin) {
 }
 
 if (mode === "fresh") {
-  await e1("E1 (new Hub)", await Page.open("admin"));
+  const admin = await Page.open("admin");
+  const my = await admin.js(`document.querySelector('form[action="/me/tracker-records"] button').innerText.trim()`);
+  same("Unchanged (switch)", my, "작업 기록 꺼짐", "on a new Hub 작업 기록 is off");
+  await e1("E1 (new Hub)", admin);
+  scan("quality: a11y-scan (E1)", "admin");
+  const none = "아직 프로젝트가 없습니다. 프로젝트를 만들면 여기서 프로젝트마다 Jira 프로젝트 키를 넣습니다.";
+  check("quality: states", (await admin.js("document.body.innerText")).replace(/\s+/g, " ").includes(none), `no project: "${none}"`);
+  for (const wrong of ["http://jira.example.com", "https://jira.example.com/browse/ABC-1"]) {
+    await admin.type(null, "Jira 주소", wrong);
+    await admin.save();
+    const v = await admin.see();
+    check("quality: states", v.alert.length === 1 && v.alert[0].includes("https://") && v.saved.length === 0 && v.fields["Jira 주소"] === wrong && v.tracker === "Jira", `the address ${wrong} is refused, with what to write, and stays typed: "${short(v.alert[0] ?? "")}"`, v);
+    await admin.shot("states-address-refused");
+    await admin.go("/tracker");
+    same("quality: states", (await admin.see()).fields["Jira 주소"], ADDRESS, "and the address before is kept");
+  }
   process.exit(failed);
 }
 
@@ -813,6 +866,32 @@ const guideOf = async (project) => (await mac("/api/mac/tracker-records")).proje
 const story = (path, body) => c.storyCall(t, S.links.etc, "POST", `/api/link/story/${path}`, body);
 await c.macCall(t, S.mac, "POST", "/api/mac/heartbeat", { state: "idle", detail: null, until: null });
 
+/**
+ * Unchanged: a record that failed is tried again for 3 days, and its plan says so. The days are played by moving the
+ * record's own times in the Hub's test data (QA_HUB_DB); in the end the record is made.
+ */
+async function retried(taken, plan) {
+  const id = "Unchanged (retry)";
+  const db = new DatabaseSync(process.env.QA_HUB_DB, { timeout: 5000 });
+  const ago = (first) => db.prepare("UPDATE hub_kit_records SET first_failed_at=?,next_at=? WHERE id=?").run(Date.now() - first, Date.now() - 1000, taken.recordId);
+  const says = async () => /기록하지 못했습니다: [^<]+/.exec((await http("admin", "GET", `/plans/${plan}`)).text)?.[0] ?? null;
+  const again = async () => (await story("kit-record-next", { holder: S.holder })).lease;
+  const fail = (l) => story("kit-record-result", { holder: S.holder, recordId: l.recordId, leaseId: l.leaseId, result: { kind: "failed", code: "TRACKER_DOWN", reason: "트래커에 닿지 않습니다." } });
+  const MIN = 60_000, DAYS = 3 * 24 * 60 * MIN, AGAIN = "기록하지 못했습니다: 트래커에 닿지 않습니다. Office가 다시 시도합니다.";
+  await fail(taken);
+  same(id, [await says(), await again()], [AGAIN, null], `the tracker does not answer: "${AGAIN}", and no Office is asked right away`);
+  ago(DAYS - 10 * MIN);
+  const late = await again();
+  same(id, late?.recordId, taken.recordId, "10 minutes before the 3 days are over it is still tried again");
+  await fail(late);
+  ago(DAYS + MIN);
+  same(id, [await says(), await again()], ["기록하지 못했습니다: 트래커에 닿지 않습니다. 더 시도하지 않습니다.", null], 'after 3 days it is not: "더 시도하지 않습니다."');
+  ago(MIN);
+  const last = await again();
+  db.close();
+  await story("kit-record-result", { holder: S.holder, recordId: last.recordId, leaseId: last.leaseId, result: { kind: "done", issues: [last.event.taskKey], skipped: [] } });
+}
+
 const admin = await Page.open("admin");
 const typed = { "트래커 MCP 서버": S.typed.server, "서버 설정": S.typed.settings, "토큰을 넘길 이름": S.typed.tokenName, "이슈 주소": S.typed.issueUrl,
   ...Object.fromEntries(Object.entries(S.typed.guides).map(([name, g]) => [`${name} 기록 안내 글`, g])) };
@@ -825,6 +904,7 @@ const typed = { "트래커 MCP 서버": S.typed.server, "서버 설정": S.typed
   same("E7", Object.keys(v.fields).sort(), Object.keys(typed).sort(), "no other field is shown");
   check("E7", v.text.includes(B.lastSaved), `"${B.lastSaved}" is as it was`, v.text);
   await admin.shot("E7");
+  scan("quality: a11y-scan (E7)", "admin");
   const other = await (await Page.open("other")).see();
   same("E7", other.rows, { 트래커: "직접 입력", ...typed }, "someone who is not an admin reads the same values");
   same("E7", (await mac("/api/mac/tracker")).server, B.server, "an Office gets the same server, settings and token name");
@@ -840,7 +920,7 @@ const typed = { "트래커 MCP 서버": S.typed.server, "서버 설정": S.typed
   const share = (await story("kit-share-next", { holder: S.holder })).lease;
   const taken = (await story("kit-record-next", { holder: S.holder })).lease;
   same("E7", [taken?.event.kind, taken?.event.taskKey, taken?.guide], ["share_taken", share?.share.planId === S.plans.recorded ? "QA-2" : "QA-4", S.typed.guides[PAY]], "taking a share afterwards makes its record on the Task that is already there");
-  if (taken) await story("kit-record-result", { holder: S.holder, recordId: taken.recordId, leaseId: taken.leaseId, result: { kind: "done", issues: [taken.event.taskKey], skipped: [] } });
+  if (taken) await retried(taken, share.share.planId);
   const line = /기록됨: 맡음 · [^<]+/.exec((await http("admin", "GET", `/plans/${share?.share.planId}`)).text)?.[0];
   check("E7", !!line, `the plan then says "${line ?? "기록됨: 맡음 · <시각>"}"`);
 }
@@ -873,6 +953,7 @@ await e1("E1", admin);
   check("E2", recent(savedAgo(v.text, "QA 만든이")), `"${stamp.exec(v.text)?.[0] ?? "마지막 저장: QA 만든이 · <시각>"}" is there, with the time of now`, v.text);
   same("E2", v.fields["Jira 프로젝트 키"], "ABC", "the key is ABC");
   await maker.shot("E2");
+  scan("quality: a11y-scan (E2)", "maker");
   v = await maker.see(PAY);
   check("E2", v !== null && !v.text.includes(SAVED) && !v.text.includes("마지막 저장"), "the other project says neither", v?.text);
   same("E2", [v?.editable, v?.save, v?.rows["Jira 프로젝트 키"]], [0, false, "비어 있음"], "the project QA 만든이 does not hold is read only, without [저장]");
@@ -911,6 +992,39 @@ await e1("E1", admin);
   await admin.save(PAY);
   v = await admin.see(PAY);
   check("E2", v.saved[0] === SAVED && recent(savedAgo(v.text, S.adminName)), "the admin saves a project's key the same way", v.text);
+}
+
+// ---- Unchanged, on the Hub's pages: the member's own switch, who changes the team's settings, and the four setup checks.
+{
+  const other = await Page.open("other");
+  const my = `document.querySelector('form[action="/me/tracker-records"] button')`;
+  const said = [await other.js(`${my}.innerText.trim()`)];
+  for (let i = 0; i < 2; i++) { await other.load(() => other.click(my)); said.push(await other.js(`${my}.innerText.trim()`)); }
+  same("Unchanged (switch)", said, ["작업 기록 꺼짐", "작업 기록 켜짐", "작업 기록 꺼짐"], "someone who never touched it has 작업 기록 꺼짐; a click says 작업 기록 켜짐, another 작업 기록 꺼짐");
+
+  const ONLY = "팀 설정은 허브 관리자만 바꿀 수 있습니다.";
+  const before = (await mac("/api/mac/tracker")).server;
+  for (const who of ["maker", "owner", "other"]) {
+    const v = await (await Page.open(who)).see();
+    const sent = await http(who, "POST", "/tracker", { csrf: await csrf(who), preset: "jira", baseUrl: "https://jira.other.example" });
+    same("Unchanged (admin only)", [v.text.includes(ONLY), v.editable, v.rows, sent.status, (await mac("/api/mac/tracker")).server], [true, 0, { 트래커: "Jira", "Jira 주소": ADDRESS }, 403, before], `${who}, not an admin: "${ONLY}", nothing to change there, and the form sent anyway is refused (403)`);
+  }
+
+  // The four checks decide who gets in; 작업 기록 does not. The admin's test Mac is on, with 작업 기록 not connected yet.
+  const FOUR = ["Mac 연결됨", "Office 켜짐", "실행기 준비됨", "담당 레포 연결됨"];
+  const rows = async (who) => [...(await http(who, "GET", "/mac")).text.matchAll(/<li><p class="row"><b>([^<]+)<\/b><span[^>]*>(?:<[^>]+>)*([^<]+)/g)].map((m) => [m[1], m[2].trim()]);
+  const enters = async (who) => { const a = await http(who, "GET", "/"); return a.headers.location ?? a.status; };
+  const exempt = (who, on) => http("admin", "POST", `/members/${S.id[who]}/setup-exempt`, { csrf: adminCsrf, on });
+  const adminCsrf = await csrf("admin");
+  await c.macCall(t, S.mac, "POST", "/api/mac/heartbeat", { state: "idle", detail: null, until: null });
+  await exempt("other", "0");
+  const out = await rows("other");
+  same("Unchanged (설치 확인)", [out.map((r) => r[0]), out.slice(0, 3).some((r) => r[1] === "통과"), await enters("other")], [[...FOUR, "작업 기록 연결됨"], false, "/mac"], `a member without a Mac: the four checks are ${FOUR.join(", ")} (작업 기록 연결됨 after them), and the Hub sends them back to /mac`);
+  await exempt("admin", "0");
+  const inside = await rows("admin");
+  same("Unchanged (설치 확인)", [inside.slice(0, 4), inside[4]?.[0], inside[4]?.[1] === "통과", await enters("admin")], [FOUR.map((r) => [r, "통과"]), "작업 기록 연결됨", false, 200], "with the four passed the Hub opens, though 작업 기록 연결됨 has not passed");
+  await exempt("admin", "1");
+  await exempt("other", "1");
 }
 
 // ---- E11, the page: the Office's part is played through the Mac API it uses (--model runs the Office itself).
@@ -959,6 +1073,25 @@ await e1("E1", admin);
   const w = await admin.see();
   same("E7", [w.saved, w.tracker, w.fields], [[SAVED], "직접 입력", notJira], "a tracker that is not Jira is saved in 직접 입력");
   same("E7", [(await mac("/api/mac/tracker")).server, await guideOf(COUPON)], [{ kind: "url", ref: "https://mcp.tracker.example/mcp", settings: [{ name: "WORKSPACE", value: "team" }], tokenName: null }, notJira[`${COUPON} 기록 안내 글`]], "and an Office gets that server and guide");
+}
+
+// ---- [quality: events]: what the Hub kept of all that, oldest first.
+{
+  await c.macCall(t, S.mac, "POST", "/api/mac/tracker-token", { state: "refused", user: null });
+  const db = new DatabaseSync(process.env.QA_HUB_DB, { readOnly: true, timeout: 5000 });
+  const events = db.prepare("SELECT e.kind,e.detail,m.name FROM hub_tracker_events e JOIN hub_members m ON m.id=e.member_id ORDER BY e.id").all().map((e) => ({ ...e, detail: e.detail === null ? null : JSON.parse(e.detail) }));
+  db.close();
+  const has = (what, name, kind, detail) => check("quality: events", events.some((e) => e.name === name && e.kind === kind && (detail === undefined || isDeepStrictEqual(e.detail, detail))), `${what}: ${kind} by ${name}${detail ? ` ${JSON.stringify(detail)}` : ""}`, events.filter((e) => e.kind === kind));
+  has("team settings saved (E1)", S.adminName, "settings_saved", { preset: "jira", baseUrl: ADDRESS });
+  has("team settings back on 직접 입력 (E7)", S.adminName, "settings_saved", { preset: "direct", server: B.server.ref });
+  has("a project's key saved (E2)", "QA 만든이", "project_saved", { project: S.projects[COUPON], key: "ABC" });
+  has("a project's key saved (E2)", "QA 담당", "project_saved", { project: S.projects[COUPON], key: "ABC" });
+  has("a project's key saved (E11)", S.adminName, "project_saved", { project: S.projects[PAY], key: "NOPE" });
+  same("quality: events", events.filter((e) => e.kind === "project_saved" && ["abc 1", "XYZ"].includes(e.detail.key)), [], "a refused key leaves none");
+  has("작업 기록 on", "QA 다른이", "records_on");
+  has("작업 기록 off", "QA 다른이", "records_off");
+  has("the token works", S.adminName, "token_ok");
+  has("the token is refused", S.adminName, "token_not_ok");
 }
 process.exit(failed);
 

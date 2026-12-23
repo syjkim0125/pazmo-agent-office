@@ -3,7 +3,7 @@ set -u
 # Whole QA run for docs/stories/easy-tracker-setup.md. Run: bash qa/easy-tracker-setup.run.sh [--serve | --mac | --vm | --model | --talk]
 # Without an option, no model needed: E1, E2, E7, E11's page with the Office's answers played through the Mac API, and
 # at the same time the Mac side (E3, E4, E8, E9 and the commands behind E5 and E10), which --mac runs alone.
-# Needs an agent: none. Two options call a model: --model (E6, and E11 with the real look-up; about 2 minutes) and
+# Needs an agent: quality: keyboard, quality: narrow. Two options call a model: --model (E6, and E11 with the real look-up; about 2 minutes) and
 # --talk (the conversations of E5 and E10; about 2 minutes), below.
 #   Router-mode Hubs (docs/qa.md), one after another on one port, the kit from a clone of QA_KIT_SOURCE (default: this
 #   Mac's pazmo-story-to-dev marketplace copy; never the network):
@@ -13,7 +13,8 @@ set -u
 #      "QA 쿠폰", then stopped being an owner of its repo), "QA 담당" (owns that repo), "QA 다른이" (neither); a second
 #      project "QA 정산" of the admin; the five fields saved; in "QA 정산" one plan whose start is recorded (QA-1, QA-2) and one whose
 #      start is still to be recorded. What its page and its Mac API say is kept in before.json.
-#   3. This branch's Hub on that same folder: E7, E1, E2, E11, then E7 again (qa/easy-tracker-setup.sh, in this order).
+#   3. This branch's Hub on that same folder: E7, E1, E2, E11, then E7 again (qa/easy-tracker-setup.sh, in this order),
+#      with the plan's Unchanged list, its events and the accessibility scans (npx fetches the two pinned tools once).
 #   The recording claude never runs: the records are leased and answered through the link API, as an Office does.
 # --serve: steps 2 and 3 only; prints one signed-in address per member and keeps the Hub up (Ctrl-C ends it).
 # --model: E6 and E11 with the real claude on the claude test token (QA_CLAUDE_TOKEN_FILE, default
@@ -501,7 +502,11 @@ EXTRA=""
 case "$1 $2" in
   "image inspect") [ "$3" != --format ] || echo "$QA_COMMIT" ;;
   "volume create") mkdir -p "$QA_VM/volume" ;;
+  "version --format") echo 1 ;;
+  "stop "*) ;;
+  "rm "*) rm -f "$QA_VM/container" ;;
   "container inspect")
+    case "$5" in *-update | *-previous) echo "No such container" >&2; exit 1 ;; esac
     [ -f "$QA_VM/container" ] || { echo "No such container" >&2; exit 1; }
     if [ "$4" = '{{.State.Running}}' ]; then echo true; else echo "$(cat "$QA_VM/container") true"; fi ;;
   "run -d")
@@ -510,6 +515,7 @@ case "$1 $2" in
     echo "$1" >"$QA_VM/container" ;;
   "run --rm")
     while [ "$1" != pazmo-office ]; do shift; done
+    EXTRA="$EXTRA QA_ONE_OFF=1" # its command is the container's first process
     office "$@" ;;
   exec*)
     shift
@@ -532,6 +538,7 @@ SH
 import { registerHooks } from "node:module";
 import net from "node:net";
 const vm = process.env.QA_VM;
+if (process.env.QA_ONE_OFF) Object.defineProperty(process, "pid", { value: 1 });
 const swap = {
   "/src/runtime/container.ts": [['"/home/node"', JSON.stringify(`${vm}/volume`)], ['"/usr/local/bin/docker"', JSON.stringify(`${vm}/image/bin/docker`)], ['"/usr/local/bin:/usr/bin:/bin"', JSON.stringify(`${vm}/image/bin:/usr/bin:/bin`)], ['"/etc/ssl/certs/ca-certificates.crt"', '"/etc/ssl/cert.pem"']],
   "/src/cli/container.ts": [[' || process.platform !== "linux"', ""]],
@@ -703,7 +710,7 @@ if [ "${1:-}" = "--serve" ]; then
   for w in admin maker owner other; do echo "  $w, signed in: http://127.0.0.1:$(cat "$T/state/proxy.$w")/tracker"; done
   wait "$APP_PID"; exit 0
 fi
-QA_STATE="$T/state" bash qa/easy-tracker-setup.sh || status=1
+QA_STATE="$T/state" QA_HUB_DB="$T/hub/team-hub/hub.sqlite" bash qa/easy-tracker-setup.sh || status=1
 wait "$RUN_PIDS" || status=1
 RUN_PIDS=""
 cat "$T/mac-side.log"
