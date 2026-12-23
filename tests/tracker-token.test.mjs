@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agreeTo, agreedAddress, agreedTo, agreementPath } from "../src/team/tracker-address.ts";
@@ -184,7 +184,7 @@ test("E2, E9: tracker login puts the token in the Office data, checks it on the 
     ok: true,
     lines: ["트래커 토큰을 화면에 보이지 않게 이 Mac의 Office 데이터에만 두었습니다.", "작업 기록 연결됨: alice"],
   });
-  assert.deepEqual(h.reports, [{ state: "ok", user: "alice" }]);
+  assert.deepEqual(h.reports, [{ state: "unchecked" }, { state: "ok", user: "alice" }]);
   assert.equal(readTrackerToken(tokenFile), token);
   assert.equal(lstatSync(tokenFile).mode & 0o777, 0o600);
   assert.equal(readTrackerCheck(root).state, "ok", "the Office does not check the same again");
@@ -202,7 +202,7 @@ test("E2, easy-tracker-setup E13: a token the tracker refuses says so with the c
   const login = await trackerLogin(Buffer.from(`${token}\n`), deps);
   assert.equal(login.ok, false);
   assert.deepEqual(login.lines.slice(1), ["아직: 트래커가 이 토큰을 받지 않습니다. 다시 넣으세요.", "  ~/.pazmo/bin/pazmo-office tracker login"]);
-  assert.deepEqual(h.reports, [{ state: "refused" }]);
+  assert.deepEqual(h.reports, [{ state: "unchecked" }, { state: "refused" }]);
   assert.equal(login.lines.join("\n").includes(token), false);
 
   const root2 = tempRoot();
@@ -215,13 +215,36 @@ test("E2, easy-tracker-setup E13: a token the tracker refuses says so with the c
   assert.equal(readTrackerCheck(root2).state, "unchecked");
   assert.equal(readTrackerToken(join(root2, "tracker-token")), token, "the token stays");
   // A Hub from before the word refuses it and nothing else changes; one that is out of reach by then: said, checked again soon.
-  const retry = async (report) => {
+  const retry = async (report, always = false) => {
     const root3 = tempRoot();
-    const answer = await trackerLogin(Buffer.from(token), { ...deps, root: root3, tokenFile: join(root3, "tracker-token"), client: hub({ server: down.serverFor(token), fail: { report } }).client, record: async () => DOWN });
+    const { client } = hub({ server: down.serverFor(token), fail: { report } });
+    const gone = () => ({ ...client(), reportTrackerToken: async () => Promise.reject(report) });
+    const answer = await trackerLogin(Buffer.from(token), { ...deps, root: root3, tokenFile: join(root3, "tracker-token"), client: always ? gone : client, record: async () => DOWN });
     return [answer.lines.length, answer.lines.at(-1), readTrackerCheck(root3)?.state];
   };
   assert.deepEqual(await retry(Object.assign(new Error("INVALID"), { status: 400 })), [2, again.lines[1], "unchecked"]);
-  assert.deepEqual(await retry(new Error("ECONNRESET")), [3, "허브에 토큰이 바뀐 것을 알리지 못했습니다. 다시 실행하세요: ~/.pazmo/bin/pazmo-office tracker login", undefined]);
+  assert.deepEqual(await retry(new Error("ECONNRESET")), [2, again.lines[1], "unchecked"], "told after the check when it could not be before");
+  assert.deepEqual(await retry(new Error("ECONNRESET"), true), [3, "허브에 토큰이 바뀐 것을 알리지 못했습니다. 다시 실행하세요: ~/.pazmo/bin/pazmo-office tracker login", undefined]);
+});
+
+test("easy-tracker-setup E13: the Hub forgets a token that did not work before tracker login checks the new one, so a record started during the check is not skipped; one that worked is held until the check is done", async () => {
+  for (const [last, during] of [["refused", ["unchecked"]], ["ok", []]]) {
+    const root = tempRoot();
+    const tokenFile = join(root, "tracker-token");
+    put("old-token-123456", tokenFile);
+    writeTrackerCheck(root, { key: trackerCheckKey(SERVER, tokenFile, LINK.macId), at: 1, state: last });
+    const h = hub();
+    let seen = null;
+    const r = await trackerLogin(Buffer.from("a-token-123456"), {
+      root, tokenFile, link: () => LINK, client: h.client, claude: async () => SELECTION, claudeMode: { mode: "fixture" },
+      record: async () => {
+        seen = h.reports.map((x) => x.state);
+        return { kind: "done", issues: [], skipped: [], user: "alice" };
+      },
+    });
+    assert.equal(r.ok, true);
+    assert.deepEqual([seen, h.reports.at(-1)], [during, { state: "ok", user: "alice" }], last);
+  }
 });
 
 test("E2, easy-tracker-setup E12: tracker login puts a token in only for the address the Hub names: without a Hub connection, an answer or a tracker nothing changes and it says why; without claude the token is in and checked later", async () => {
@@ -589,7 +612,7 @@ test("easy-tracker-setup E12: the admin changes the address: the Office starts n
   x.h.server = JIRA_SERVER;
   await x.w.tick();
   assert.equal(x.runs.length, 2);
-  assert.deepEqual(x.h.reports.at(-1), { state: "ok", user: "alice" });
+  assert.deepEqual(x.h.reports.slice(2), [{ state: "unchecked" }, { state: "ok", user: "alice" }], "the Hub stops asking for an answer before the check, which may not end");
 });
 
 test("easy-tracker-setup E12: a Hub from before the word moved refuses it quietly and is told again an hour later; one out of reach at the next look, unless the person has answered by then", async () => {
@@ -625,9 +648,23 @@ test("easy-tracker-setup E12, H5: a token from before this version goes on witho
     assert.ok(agreedTo(works.tokenFile, OLD, JIRA_SERVER), "taken over, however old the check is");
     assert.equal(works.h.reports.some((r) => r.state === "moved"), false);
   }
+  // Its last check ended without an answer (the tracker down for a moment): its records work, so nobody is asked.
+  const undecided = before("unchecked");
+  await undecided.w.tick();
+  assert.ok(agreedTo(undecided.tokenFile, OLD, JIRA_SERVER));
+  assert.deepEqual(undecided.h.reports, []);
+  // The address cannot be kept (a full disk, permissions): the look goes on, and records say why they are not made.
+  const unwritable = before("ok");
+  chmodSync(unwritable.root, 0o500);
+  try {
+    await unwritable.w.tick();
+  } finally {
+    chmodSync(unwritable.root, 0o700);
+  }
+  assert.deepEqual([unwritable.w.settled(), agreedAddress(unwritable.tokenFile, OLD)], [true, null]);
   const asked = {
     "never checked": before(null),
-    "check undecided": before("unchecked"),
+    "undecided at another address": before("unchecked", JIRA2_SERVER),
     refused: before("refused"),
     "worked at another address": before("ok", JIRA2_SERVER),
     "worked for another connection": before("ok", JIRA_SERVER, { macId: "mac-0" }),
@@ -685,7 +722,13 @@ test("easy-tracker-setup E12: a yes at the new address puts the token in with it
   assert.ok(agreedTo(tokenFile, NEW, JIRA2_SERVER));
   assert.equal(agreedAddress(tokenFile, OLD), null);
   assert.deepEqual(readdirSync(root).filter((f) => f.startsWith(".tracker-token")), [basename(agreementPath(tokenFile))]);
-  // tracker login says the address the same way: the Hub's at that moment.
+  // tracker login is no answer to a changed address: nothing changes, and it says where the question is.
+  const other = hub({ server: JIRA_SERVER });
+  const no = await trackerLogin(Buffer.from(OLD), { ...deps, client: other.client, record: async () => assert.fail("sent nowhere") });
+  assert.deepEqual(no, { ok: false, lines: ["토큰을 넣지 않았습니다. 허브의 트래커 주소가 바뀌었습니다. 이어서 기록하려면 터미널에서 ~/.pazmo/bin/pazmo-office tracker on 을 실행하세요."] });
+  assert.deepEqual([readTrackerToken(tokenFile), agreedTo(tokenFile, NEW, JIRA2_SERVER), other.reports], [NEW, true, []]);
+  // With no token in place it says the address the same way as tracker on: the Hub's at that moment.
+  rmSync(tokenFile);
   const l = await trackerLogin(Buffer.from(OLD), { ...deps, client: hub({ server: JIRA_SERVER }).client, record: async () => ({ kind: "done", issues: [], skipped: [], user: "alice" }) });
   assert.equal(l.ok, true);
   assert.deepEqual([agreedTo(tokenFile, OLD, JIRA_SERVER), agreedTo(tokenFile, OLD, JIRA2_SERVER)], [true, false]);

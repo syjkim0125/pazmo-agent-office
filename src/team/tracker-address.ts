@@ -96,13 +96,13 @@ export const agreedTo = (tokenFile: string, token: string, server: KitRecordServ
 
 /**
  * Keeps that the person agreed to `server`'s address for `token`, beside `tokenFile` (mode 600, a temporary file, then
- * rename), and forgets every other token's agreement but that of `keep`, the token still in its place.
+ * rename), and forgets every other token's agreement but that of `keep`, the token still in its place (`every`: forgets none).
  */
-export function agreeTo(tokenFile: string, token: string, server: KitRecordServer, keep: string | null = null): void {
+export function agreeTo(tokenFile: string, token: string, server: KitRecordServer, keep: string | null | { every: true } = null): void {
   const path = agreementPath(tokenFile);
   const dir = dirname(path);
   const salt = randomUUID();
-  const kept = keep === null || keep === token ? [] : readAgreements(tokenFile).filter((a) => isFor(a, keep));
+  const kept = readAgreements(tokenFile).filter((a) => !isFor(a, token) && (typeof keep === "string" ? isFor(a, keep) : keep !== null));
   const agreed: Agreement[] = [...kept, { salt, mark: markOf(salt, token), address: trackerAddress(server) }];
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   noSymlinks(dir);

@@ -37,7 +37,7 @@ import { PROJECT_MISSING, TOKEN_MOVED, TOKEN_REFUSED, readTrackerToken, recordTr
  *   decided nothing (the tracker down) is not reported; it is tried again later, each time after a longer wait.
  * - easy-tracker-setup T6 (E12): a token goes in only together with the address it is for, the Hub's at that moment
  *   (`placeToken`, src/team/tracker-address.ts). One from before that has none: `takeOverAddress` gives it the Hub's present
- *   one when its last check says that this very token works there.
+ *   one when its last check was of this very token there and did not refuse it.
  */
 
 /** A settled token (ok, refused, missing) is checked again after this long, the Hub's settings and the token aside. */
@@ -130,14 +130,21 @@ function placeToken(token: string, tokenFile: string, server: KitRecordServer, p
 }
 /**
  * E12: a token put in before the agreed address was kept (or by an older Office since) is taken to be agreed for the
- * Hub's present server when its last check, of this very server, token file and Mac connection, said that it works there.
- * One that has an agreement keeps it, whatever was checked since.
+ * Hub's present server when its last check was of this very server, token file and Mac connection and did not say that it
+ * does not work there: it works, or nobody could tell (the tracker down for a moment). It was being sent there already.
+ * One that has an agreement keeps it, whatever was checked since. When it cannot be written, the token has none: the
+ * records then say why they are not made. An agreement `placeToken` writes at the same moment stays.
  */
 function takeOverAddress(root: string, tokenFile: string, server: KitRecordServer, macId: string): void {
   const token = readTrackerToken(tokenFile);
   if (!token || agreedAddress(tokenFile, token) !== null) return;
   const last = readTrackerCheck(root);
-  if (last?.state === "ok" && last.key === trackerCheckKey(server, tokenFile, macId)) agreeTo(tokenFile, token, server);
+  if (!last || !["ok", "unchecked"].includes(last.state) || last.key !== trackerCheckKey(server, tokenFile, macId)) return;
+  try {
+    agreeTo(tokenFile, token, server, { every: true });
+  } catch {
+    // As without one.
+  }
 }
 /** E12: whether the token in place may go to the Hub's `server`; null when there is no token. */
 function mayGoTo(root: string, tokenFile: string, server: KitRecordServer, macId: string): boolean | null {
@@ -351,6 +358,14 @@ export function createTrackerTokenWatch(c: TrackerTokenWatchConfig): TrackerToke
           if (!told) await send(file, key, { state: "moved" });
           return { ran: false };
         }
+        // The agreed address is back: the Hub no longer asks the member to answer, though the check may take its time.
+        if (agreed && last?.state === "moved")
+          try {
+            await tellNewWord(c.client(file), "unchecked");
+          } catch (error) {
+            once(`tracker: could not tell the Hub that the tracker is back at the agreed address (${describe(error)}); trying again next cycle`);
+            return { ran: false };
+          }
         if (fresh(last, key, now()) && last!.state !== "moved") return { ran: last!.state === "ok" && (await lookUp(file, server, projectChecks)) };
         let result: TokenCheck;
         if (!readTrackerToken(tokenFile)) result = { state: "missing" };
@@ -417,7 +432,9 @@ export type TrackerLoginResult = { ok: boolean; lines: string[] };
  * `container tracker-login` (E2): the token from the Mac's `tracker login` on standard input goes into the data volume,
  * is checked through the recording run and the result goes to the Hub; the lines say it in Korean, never the token.
  * easy-tracker-setup T6: it goes in for the address the Hub's tracker is at now (E12), so without one nothing changes; and
- * when the check could not judge it, the Hub forgets what it held of the old one, as after `tracker on` (E13).
+ * the Hub forgets what it held of an old one that did not work before the check, which can take minutes, so that records
+ * started meanwhile are not skipped for it (E13). It is no answer to a changed address: with a token in place that was given
+ * for another one, nothing changes and the person is sent to `tracker on`, whose question is about the new one.
  */
 export async function trackerLogin(input: Buffer, d: TrackerLoginDeps): Promise<TrackerLoginResult> {
   const now = d.now ?? Date.now;
@@ -440,7 +457,18 @@ export async function trackerLogin(input: Buffer, d: TrackerLoginDeps): Promise<
         : unplaced("허브에 닿지 않아 어느 트래커의 토큰인지 알 수 없습니다.", "네트워크와 VPN을 확인한 뒤 다시 넣으세요.");
   }
   if (!server) return unplaced("허브에 아직 트래커가 연결돼 있지 않습니다.", "관리자가 작업 기록 연동 페이지에서 연결하면 다시 넣으세요.");
+  const old = readTrackerToken(tokenFile);
+  if (old !== null && agreedAddress(tokenFile, old) !== null && !agreedTo(tokenFile, old, server))
+    return { ok: false, lines: [`토큰을 넣지 않았습니다. ${TRACKER_MOVED}`] };
+  const worked = old !== null && readTrackerCheck(d.root)?.state === "ok";
   placeToken(token, tokenFile, server, () => writeTrackerToken(token, tokenFile));
+  // One that worked is no reason to skip a record, so the Hub may hold it until the check is done.
+  const forgot =
+    !worked &&
+    (await tellNewWord(client, "unchecked").then(
+      () => true,
+      () => false,
+    ));
   const lines = ["트래커 토큰을 화면에 보이지 않게 이 Mac의 Office 데이터에만 두었습니다."];
   const key = trackerCheckKey(server, tokenFile, file.macId);
   const claude = await d.claude();
@@ -456,7 +484,7 @@ export async function trackerLogin(input: Buffer, d: TrackerLoginDeps): Promise<
   if (result.state === "unchecked") {
     lines.push(claude ? `토큰을 확인하지 못했습니다: ${uncheckedReason(result.reason)}. ${later}` : `이 Office의 claude가 준비되지 않아 토큰을 확인하지 못했습니다. ${later}`);
     try {
-      await tellNewWord(client, "unchecked");
+      if (!forgot) await tellNewWord(client, "unchecked");
       if (claude) writeTrackerCheck(d.root, { key, at: now(), state: "unchecked" });
     } catch {
       // What the Hub holds is of the old token, and may skip this member's records for it.

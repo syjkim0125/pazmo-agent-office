@@ -146,7 +146,7 @@
         "E14",
         "Unchanged"
       ],
-      "design": "The Office keeps with the stored token the tracker address the person agreed to and never starts a tracker server with the token at another address: checked at the one place every use goes through (records, token check, key look-up). The address is what the token would be sent to, not the image: a new pinned image, a change of ENABLED_TOOLS or a switch between Jira and 직접 입력 at the same address asks nothing. A token from before this version: its present address is taken over only when its last check said that it works there; otherwise ask. tracker on, tracker on --check, --from-claude, tracker login and the install line store the address with the token. The Hub learns the state so that /mac, the setup check, tracker status and records say what to do.",
+      "design": "The Office keeps with the stored token the tracker address the person agreed to and never starts a tracker server with the token at another address: checked at the one place every use goes through (records, token check, key look-up). The address is what the token would be sent to, not the image: a new pinned image, a change of ENABLED_TOOLS or a switch between Jira and 직접 입력 at the same address asks nothing. A token from before this version: its present address is taken over only when its last check was there and did not refuse it; otherwise ask. tracker on, tracker on --check, --from-claude, tracker login and the install line store the address with the token. The Hub learns the state so that /mac, the setup check, tracker status and records say what to do.",
       "status": "built",
       "commits": [
         "53d87bb"
