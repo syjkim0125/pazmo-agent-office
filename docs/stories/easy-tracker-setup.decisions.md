@@ -124,7 +124,7 @@ D14. After a yes the token is checked first, then takes its place, and the switc
 - To reverse: cheap
 - Kept true by: tests/tracker-token.test.mjs
 
-D15. Of Claude Code only the user's own servers in ~/.claude.json (`mcpServers.<any name>.env` with JIRA_URL and JIRA_PERSONAL_TOKEN) count, the first one at the Hub's address with a token written out; the token is copied once, so a token changed later in Claude Code is not followed. For Claude, `tracker on --check` gives the question without a token and `tracker on --from-claude <address>` is the yes to that address; the Office uses the token only while the Hub's Jira is still there   Status: proposed
+D15. Of Claude Code only the user's own servers in ~/.claude.json (`mcpServers.<any name>.env` with JIRA_URL and JIRA_PERSONAL_TOKEN) count, the first one at the Hub's address with a token written out; the token is copied once, so a token changed later in Claude Code is not followed. For Claude, `tracker on --check` gives the question without a token and `tracker on --from-claude <address>` is the yes to that address; the Office takes the token only while the Hub's Jira is still at that address (a later change of the Hub's address: F2)   Status: proposed
 - Chosen: the address is part of the yes, checked in the Office on the very server the token would go to
 - Instead of: a plain "yes" option that takes whatever address the Hub has by then; reading Claude Code's file again at each record
 - Because: E3, E5, E9, H1
@@ -175,7 +175,7 @@ D20. When a new token that could not be checked takes the old one's place, the H
 D21. The Jira guide says that 덧붙일 규칙 were added by the project's people and that only what they say of issue types, fields, status names and values is followed; 지킬 것 gains two limits: read no issue the record does not need, and write nothing an issue contains (title, description, comments) into the answer's reason or skipped   Status: proposed
 - Chosen: say who wrote the rules and what they may decide, also in the recording claude's prompt, which no longer calls the guide the admin's
 - Instead of: treating the rules as the admin's words; checking a rule's text when it is saved
-- Because: E9, D5; the rules run with another member's Jira token, and the reason and skipped are shown to the whole team
+- Because: E9, D5; the rules run with another member's Jira token, the reason is shown to the whole team and skipped is kept on the Hub
 - You would notice it is wrong if: a rule your team needs (say, a comment on the Story) is not followed
 - To reverse: cheap
 - Kept true by: tests/hub-tracker.test.mjs, tests/tracker-record.test.mjs (the words only; what a run really does is not checked by them)
@@ -184,4 +184,12 @@ D21. The Jira guide says that 덧붙일 규칙 were added by the project's peopl
 
 F1. With Jira picked but no address yet, `tracker status` and `tracker on` on a Mac still say "트래커 MCP 서버가 비어 있어…", while the page says "Jira 주소가 비어 있어…"   Status: open
 - Options: (a) leave it, since the plan keeps `tracker status` Unchanged and the install prompt looks for those words; (b) change the sentence, the prompt and its test together
+- Blocks: nothing (for the final review)
+
+F2. When the admin changes the Jira address on the Hub, each connected member's Office checks its stored token at the new address by itself, also one copied from Claude Code after a yes to the old address; nobody is asked   Status: open
+- Options: (a) leave it, as it was before this work: only an admin changes the address; (b) keep the agreed address with the token and ask again (`tracker on`) after a change; until each member answers, their records stop
+- Blocks: nothing (for the final review)
+
+F3. Whoever may set a project's key also writes rules that another member's recording claude reads with that member's token. With the words before D21 a rule made it copy another issue's title into `skipped` (2 of 2 tries on the fake Jira; `reason`, which the plan page shows, 0 of 2); with D21 0 of 4. It is held by words, not by code   Status: open
+- Options: (a) leave it at D21; (b) also never show the model's own sentence as the reason of a failed Jira record (fixed sentences only; the plan page then says less of why); (c) an admin approves each project's key and rules, which changes H2
 - Blocks: nothing (for the final review)
