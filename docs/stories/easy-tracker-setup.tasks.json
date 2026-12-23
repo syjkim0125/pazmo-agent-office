@@ -58,8 +58,10 @@
         "Unchanged"
       ],
       "design": "New src/hub/tracker-presets.ts holds what the product knows of Jira as data (image ghcr.io/sooperset/mcp-atlassian@sha256:e8e3f1be949fca69f41727fda254fe6ec62ff0793987b0a31af93be00a255e23 = 0.24.10, token name JIRA_PERSONAL_TOKEN, JIRA_URL, ENABLED_TOOLS without any delete tool but with the read tools that find issue types, create fields, link types, transitions and projects, issue address <base>/browse/{key}, token page address, the composed guide). The Hub stores preset and base address and derives server, settings, tokenName and issueUrl from them, and composes the guide from key + 덧붙일 규칙, so the shapes an Office receives (TrackerOfficeSettings, KitRecordLease) do not change and an older Office records as it does now. A Hub from before opens as 직접 입력 with every value kept; the raw guides stay stored when the preset changes. Who may change a key: admin, project creator, owner of a repo in the project, checked in the store, not only the page. The page has no script today: keep that (radio + CSS :has). A QA-only environment variable on the Hub may replace the preset's image, so that QA can put the fake tracker behind it. Composed guide: Story and Task, linked with Issue split (inward_issue_key = the Story, outward_issue_key = the Task) or Relates when Jira has no such link; children of the Story = issues linked that way; field and status names looked up in that Jira; missing date fields skipped; nothing outside the key's project except the existing issue a plan is attached to; marker line last.",
-      "status": "todo",
-      "commits": [],
+      "status": "built",
+      "commits": [
+        "f304ec2"
+      ],
       "note": null
     },
     {
