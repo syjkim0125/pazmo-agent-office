@@ -85,8 +85,10 @@
         "E11"
       ],
       "design": "The Hub hands the check to an Office of the member who saved the key, with the existing token watch's way of asking (/api/mac/tracker and a report route); an Office from before ignores it. The recording run (T3 of tracker-records-kit-plans) does the look-up with a new event kind, only reading. A changed key is checked again and an old answer never lands on a new key.",
-      "status": "todo",
-      "commits": [],
+      "status": "built",
+      "commits": [
+        "3a608db"
+      ],
       "note": null
     },
     {
