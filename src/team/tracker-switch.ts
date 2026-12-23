@@ -1,4 +1,5 @@
 import { fail, OfficeError } from "../cli/project.ts";
+import { TRACKER_CHECKING, TRACKER_MOVED } from "../hub/setup.ts";
 import { printable } from "../runtime/hub-link.ts";
 import type { MacClient, MacLinkFile, TrackerRecordsView } from "./mac.ts";
 
@@ -18,6 +19,9 @@ import type { MacClient, MacLinkFile, TrackerRecordsView } from "./mac.ts";
  * easy-tracker-setup T5 (E10, S1): `projects` and `key --project <name or id> --key <KEY>` are for the person's claude:
  * the projects' keys, as JSON, and a [저장] of one of them as this Mac's member (`trackerKeys`). The Hub decides who may;
  * asking the person first is the claude guide's rule.
+ *
+ * easy-tracker-setup T6 (E12): whether the token may still go to the Hub's address is this Office's to know (`tokenAgreed`),
+ * so `status`, `on` and `setup` say it right after the admin's change, before the Hub has heard it from the Office.
  */
 
 export type TrackerSwitchAction = "on" | "off" | "status" | "guide" | "setup";
@@ -31,7 +35,9 @@ export const TRACKER_TURNED_OFF = "작업 기록을 껐습니다.";
 /** The 작업 기록 연동 page's own words: the switch's label, and a hub without a server. */
 const ON_LABEL = "작업 기록 켜짐";
 const OFF_LABEL = "작업 기록 꺼짐";
-const NO_SERVER = "트래커 MCP 서버가 비어 있어 지금은 아무도 기록하지 않습니다. 허브 관리자가 작업 기록 연동 페이지에서 넣으면 기록합니다.";
+/** Why nobody records on this Hub, as its page begins it: 직접 입력 without a server, or a picked tracker without its address (E14). */
+const noServer = (view: Pick<TrackerRecordsView, "emptyAddress">) =>
+  `${view.emptyAddress ? `${view.emptyAddress} 주소가` : "트래커 MCP 서버가"} 비어 있어 지금은 아무도 기록하지 않습니다. 허브 관리자가 작업 기록 연동 페이지에서 넣으면 기록합니다.`;
 const OFF_WHAT = "이제 내 이름으로는 트래커에 아무것도 남지 않습니다.";
 const NO_GUIDE = "기록 안내 글이 없습니다. 이 프로젝트의 일은 기록하지 않습니다. 작업 기록 연동 페이지에서 Jira 프로젝트 키(직접 입력이면 기록 안내 글)를 넣어야 합니다.";
 
@@ -40,6 +46,8 @@ export type TrackerSwitchDeps = {
   client: (file: MacLinkFile) => Pick<MacClient, "trackerRecords" | "setTrackerRecords">;
   /** Whether this Office holds a tracker token, for `setup`; it is not read out. */
   tokenInPlace?: () => boolean;
+  /** Whether that token may go to the Hub's tracker as it is now (src/team/tracker-token.ts); null when nobody can say. */
+  tokenAgreed?: (file: MacLinkFile) => Promise<boolean | null>;
 };
 
 const statusOf = (error: unknown) =>
@@ -88,7 +96,7 @@ function rowLines(view: TrackerRecordsView): string[] {
 function switchLines(action: "on" | "off" | "status", view: TrackerRecordsView): string[] {
   if (action === "off") return [TRACKER_TURNED_OFF, OFF_WHAT];
   const lines = [action === "on" ? TRACKER_TURNED_ON : view.recordsOn ? ON_LABEL : OFF_LABEL];
-  if (!view.server) return [...lines, NO_SERVER];
+  if (!view.server) return [...lines, noServer(view)];
   // Off, the token does not matter for this member's records; on, a token that does not work skips them (H4).
   if (view.recordsOn) lines.push(...rowLines(view));
   return lines;
@@ -99,7 +107,7 @@ function switchLines(action: "on" | "off" | "status", view: TrackerRecordsView):
  * - `none`: the Hub has no tracker; `connected`: the member's token works (작업 기록 연결됨);
  * - `waiting`: the switch is on and this Office holds a token that nobody could check yet (the tracker did not answer):
  *   the Office checks it by itself, so there is nothing to ask;
- * - `open`: there is something to ask. Then, for a tracker the Hub picked by name, its `label`, its `address`, that
+ * - `open`: there is something to ask, also of a token that worked until the Hub's address changed (E12). Then, for a tracker the Hub picked by name, its `label`, its `address`, that
  *   address as the question shows it (`host`) and the page where a person makes a token (`page`).
  * Each value is one line without a control character (`parseConnection`, `parseRow`).
  */
@@ -108,9 +116,19 @@ function setupLines(view: TrackerRecordsView, tokenInPlace: boolean): string[] {
   if (!view.server) return ["state=none", on];
   if (view.tracker?.state === "pass") return ["state=connected", on, `row=${view.tracker.text}`];
   // The row of a token the tracker refused, or of none, says the command that puts one in.
-  if (view.recordsOn && tokenInPlace && !view.tracker?.command) return ["state=waiting", on];
+  if (view.recordsOn && tokenInPlace && !view.tracker?.command && view.tracker?.text !== TRACKER_MOVED) return ["state=waiting", on];
   const c = view.connection;
   return ["state=open", on, ...(c ? [`label=${c.label}`, `address=${c.address}`, `host=${c.address.replace(/^https:\/\//, "")}`, `page=${c.tokenPage}`] : [])];
+}
+
+/**
+ * E12: the view with what this Office knows of its own token: one that may not go to the Hub's address is said so whatever
+ * the Hub still shows, and one that may again (the address came back) is being checked, not waiting for an answer.
+ */
+function withAgreement(view: TrackerRecordsView, agreed: boolean | null): TrackerRecordsView {
+  if (!view.tracker || agreed === null || agreed === (view.tracker.text !== TRACKER_MOVED)) return view;
+  const { key, label } = view.tracker;
+  return { ...view, tracker: agreed ? { key, label, state: "checking", text: TRACKER_CHECKING } : { key, label, state: "wait", text: TRACKER_MOVED } };
 }
 
 /** The one project `named` names: by id, then by its one exact name; else a refusal with those to pick from. */
@@ -138,7 +156,7 @@ function guideLines(view: TrackerRecordsView, project: string | undefined): stri
     if (p.guide === null || p.guide.trim() === "") lines.push(`${p.name}: ${NO_GUIDE}`);
     else lines.push(`${p.name} 기록 안내 글:`, ...p.guide.split("\n"));
   }
-  if (!view.server) lines.push("", NO_SERVER);
+  if (!view.server) lines.push("", noServer(view));
   return lines;
 }
 
@@ -161,6 +179,7 @@ export async function trackerSwitch(action: TrackerSwitchAction, o: { project?: 
   } catch (error) {
     throw hubFailure(error, file.hub, askedSwitch(file.hub, changing));
   }
+  if (view.server && (action === "status" || action === "on" || action === "setup")) view = withAgreement(view, (await d.tokenAgreed?.(file)) ?? null);
   if (action === "setup") return setupLines(view, d.tokenInPlace?.() ?? false);
   return action === "guide" ? guideLines(view, o.project) : switchLines(action, view);
 }

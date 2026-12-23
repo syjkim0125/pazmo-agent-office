@@ -561,7 +561,7 @@ test("mac-page-one-way E2, E3: an allow whose terminal was closed is not waited 
   assert.doesNotMatch((await h.get("/mac", b)).text, ALLOWED);
 });
 
-test("mac-page-one-way E5, E7: the prompt names the plugin as this repository publishes it, runs its launcher, and leaves logins, tokens and approvals to the person; docs/INSTALL-WITH-CLAUDE.md holds the same words", () => {
+test("mac-page-one-way E5, E7: the prompt names the plugin as this repository publishes it, runs its launcher, and leaves logins, tokens and approvals to the person; docs/INSTALL-WITH-CLAUDE.md holds the same words", async () => {
   const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
   const market = JSON.parse(read(".claude-plugin/marketplace.json"));
   const plugin = JSON.parse(read("plugins/pazmo-office/.claude-plugin/plugin.json"));
@@ -574,8 +574,13 @@ test("mac-page-one-way E5, E7: the prompt names the plugin as this repository pu
   assert.match(prompt, /tracker on, tracker login은 직접 실행하지 마세요/);
   assert.match(prompt, /기획 승인이나 수락은 대신 하지 마세요/);
   // The words it looks for are the ones the commands print.
-  assert.ok(read("src/team/tracker-switch.ts").includes("트래커 MCP 서버가 비어 있어"));
-  assert.ok(prompt.includes("트래커 MCP 서버가 비어 있어"));
+  const { trackerSwitch } = await import("../src/team/tracker-switch.ts");
+  for (const [emptyAddress, words] of [["Jira", "Jira 주소가 비어 있어"], [null, "트래커 MCP 서버가 비어 있어"]]) {
+    const view = { recordsOn: false, server: false, tracker: null, connection: null, emptyAddress, projects: [] };
+    const [, said] = await trackerSwitch("status", {}, { link: () => ({ hub: PUBLIC }), client: () => ({ trackerRecords: async () => view }) });
+    assert.ok(said.startsWith(words), said);
+    assert.ok(prompt.includes(`"${words}"`), words);
+  }
   assert.ok(read("docs/INSTALL-WITH-CLAUDE.md").includes(`\`\`\`text\n${installPrompt("<허브 주소>")}\n\`\`\``));
 });
 

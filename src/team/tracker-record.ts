@@ -18,6 +18,9 @@
  *   MCP config or any other file, in a log line or in a reason (any reason that holds it has it replaced).
  * - claude expands `${...}` anywhere in its MCP config and has no escape for it, so nothing the admin typed goes through
  *   it unchecked: an image's 서버 설정 go to docker as an `--env-file`, and an address or setting holding `${` is refused.
+ * - Nothing is started, nor claude, for a server at another address than the one the person agreed to for this very token
+ *   (src/team/tracker-address.ts; easy-tracker-setup E12): every use of the token comes through here, with the server it
+ *   would go to, so a changed address stops at this check whichever way it came.
  * - claude's answer is one JSON object that is checked, never free text: each key it reports must be in a tracker tool
  *   result of this run (or be one the caller gave), and every share of a started plan must have its Task.
  * - Nothing is created twice (E9, D6): every issue and work log a record makes carries a marker line, and the run looks
@@ -44,9 +47,15 @@ import { dockerClient } from "../runners/container-verifier.ts";
 import { CONTAINER_DOCKER, CONTAINER_DOCKER_SOCKET, CONTAINER_FILES, CONTAINER_HOME, claudeContainerEnv, inOfficeContainer } from "../runtime/container.ts";
 import { officeVmDaemon } from "../runtime/qa-settings.ts";
 import { officeNames } from "./office-image.ts";
+import { agreedTo } from "./tracker-address.ts";
 
 /** A token check's failure when the tracker refused the token itself (T5): the Hub keeps it as `refused`. */
 export const TOKEN_REFUSED = "TOKEN_REFUSED";
+/** A failure when the server is not at the address the person agreed to for this token (easy-tracker-setup E12). */
+export const TOKEN_MOVED = "TOKEN_MOVED";
+/** Its reason, on the plan's page: everyone reads it there, and the one whose record it is has to answer. */
+export const TOKEN_MOVED_REASON =
+  "허브의 트래커 주소가 바뀌었습니다. 이어서 기록하려면 이 기록을 맡은 사람이 자기 Mac의 터미널에서 ~/.pazmo/bin/pazmo-office tracker on 을 실행하세요.";
 /** A look-up's failure when the tracker itself said that the project is not there for this token (E11). */
 export const PROJECT_MISSING = "PROJECT_MISSING";
 /** The MCP server's name in the config: its tools are `mcp__tracker__<tool>`. */
@@ -873,6 +882,7 @@ export async function recordTrackerEvent(input: TrackerRecordInput): Promise<Tra
       stop("NO_GUIDE", "이 프로젝트에 기록 안내 글이 없습니다. 작업 기록 연동 페이지에서 Jira 프로젝트 키(직접 입력이면 기록 안내 글)를 넣어야 합니다.");
     token = readTrackerToken(input.tokenFile);
     if (!token) stop("NO_TOKEN", "이 Mac의 Office에 트래커 토큰이 없습니다.");
+    if (!agreedTo(input.tokenFile, token!, server!)) stop(TOKEN_MOVED, TOKEN_MOVED_REASON);
     verifyControllerBinary(input.claude.binary, input.claude.sha256);
     root = realpathSync(mkdtempSync(join(tmpdir(), "pazmo-tracker-record-")));
     const home = join(root, "home");

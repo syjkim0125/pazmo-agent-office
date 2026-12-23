@@ -697,6 +697,15 @@ test("tracker-records-kit-plans T5, E2, H4: a Mac token reads the Hub's tracker 
     assert.equal(tracker.tokenState(b.id), "unknown", was);
     assert.equal("command" in (await setup()).tracker, false, "no word to put a token in");
   }
+  // E12: the address changed and the token waits for its member's answer; the row says E12's sentence, and one answer ends it.
+  assert.deepEqual((await report({ state: "moved" })).json, { ok: true });
+  assert.equal(tracker.tokenState(b.id), "moved");
+  assert.deepEqual((await setup()).tracker, {
+    key: "tracker", label: "작업 기록 연결됨", state: "wait",
+    text: "허브의 트래커 주소가 바뀌었습니다. 이어서 기록하려면 터미널에서 ~/.pazmo/bin/pazmo-office tracker on 을 실행하세요.",
+  });
+  await report({ state: "ok", user: "alice" });
+  assert.equal((await setup()).tracker.state, "pass");
   for (const [method, path] of [["POST", "/api/mac/tracker"], ["GET", "/api/mac/tracker-token"]]) assert.equal((await mac(method, path, { token: macToken })).status, 405);
   assert.equal((await mac("GET", "/api/mac/tracker", { token: "x".repeat(43) })).status, 401);
 
@@ -718,7 +727,7 @@ test("tracker-records-kit-plans T9, S7, E2, E9: a Mac token reads and turns its 
   // Off by default, no server, no guide yet: the projects are listed with none.
   let r = await records("GET");
   assert.equal(r.status, 200);
-  assert.deepEqual(r.json, { recordsOn: false, server: false, projects: [{ id: pay, name: "결제", guide: null }, { id: coupons, name: "쿠폰 개편", guide: null }] });
+  assert.deepEqual(r.json, { recordsOn: false, server: false, emptyAddress: "jira", projects: [{ id: pay, name: "결제", guide: null }, { id: coupons, name: "쿠폰 개편", guide: null }] });
 
   // On: the member's own switch, with the page's 작업 기록 켜짐 event; the admin's stays off.
   r = await records("POST", { on: true });
@@ -775,6 +784,10 @@ test("tracker-records-kit-plans T9, S7, E2, E9: a Mac token reads and turns its 
   });
   tracker.save(admin, { preset: "jira", baseUrl: "" });
   assert.equal("connection" in (await records("GET")).json, false);
+  // E14: which one is empty, for the Mac's own sentence; 직접 입력 names none.
+  assert.equal((await records("GET")).json.emptyAddress, "jira");
+  tracker.save(admin, { server: "", settings: "", tokenName: "JIRA_PERSONAL_TOKEN", guides: {} });
+  assert.deepEqual([(await records("GET")).json.server, "emptyAddress" in (await records("GET")).json], [false, false]);
 });
 
 test("easy-tracker-setup T3 E11: a Mac token is given the keys its own member saved, only while their 작업 기록 is on and their token works, and tells what was found; another member's Mac neither sees nor answers them", async (t) => {

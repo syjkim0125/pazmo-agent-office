@@ -203,6 +203,28 @@ test("T5: what a member's Office found of the token is kept with the tracker use
   assert.throws(() => t.setTokenState(pl.id, "unknown", null), { code: "INVALID" });
 });
 
+test("easy-tracker-setup E12: a token that waits for its member's answer is kept as moved, which a Hub from before reads as missing, in a table that Hub made too; only another state ends it", () => {
+  const { t, pl, db } = withProject();
+  t.setTokenState(pl.id, "ok", "alice");
+  t.setTokenState(pl.id, "moved", null);
+  assert.deepEqual([t.token(pl.id).state, t.token(pl.id).user], ["moved", null]);
+  assert.equal(db.prepare("SELECT state FROM hub_tracker_tokens").get().state, "missing");
+  assert.deepEqual([t.events(pl.id, 1)[0].kind, t.events(pl.id, 1)[0].detail], ["token_not_ok", '{"state":"moved"}']);
+  t.setTokenState(pl.id, "missing", null);
+  assert.equal(t.tokenState(pl.id), "missing");
+
+  db.exec("DROP TABLE hub_tracker_tokens");
+  db.exec("CREATE TABLE hub_tracker_tokens(member_id TEXT PRIMARY KEY REFERENCES hub_members(id),state TEXT NOT NULL CHECK(state IN ('ok','refused','missing')),user TEXT,checked_at INTEGER NOT NULL)");
+  db.prepare("INSERT INTO hub_tracker_tokens VALUES (?,?,?,?)").run(pl.id, "ok", "alice", 5);
+  const now = new TrackerSettings(db);
+  assert.deepEqual(now.token(pl.id), { state: "ok", user: "alice", checkedAt: 5 });
+  now.setTokenState(pl.id, "moved", null);
+  assert.equal(new TrackerSettings(db).tokenState(pl.id), "moved", "opened again");
+  // The Hub before writes its own columns alone, over the row that is there.
+  db.prepare("INSERT INTO hub_tracker_tokens(member_id,state,user,checked_at) VALUES (?,?,?,?) ON CONFLICT(member_id) DO UPDATE SET state=excluded.state,user=excluded.user,checked_at=excluded.checked_at").run(pl.id, "ok", "alice", 6);
+  assert.equal(now.tokenState(pl.id), "ok");
+});
+
 test("S6, E2: trackerRow passes with the tracker user, says what to run for a refused or missing token, and waits on the Mac and the Office until one has said", async () => {
   const { trackerRow } = await import("../src/hub/setup.ts");
   const rows = (mac, office) => [

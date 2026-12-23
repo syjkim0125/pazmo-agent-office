@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fail, noSymlinks, OfficeError } from "../cli/project.ts";
 import { HUB_MAC_PROTOCOL } from "../hub/protocol.ts";
 import type { SetupRow } from "../hub/setup.ts";
+import { TRACKER_PRESETS } from "../hub/tracker-presets.ts";
 import { TRACKER_PROJECT_KEY, type KitRecordServer, type TrackerConnection, type TrackerProjectCheck, type TrackerProjectReport } from "../hub/tracker-protocol.ts";
 import type { MacRepo, MacState } from "../hub/store.ts";
 import { hubCall, printable } from "../runtime/hub-link.ts";
@@ -282,7 +283,7 @@ function parseSetup(reply: unknown): MacSetup {
 }
 
 /** What the member's Office found of its tracker token, as it tells the Hub (T5). */
-export type TrackerTokenReport = { state: "ok"; user: string } | { state: "refused" | "missing" };
+export type TrackerTokenReport = { state: "ok"; user: string } | { state: "refused" | "missing" | "moved" };
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const HEADER_NAME = /^[A-Za-z][A-Za-z0-9-]{0,63}$/;
 /** The Hub's tracker MCP server as `/api/mac/tracker` gives it; anything else is not trusted (the recording run checks
@@ -327,6 +328,8 @@ export type TrackerRecordsView = {
   tracker: SetupRow | null;
   /** easy-tracker-setup E3, E4: the tracker picked by name; null for 직접 입력, none, or a Hub from before it. */
   connection: TrackerConnection | null;
+  /** easy-tracker-setup E14: the name of the picked tracker whose address is still empty; null on 직접 입력, or from a Hub from before it. */
+  emptyAddress: string | null;
   projects: { id: string; name: string; guide: string | null }[];
 };
 const guideText = (text: string) => text.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, " ");
@@ -351,7 +354,9 @@ function parseTrackerRecords(reply: unknown): TrackerRecordsView {
       ? { id: p.id, name: printable(p.name), guide: p.guide === null ? null : guideText(p.guide) }
       : badResponse(),
   );
-  return { recordsOn: reply.recordsOn, server: reply.server, tracker, connection: parseConnection(reply.connection), projects };
+  const picked = reply.emptyAddress;
+  const emptyAddress = typeof picked === "string" && Object.hasOwn(TRACKER_PRESETS, picked) ? TRACKER_PRESETS[picked as keyof typeof TRACKER_PRESETS].label : null;
+  return { recordsOn: reply.recordsOn, server: reply.server, tracker, connection: parseConnection(reply.connection), emptyAddress, projects };
 }
 /**
  * easy-tracker-setup T5 (E10): the projects' keys as `/api/mac/tracker-keys` gives them: the key ("" for none), what is
@@ -394,7 +399,8 @@ export type MacClient = {
   /** easy-tracker-setup T3 (E11): what this Office found of one of those keys. */
   reportTrackerProject(report: TrackerProjectReport): Promise<void>;
   /** tracker-records-kit-plans T5: what this Office found of the member's tracker token; never the token. `unchecked`
-   * (easy-tracker-setup T4): another token is in place that nobody could check yet; a Hub from before it answers 400. */
+   * (easy-tracker-setup T4): another token is in place that nobody could check yet; `moved` (T6, E12): the member agreed to
+   * another address than the Hub's. A Hub from before either word answers it 400. */
   reportTrackerToken(report: TrackerTokenReport | { state: "unchecked" }): Promise<void>;
   /** tracker-records-kit-plans T9: the member's 작업 기록 (TrackerRecordsView). A Hub from before it answers 404. */
   trackerRecords(): Promise<TrackerRecordsView>;

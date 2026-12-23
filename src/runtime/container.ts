@@ -36,7 +36,10 @@ export const CONTAINER_FILES: ContainerFiles = {
  * `tracker login` writes it and `mac disconnect` / `uninstall` remove it; only the recording run reads it (T3, T4).
  */
 export const CONTAINER_TRACKER_TOKEN = join(CONTAINER_SECRETS, "tracker-token");
-/** What a tracker token on its way there is named by, beside it: written first, or checked before it takes the place. */
+/**
+ * What stands beside it is named by this, and goes with it: a token on its way there (written first, or checked before it
+ * takes the place) and the address each was given for (src/team/tracker-address.ts).
+ */
 export const TRACKER_TOKEN_TEMP = ".tracker-token.";
 /** Where gh keeps its login in the image: with no keyring there, gh writes the token to this file. */
 export const CONTAINER_GH_HOSTS = join(CONTAINER_HOME, ".config", "gh", "hosts.yml");
@@ -217,7 +220,8 @@ export function forgetContainerLogins(
   const github = gone(o.ghHosts ?? CONTAINER_GH_HOSTS);
   const trackerToken = o.trackerToken ?? CONTAINER_TRACKER_TOKEN;
   const tracker = gone(trackerToken);
-  // One a cut-off `container tracker-login` was still checking (src/team/tracker-token.ts) goes with it.
+  // One a cut-off `container tracker-login` was still checking (src/team/tracker-token.ts) goes with it, and so do the
+  // addresses the person agreed to (easy-tracker-setup E12).
   if (existsSync(dirname(trackerToken)))
     for (const name of readdirSync(dirname(trackerToken))) if (name.startsWith(TRACKER_TOKEN_TEMP)) gone(join(dirname(trackerToken), name));
   const home = o.home ?? CONTAINER_HOME;

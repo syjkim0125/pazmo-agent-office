@@ -124,7 +124,11 @@ export function setupRows(f: SetupFacts): SetupRow[] {
  * setup rows import nothing of the store). */
 export const TRACKER_LOGIN_COMMAND = "~/.pazmo/bin/pazmo-office tracker login";
 /** What the Hub last heard of the member's tracker token from their Office (tracker-store `token`). */
-export type SetupTrackerToken = { state: "unknown" | "ok" | "refused" | "missing"; user: string | null };
+export type SetupTrackerToken = { state: "unknown" | "ok" | "refused" | "missing" | "moved"; user: string | null };
+/** easy-tracker-setup E12: the Hub's tracker is at another address than the one the member agreed to for their token. */
+export const TRACKER_MOVED = "허브의 트래커 주소가 바뀌었습니다. 이어서 기록하려면 터미널에서 ~/.pazmo/bin/pazmo-office tracker on 을 실행하세요.";
+/** The row while the member's Office looks at their token. */
+export const TRACKER_CHECKING = "Office가 트래커 토큰을 확인하는 중입니다.";
 
 /**
  * tracker-records-kit-plans S6, E2 (T5): the row 작업 기록 연결됨, for a hub with a tracker MCP server, after the four
@@ -140,9 +144,11 @@ export function trackerRow(token: SetupTrackerToken, rows: SetupRow[]): SetupRow
     return { key, label, state: "wait", text: "트래커가 이 토큰을 받지 않습니다. 다시 넣으세요.", command: TRACKER_LOGIN_COMMAND };
   if (token.state === "missing")
     return { key, label, state: "wait", text: "이 Mac의 Office에 트래커 토큰이 없습니다. 넣으세요.", command: TRACKER_LOGIN_COMMAND };
+  // The sentence names its command itself, so the row has none beside it.
+  if (token.state === "moved") return { key, label, state: "wait", text: TRACKER_MOVED };
   const mac = rows.find((r) => r.key === "mac");
   const office = rows.find((r) => r.key === "office");
   if (mac?.state !== "pass") return { key, label, state: mac?.state === "checking" ? "checking" : "wait", text: "Mac을 연결하면 확인합니다." };
-  if (office?.state === "pass") return { key, label, state: "checking", text: "Office가 트래커 토큰을 확인하는 중입니다." };
+  if (office?.state === "pass") return { key, label, state: "checking", text: TRACKER_CHECKING };
   return { key, label, state: office?.state === "checking" ? "checking" : "wait", text: "Office가 켜지면 확인합니다." };
 }

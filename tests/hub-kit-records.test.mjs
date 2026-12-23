@@ -4,6 +4,7 @@ import { setup } from "./hub-story-fixture.mjs";
 import { startTestHub } from "./hub-fixture.mjs";
 import { KitPlanBoard } from "../src/hub/kit-plan-store.ts";
 import { trackerDay } from "../src/hub/kit-tracker-records.ts";
+import { TOKEN_MOVED, TOKEN_MOVED_REASON } from "../src/team/tracker-record.ts";
 import { KIT_PLAN_LIMITS } from "../src/hub/kit-plan-protocol.ts";
 const KIT_PLAN_LIMITS_ESTIMATE = KIT_PLAN_LIMITS.estimateMinutesMax;
 import { KIT_RECORD_LIMITS, kitEun, kitRecordFailedText, kitRecordOffText, kitWorkTime } from "../src/hub/tracker-protocol.ts";
@@ -232,6 +233,21 @@ test("H4, E7: a share's executor with 작업 기록 off or no working token is s
   assert.equal(later.view(l).tracker.shares[later.view(l).shares[0].id].taken.code, "records_off");
   assert.equal(kitEun("김철수"), "는");
   assert.equal(kitEun("박준"), "은");
+});
+
+test("easy-tracker-setup E12: the records of a member whose token waits for an answer are not skipped: they fail with what to do, and are made once the answer is there", () => {
+  const w = world({ on: ["pl", "b"] });
+  w.tracker.setTokenState(w.pl.id, "moved", null);
+  const id = w.running();
+  const lease = w.kitPlans.recordNext(w.links.plBe, H);
+  assert.equal(lease.event.kind, "plan_started", "not skipped as one without a token");
+  assert.deepEqual(w.kitPlans.recordResult(w.links.plBe, H, lease.recordId, lease.leaseId, { kind: "failed", code: TOKEN_MOVED, reason: TOKEN_MOVED_REASON }), { ok: true, state: "failed" });
+  const { started } = w.view(id).tracker;
+  assert.deepEqual([started.state, started.reason, started.retrying], ["failed", TOKEN_MOVED_REASON, true]);
+  w.tracker.setTokenState(w.pl.id, "ok", "alice");
+  w.tick(KIT_RECORD_LIMITS.retryMs[0]);
+  w.recordStart(id);
+  assert.equal(w.view(id).tracker.started.state, "done");
 });
 
 test("H5, E8: a failed record is retried later, the work going on, and no longer after KIT_RECORD_LIMITS.retryForMs", () => {

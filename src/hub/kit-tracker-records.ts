@@ -141,7 +141,11 @@ export class KitTrackerRecords {
   #record(planId: string, subject: string, kind: KitRecordKind): RecordRow | undefined {
     return this.#get<RecordRow>("SELECT * FROM hub_kit_records WHERE plan_id=? AND subject=? AND kind=?", planId, subject, kind);
   }
-  /** H4: why `memberId`'s record is not made, or null. An unknown token is not "no token" (T5 reports it). */
+  /**
+   * H4: why `memberId`'s record is not made, or null. An unknown token is not "no token" (T5 reports it), nor is one whose
+   * member has not answered for the Hub's changed address (`moved`): that record waits as a failed one does (H5), so the
+   * answer resumes it.
+   */
   #skipWhy(memberId: string): KitRecordSkip | null {
     if (!this.#tracker.recordsOn(memberId)) return "records_off";
     const token = this.#tracker.tokenState(memberId);

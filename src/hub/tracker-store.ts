@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS hub_tracker_projects(project_id TEXT PRIMARY KEY REFE
 CREATE TABLE IF NOT EXISTS hub_tracker_members(member_id TEXT PRIMARY KEY REFERENCES hub_members(id),records_on INTEGER NOT NULL CHECK(records_on IN (0,1)),updated_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS hub_tracker_events(id INTEGER PRIMARY KEY AUTOINCREMENT,member_id TEXT NOT NULL REFERENCES hub_members(id),kind TEXT NOT NULL,detail TEXT,at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS hub_tracker_project_checks(project_id TEXT PRIMARY KEY REFERENCES hub_projects(id),save_id TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('found','missing')),name TEXT,checked_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS hub_tracker_tokens(member_id TEXT PRIMARY KEY REFERENCES hub_members(id),state TEXT NOT NULL CHECK(state IN ('ok','refused','missing')),user TEXT,checked_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS hub_tracker_tokens(member_id TEXT PRIMARY KEY REFERENCES hub_members(id),state TEXT NOT NULL CHECK(state IN ('ok','refused','missing')),user TEXT,checked_at INTEGER NOT NULL,moved INTEGER NOT NULL DEFAULT 0);
 `;
 
 export const TRACKER_LIMITS = { server: 500, settingLines: 40, settingLine: 1000, tokenName: 64, issueUrl: 500, guide: 4000 };
@@ -107,9 +107,13 @@ export type TrackerEventKind = "records_on" | "records_off" | "settings_saved" |
 /**
  * What the Hub knows of a member's tracker token (T4 reads it, T5 reports it from the member's Office): `ok` the tracker
  * took it, `refused` the tracker did not, `missing` the Office has none; `unknown` until an Office has said (no row).
- * Only `refused` and `missing` count as "no working token" for H4.
+ * Only `refused` and `missing` count as "no working token" for H4. `moved` (easy-tracker-setup E12): the Hub's tracker is
+ * at another address than the member agreed to, so their Office sends the token nowhere until they answer; their records
+ * are not skipped but fail with that reason and are tried again (H5).
  */
-export type TrackerTokenState = "unknown" | "ok" | "refused" | "missing";
+export type TrackerTokenState = "unknown" | "ok" | "refused" | "missing" | "moved";
+/** The stored state: a `moved` token is a `missing` one with the mark beside it, all that a Hub from before E12 reads. */
+type TokenRow = { state: "ok" | "refused" | "missing"; user: string | null; checked_at: number; moved: number };
 export type TrackerEvent = { kind: string; detail: string | null; at: number };
 /** What the Hub knows of a member's token for the /mac row (T5): its state, the tracker's id of its user when it works. */
 export type TrackerTokenView = { state: TrackerTokenState; user: string | null; checkedAt: number | null };
@@ -249,6 +253,9 @@ export class TrackerSettings {
     // easy-tracker-setup E7: a Hub from before the presets typed every value itself, so it is on 직접 입력.
     if (!columns.has("preset")) db.exec("ALTER TABLE hub_tracker_team ADD COLUMN preset TEXT NOT NULL DEFAULT 'direct'");
     if (!columns.has("base_url")) db.exec("ALTER TABLE hub_tracker_team ADD COLUMN base_url TEXT NOT NULL DEFAULT ''");
+    // easy-tracker-setup E12: beside the state, whose CHECK an existing table keeps.
+    const tokens = db.prepare("PRAGMA table_info(hub_tracker_tokens)").all().map((c) => (c as { name: string }).name);
+    if (!tokens.includes("moved")) db.exec("ALTER TABLE hub_tracker_tokens ADD COLUMN moved INTEGER NOT NULL DEFAULT 0");
   }
   #get<T>(sql: string, ...args: Arg[]) {
     const row = this.#db.prepare(sql).get(...args);
@@ -538,14 +545,12 @@ export class TrackerSettings {
 
   /** The member's token as the Hub last heard of it (TrackerTokenState); never the token itself. */
   tokenState(memberId: string): TrackerTokenState {
-    return this.#get<{ state: TrackerTokenState }>("SELECT state FROM hub_tracker_tokens WHERE member_id=?", memberId)?.state ?? "unknown";
+    return this.token(memberId).state;
   }
   /** The member's token as /mac shows it (T5): state, tracker user (only while it works) and when it was checked. */
   token(memberId: string): TrackerTokenView {
-    const row = this.#get<{ state: TrackerTokenState; user: string | null; checked_at: number }>(
-      "SELECT state,user,checked_at FROM hub_tracker_tokens WHERE member_id=?", memberId,
-    );
-    return row ? { state: row.state, user: row.state === "ok" ? row.user : null, checkedAt: row.checked_at } : { state: "unknown", user: null, checkedAt: null };
+    const row = this.#get<TokenRow>("SELECT state,user,checked_at,moved FROM hub_tracker_tokens WHERE member_id=?", memberId);
+    return row ? { state: row.state === "missing" && row.moved ? "moved" : row.state, user: row.state === "ok" ? row.user : null, checkedAt: row.checked_at } : { state: "unknown", user: null, checkedAt: null };
   }
   /**
    * Keeps what a member's Office found of its token (T5 reports it; `user` is the tracker's id of the token's user).
@@ -553,14 +558,14 @@ export class TrackerSettings {
    * moves `checked_at`.
    */
   setTokenState(memberId: string, state: Exclude<TrackerTokenState, "unknown">, user: string | null): void {
-    if (!["ok", "refused", "missing"].includes(state)) invalid("토큰 상태는 ok, refused, missing 중 하나여야 합니다.");
+    if (!["ok", "refused", "missing", "moved"].includes(state)) invalid("토큰 상태는 ok, refused, missing, moved 중 하나여야 합니다.");
     const kept = state === "ok" ? user : null;
     transaction(this.#db, () => {
       const before = this.token(memberId);
       this.#run(
-        `INSERT INTO hub_tracker_tokens(member_id,state,user,checked_at) VALUES (?,?,?,?)
-         ON CONFLICT(member_id) DO UPDATE SET state=excluded.state,user=excluded.user,checked_at=excluded.checked_at`,
-        memberId, state, kept, this.#now(),
+        `INSERT INTO hub_tracker_tokens(member_id,state,user,checked_at,moved) VALUES (?,?,?,?,?)
+         ON CONFLICT(member_id) DO UPDATE SET state=excluded.state,user=excluded.user,checked_at=excluded.checked_at,moved=excluded.moved`,
+        memberId, state === "moved" ? "missing" : state, kept, this.#now(), state === "moved" ? 1 : 0,
       );
       if (before.state === state && before.user === kept) return;
       this.#event(memberId, state === "ok" ? "token_ok" : "token_not_ok", JSON.stringify(state === "ok" ? { user: kept } : { state }));

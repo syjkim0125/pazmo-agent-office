@@ -116,7 +116,7 @@ D13. The install line and `tracker on` at a terminal ask every time there is som
 - To reverse: cheap
 - Kept true by: tests/hub-installer.test.mjs, tests/tracker-switch.test.mjs
 
-D14. After a yes the token is checked first, then takes its place, and the switch goes on last. A refused token is kept nowhere and turns nothing on; when Jira cannot be reached the token and the switch stay on with "토큰을 아직 확인하지 못했습니다: … Office가 나중에 다시 확인합니다.", but a token in place is not replaced when its last check said that it works and was of this same token, on the Hub's tracker server as it is now and for this Mac's connection; a check of another address, token or Mac does not count. `tracker login` alone still puts the token in first, as before   Status: proposed
+D14. After a yes the token is checked first, then takes its place, and the switch goes on last. A refused token is kept nowhere and turns nothing on; when Jira cannot be reached the token and the switch stay on with "토큰을 아직 확인하지 못했습니다: … Office가 나중에 다시 확인합니다.", but a token in place is not replaced when its last check said that it works and was of this same token, on the Hub's tracker server as it is now and for this Mac's connection; a check of another address, token or Mac does not count. A yes to another address than the one that token was given for always replaces it (D22). `tracker login` alone still puts the token in first, and only while the Hub names a tracker (D24)   Status: proposed
 - Chosen: the switch last, so that 작업 기록 켜짐 never stands on a token Jira refused
 - Instead of: the switch first (Ctrl-C at the token would leave it on without a token)
 - Because: E3, E8
@@ -124,7 +124,7 @@ D14. After a yes the token is checked first, then takes its place, and the switc
 - To reverse: cheap
 - Kept true by: tests/tracker-token.test.mjs
 
-D15. Of Claude Code only the user's own servers in ~/.claude.json (`mcpServers.<any name>.env` with JIRA_URL and JIRA_PERSONAL_TOKEN) count, the first one at the Hub's address with a token written out; the token is copied once, so a token changed later in Claude Code is not followed. For Claude, `tracker on --check` gives the question without a token and `tracker on --from-claude <address>` is the yes to that address; the Office takes the token only while the Hub's Jira is still at that address (a later change of the Hub's address: F2)   Status: proposed
+D15. Of Claude Code only the user's own servers in ~/.claude.json (`mcpServers.<any name>.env` with JIRA_URL and JIRA_PERSONAL_TOKEN) count, the first one at the Hub's address with a token written out; the token is copied once, so a token changed later in Claude Code is not followed. For Claude, `tracker on --check` gives the question without a token and `tracker on --from-claude <address>` is the yes to that address; the Office takes the token only while the Hub's Jira is still at that address (a later change of the Hub's address asks again: D22)   Status: proposed
 - Chosen: the address is part of the yes, checked in the Office on the very server the token would go to
 - Instead of: a plain "yes" option that takes whatever address the Hub has by then; reading Claude Code's file again at each record
 - Because: E3, E5, E9, H1
@@ -164,7 +164,7 @@ D19. `tracker guide` says of a project without a guide "작업 기록 연동 페
 - To reverse: cheap
 - Kept true by: tests/tracker-switch.test.mjs
 
-D20. When a new token that could not be checked takes the old one's place, the Hub forgets what it held of the member's token (none, or refused) before 작업 기록 goes on: /mac says that the Office is checking it, records are tried instead of skipped, and `tracker on` does not ask again   Status: proposed
+D20. When a new token that could not be checked takes the old one's place, the Hub forgets what it held of the member's token (none, or refused) before 작업 기록 goes on: /mac says that the Office is checking it, records are tried instead of skipped, and `tracker on` does not ask again. `tracker login` alone does the same (E13)   Status: proposed
 - Chosen: the Office tells the Hub `unchecked`; a Hub from before it refuses the word, which changes nothing else
 - Instead of: leaving the old state until the Office's own check (records started meanwhile were skipped for good)
 - Because: E4, D13, D14
@@ -179,6 +179,54 @@ D21. The Jira guide says that 덧붙일 규칙 were added by the project's peopl
 - You would notice it is wrong if: a rule your team needs (say, a comment on the Story) is not followed
 - To reverse: cheap
 - Kept true by: tests/hub-tracker.test.mjs, tests/tracker-record.test.mjs (the words only; what a run really does is not checked by them)
+
+D22. The Office keeps the address the person agreed to in a file of its own beside the token (`.tracker-token.address`, naming the token only by a salted hash), and starts no tracker server with the token at another address: no record, token check or project look-up. Every server setting counts as address except a short list that cannot send the token elsewhere (ENABLED_TOOLS, TOOLSETS, read-only, project filter, certificate check, logging): a proxy, a second address or a setting we do not know asks again; a new image, other tools, the same address saved again or a switch between Jira and 직접 입력 at one address does not. When the agreed address is back, the old token works again without a question   Status: proposed
+- Chosen: one check in the one place that starts a tracker server; when in doubt, ask
+- Instead of: comparing JIRA_URL alone (a proxy would get the token); asking on every change of the server
+- Because: E12, E8
+- You would notice it is wrong if: members are asked again though the admin changed only the image or the tools; with 직접 입력 and no address in the settings, another image repository asks
+- To reverse: costly (the kept addresses would no longer be read, and tokens would follow the Hub again)
+- Kept true by: tests/tracker-address.test.mjs, tests/tracker-token.test.mjs
+
+D23. A token from before this version keeps working without a question when its last check, of this same token, server and Mac connection, said that it works; any other is asked about once with E12's sentence, though its address did not change: one never checked, refused, or whose last check Jira did not answer, and one on a Mac that was off while the Hub was updated and the admin then changed the server settings   Status: proposed
+- Chosen: only a check that said "works" counts as the yes, however old it is
+- Instead of: taking the present address over for every stored token; asking everyone after the update
+- Because: E12; nobody whose records work today is asked again
+- You would notice it is wrong if: right after the update a member sees "허브의 트래커 주소가 바뀌었습니다…" though nothing was changed (Jira was down at their last check)
+- To reverse: cheap (one `tracker on` answers it)
+- Kept true by: tests/tracker-token.test.mjs
+
+D24. `tracker login` puts a token in only while the Hub can say which tracker it is for. Without a Hub connection, with the Hub out of reach, or with no tracker on the Hub it now says why, keeps nothing and leaves the token in place as it was; before, it kept the new one for later   Status: proposed
+- Chosen: no token without an address it was given for
+- Instead of: keeping it without one and asking later
+- Because: E12
+- You would notice it is wrong if: someone puts their token in before the admin has set the tracker and has to do it again
+- To reverse: cheap
+- Kept true by: tests/tracker-token.test.mjs
+
+D25. While a member's token waits for the answer, their records are not skipped: each fails with "허브의 트래커 주소가 바뀌었습니다. … 이 기록을 맡은 사람이 …" on the plan page and is tried again as any failed record (up to every 30 minutes, for 3 days). Those are made after the answer; one older than 3 days is not made any more   Status: proposed
+- Chosen: the present retry rules, unchanged
+- Instead of: skipping them as for a missing token (lost for good); holding them without an end
+- Because: E12 ("이어서 기록"), H5
+- You would notice it is wrong if: someone answers after more than 3 days and the records from before are missing in Jira
+- To reverse: cheap
+- Kept true by: tests/hub-kit-records.test.mjs
+
+D26. The Hub learns the waiting token as a new word, `moved`, kept as `missing` with a mark in a new column of `hub_tracker_tokens`. A Hub from before refuses the word and shows what it last knew, and the Office tells it again every hour; a Hub put back to an older version reads the token as missing. An Office put back to an older version reads its token as before and sends it wherever the Hub says, without asking   Status: proposed
+- Chosen: an added column, so that the table and older versions stay as they are
+- Instead of: rebuilding the table for a fourth state
+- Because: E12; Macs and the Hub do not change version at the same moment
+- You would notice it is wrong if: /mac still shows 작업 기록 연결됨 more than about 5 minutes after the address was changed
+- To reverse: cheap
+- Kept true by: tests/hub-tracker.test.mjs, tests/hub-mac-api.test.mjs
+
+D27. When Jira is picked and has no address, `tracker on`, `tracker status` and `tracker guide` say "Jira 주소가 비어 있어 지금은 아무도 기록하지 않습니다. …"; 직접 입력, and a Hub from before, keep "트래커 MCP 서버가 비어 있어 …". The install prompt names both   Status: proposed
+- Chosen: the Hub says which one is empty, the Office says the sentence
+- Instead of: one new sentence for both
+- Because: E14
+- You would notice it is wrong if: Claude, with an old copied prompt, does not say what an empty Jira address means
+- To reverse: cheap
+- Kept true by: tests/tracker-switch.test.mjs, tests/hub-mac-pages.test.mjs
 
 ## Flags
 

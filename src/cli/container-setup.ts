@@ -33,7 +33,7 @@ import {
 } from "../runtime/container.ts";
 import type { ContainerFiles } from "../runtime/container.ts";
 import { TRACKER_MODEL } from "../team/tracker-lane.ts";
-import { trackerConnect, trackerLogin, type TrackerConnectDeps, type TrackerConnectResult, type TrackerLoginResult } from "../team/tracker-token.ts";
+import { tokenAgreed, trackerConnect, trackerLogin, type TrackerConnectDeps, type TrackerConnectResult, type TrackerLoginResult } from "../team/tracker-token.ts";
 import { readTrackerToken } from "../team/tracker-record.ts";
 import { trackerKeys, trackerSwitch, type TrackerKeyAction, type TrackerSwitchAction } from "../team/tracker-switch.ts";
 
@@ -845,7 +845,12 @@ export async function containerTrackerSwitch(action: TrackerSwitchAction, o: { p
   const root = dataRoot();
   // The Hub is called through the company certificate, as the Office calls it (D1).
   prepareContainerCa();
-  return trackerSwitch(action, o, { link: () => readMacLink(root), client: (file) => macClient(file), tokenInPlace: () => readTrackerToken(CONTAINER_TRACKER_TOKEN) !== null });
+  return trackerSwitch(action, o, {
+    link: () => readMacLink(root),
+    client: (file) => macClient(file),
+    tokenInPlace: () => readTrackerToken(CONTAINER_TRACKER_TOKEN) !== null,
+    tokenAgreed: (file) => tokenAgreed({ root, file, client: macClient(file) }),
+  });
 }
 
 /** `container tracker projects` and `container tracker key --project <name or id> --key <KEY>` (easy-tracker-setup T5, E10),

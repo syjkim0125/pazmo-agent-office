@@ -18,6 +18,7 @@ import {
   checkAnswer,
   notThisShare,
 } from "../src/team/tracker-record.ts";
+import { agreeTo } from "../src/team/tracker-address.ts";
 import { TRACKER_PRESETS } from "../src/hub/tracker-presets.ts";
 import { tempRoot } from "./runner-fixture.mjs";
 
@@ -70,8 +71,11 @@ function setup({ mode = "ok", image = true, users, settings = [], tokenMode = 0o
     ],
   };
   const docker = { run, client: { command: process.execPath, args: [fakeDocker] }, daemon: "colima-pazmo-office" };
-  const record = (event, { mode: m = mode, ...o } = {}) =>
-    recordTrackerEvent({
+  // easy-tracker-setup E12: the person agreed to the server each record goes to, unless a test says otherwise.
+  const record = (event, { mode: m = mode, agree = true, ...o } = {}) => {
+    const to = o.server ?? server;
+    if (agree) agreeTo(o.tokenFile ?? tokenFile, token, to);
+    return recordTrackerEvent({
       server,
       guide: GUIDE,
       tokenFile,
@@ -81,6 +85,7 @@ function setup({ mode = "ok", image = true, users, settings = [], tokenMode = 0o
       timeoutMs: 20000,
       ...o,
     });
+  };
   const read = (f) => (existsSync(join(root, f)) ? readFileSync(join(root, f), "utf8") : "");
   const state = () => JSON.parse(read("state.json") || '{"issues":{}}').issues;
   const everywhere = () =>

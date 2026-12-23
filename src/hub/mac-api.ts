@@ -48,7 +48,7 @@ const ROUTES: Record<string, readonly Method[]> = {
   "/api/mac/tracker-keys": ["GET", "POST"],
   "/api/mac/waiting": ["GET"],
 };
-const TOKEN_STATES = ["ok", "refused", "missing"] as const;
+const TOKEN_STATES = ["ok", "refused", "missing", "moved"] as const;
 
 /**
  * Member-level API for a paired Mac: the device flow (`start`, `token`) needs no credential, everything else a Bearer Mac
@@ -165,7 +165,8 @@ export function macApi(
       const tracker = o.tracker;
       if (!tracker) return json(res, 404, { error: "NOT_FOUND", message: "찾을 수 없는 경로입니다." });
       const view = (m: NonNullable<typeof mac>) => {
-        const server = tracker.team().kind !== null;
+        const { kind, preset } = tracker.team();
+        const server = kind !== null;
         const guides = tracker.guides();
         // easy-tracker-setup E3, E4: with the picked tracker's name, address and token page. An Office from before reads past it.
         const connection = tracker.connection();
@@ -174,6 +175,8 @@ export function macApi(
           server,
           ...(server ? { tracker: trackerRow(tracker.token(m.member.id), store.macSetup(m, o.install?.() ?? null).rows) } : {}),
           ...(connection ? { connection } : {}),
+          // easy-tracker-setup E14: which field is empty, for the Mac to say it as the page does.
+          ...(server || preset === "direct" ? {} : { emptyAddress: preset }),
           projects: (o.projects?.(m.member) ?? []).map((p) => ({ id: p.id, name: p.name, guide: guides.get(p.id)?.guide ?? null })),
         };
       };
@@ -233,7 +236,8 @@ export function macApi(
     if (path === "/api/mac/link") return json(res, 200, store.macLink(mac, str(body, "repoId")));
     // tracker-records-kit-plans T5: what the member's Office found of its tracker token (H4 reads it, /mac shows it).
     // easy-tracker-setup T4: `unchecked` is a new token in the old one's place that nobody could check yet; what the Hub
-    // held was of the old one, so it knows nothing of the member's token until the Office says.
+    // held was of the old one, so it knows nothing of the member's token until the Office says. T6 (E12): `moved` is a
+    // token whose member agreed to another address than the Hub's tracker is at now; it goes nowhere until they answer.
     if (path === "/api/mac/tracker-token") {
       if (!o.tracker) return json(res, 404, { error: "NOT_FOUND", message: "찾을 수 없는 경로입니다." });
       const state = str(body, "state");
@@ -241,7 +245,7 @@ export function macApi(
         o.tracker.forgetToken(mac.member.id);
         return json(res, 200, { ok: true });
       }
-      if (!(TOKEN_STATES as readonly string[]).includes(state)) invalid("state는 ok, refused, missing 중 하나여야 합니다.");
+      if (!(TOKEN_STATES as readonly string[]).includes(state)) invalid("state는 ok, refused, missing, moved 중 하나여야 합니다.");
       const user = body.user === undefined || body.user === null ? null : str(body, "user");
       if (state === "ok" && (user === null || !TRACKER_KEY.test(user))) invalid("ok에는 트래커의 사용자 아이디(user)가 필요합니다.");
       o.tracker.setTokenState(mac.member.id, state as (typeof TOKEN_STATES)[number], state === "ok" ? user : null);

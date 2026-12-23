@@ -1079,7 +1079,7 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
           ? { binary: install.path, sha256: install.sha256, model: TRACKER_MODEL }
           : null;
       },
-      canStart: () => live && !held() && !stopped && runnersUsable(),
+      canStart: () => live && !held() && !stopped && runnersUsable() && (tokenWatch?.settled() ?? true),
       ...(c.trackerRecord ? { record: c.trackerRecord } : {}),
       log,
     });

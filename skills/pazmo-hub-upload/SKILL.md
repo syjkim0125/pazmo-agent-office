@@ -288,6 +288,11 @@ without an answer: `tracker status`.
 The Office copies that token once, and it stays in this Mac's Office. Someone who changes the token in Claude Code later
 puts the new one in with `tracker login` in their terminal, or with `tracker on` once Jira refuses the old one.
 
+The yes is to one address. When the Hub's admin changes it, the token stays where it is, the person's records stop, and
+`tracker status` says `허브의 트래커 주소가 바뀌었습니다. …`: say that sentence. They go on once the person answers for the
+new address: when they ask to turn 작업 기록 on or to go on recording, run `--check` as above, which asks again. An
+earlier yes does not count, and neither does your own guess that the new address is fine.
+
 ### "이 프로젝트 Jira는 ABC로 해 줘"
 
 1. Run `tracker projects`. It prints

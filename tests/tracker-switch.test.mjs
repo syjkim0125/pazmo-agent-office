@@ -134,6 +134,37 @@ test("easy-tracker-setup T4 E3, E4, E8: tracker setup tells the Mac what there i
     assert.deepEqual(await setup({ tracker: wait(true), connection: { ...connection, ...bad } }), ["state=open", "switch=off"], JSON.stringify(bad));
 });
 
+test("easy-tracker-setup E12: once the address changed, tracker status says E12's sentence and setup asks again, whether the Office or the Hub knows it first; an address that came back is only being checked", async () => {
+  const MOVED = "허브의 트래커 주소가 바뀌었습니다. 이어서 기록하려면 터미널에서 ~/.pazmo/bin/pazmo-office tracker on 을 실행하세요.";
+  const ROW_MOVED = { key: "tracker", label: "작업 기록 연결됨", state: "wait", text: MOVED };
+  const connection = { label: "Jira", address: "https://jira2.example.com", tokenPage: "https://jira2.example.com/x" };
+  const go = async (action, tracker, agreed, o = {}) => {
+    const h = hub({ recordsOn: true, server: true, tracker, connection, projects: [], ...o });
+    return trackerSwitch(action, {}, { ...h.deps, tokenInPlace: () => true, tokenAgreed: async () => agreed });
+  };
+  for (const [tracker, agreed] of [[ROW_OK, false], [ROW_REFUSED, false], [ROW_MOVED, false], [ROW_MOVED, null]]) {
+    assert.deepEqual(await go("status", tracker, agreed), ["작업 기록 켜짐", `작업 기록 연결됨: 아직: ${MOVED}`]);
+    const lines = await go("setup", tracker, agreed);
+    assert.ok(lines.includes("state=open"), lines.join("|"));
+    assert.ok(lines.includes("address=https://jira2.example.com"), "the question names the new address");
+  }
+  assert.deepEqual(await go("status", ROW_MOVED, true), ["작업 기록 켜짐", "작업 기록 연결됨: 확인 중: Office가 트래커 토큰을 확인하는 중입니다."]);
+  assert.ok((await go("setup", ROW_MOVED, true)).includes("state=waiting"));
+  for (const agreed of [true, null]) {
+    assert.deepEqual(await go("status", ROW_OK, agreed), ["작업 기록 켜짐", "작업 기록 연결됨: alice"]);
+    assert.ok((await go("setup", ROW_OK, agreed)).includes("state=connected"), "connected at the present address: nothing to ask (E8)");
+  }
+});
+
+test("easy-tracker-setup E14: with Jira picked and no address the Mac says the page's words; 직접 입력 keeps its own", async () => {
+  const said = async (emptyAddress) => (await run("status", { recordsOn: false, server: false, projects: [], ...(emptyAddress ? { emptyAddress } : {}) }).lines).at(-1);
+  const rest = " 비어 있어 지금은 아무도 기록하지 않습니다. 허브 관리자가 작업 기록 연동 페이지에서 넣으면 기록합니다.";
+  assert.equal(await said("jira"), `Jira 주소가${rest}`);
+  assert.equal(await said(null), `트래커 MCP 서버가${rest}`, "and so does a Hub that does not say which");
+  assert.equal(await said("someday"), `트래커 MCP 서버가${rest}`, "nor a tracker this Office does not know");
+  assert.ok((await run("guide", { recordsOn: false, server: false, emptyAddress: "jira", projects: [{ id: "p", name: "x", guide: null }] }).lines).includes(`Jira 주소가${rest}`));
+});
+
 test("tracker-records-kit-plans T9: a refusal says what to do: not connected, the connection ended, a Hub without the route, a Hub out of reach, an answer it cannot read", async () => {
   const view = { recordsOn: false, server: false, projects: [] };
   assert.equal((await refusal(run("on", view, { unlinked: true }).lines)).code, "MAC_NOT_CONNECTED");
