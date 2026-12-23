@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 set -u
-# QA checks for docs/stories/easy-tracker-setup.md (E1, E2, E7). bash qa/easy-tracker-setup.run.sh starts the Hub, makes
+# QA checks for docs/stories/easy-tracker-setup.md (E1, E2, E6, E7, E11). bash qa/easy-tracker-setup.run.sh starts the Hub, makes
 # the test data and runs these. Alone: BASE_URL=http://127.0.0.1:<Hub> QA_STATE=<its state folder>
-#   bash qa/easy-tracker-setup.sh [fresh]   (fresh: E1 on a Hub nobody has set)
+#   bash qa/easy-tracker-setup.sh [fresh | model-full | model-without]
+#   fresh: E1 on a Hub nobody has set. model-*: E6 (and E11 on model-full), while the run script's --model has the two
+#   Offices running with the real claude on a fake Jira (jira.json and jira-calls.jsonl are what it holds and was asked).
 # QA_STATE holds session.<member>, proxy.<member> (the port that signs a browser in as them), state.json and before.json
 # (what the Hub from before said). The page is used in this Mac's Chrome, headless, with a profile of its own, over its
 # DevTools port (nothing is installed): real clicks and typing, and only what is really visible counts as shown.
@@ -95,6 +97,13 @@ class Page {
     if (value === "") await this.js(`document.execCommand("delete")`);
     else await this.send("Input.insertText", { text: value });
   }
+  /** What the project's section says of its saved key, and whether that stands beside the key (or on the line under it). */
+  keyCheck(project) {
+    return this.js(`(() => { const s = scope(${JSON.stringify(project)}); if (!s) return null;
+      const said = [...s.querySelectorAll("p,dd")].filter(seen).filter((e) => /^(확인됨|아직 확인하지|이 Jira에)/.test(e.textContent.trim()));
+      const key = control(${JSON.stringify(project)}, "Jira 프로젝트 키") ?? [...s.querySelectorAll("dt")].find((d) => d.textContent === "Jira 프로젝트 키")?.nextElementSibling;
+      return said.length === 1 && key ? { says: said[0].textContent.trim(), near: said[0].getBoundingClientRect().bottom > key.getBoundingClientRect().top && said[0].getBoundingClientRect().top - key.getBoundingClientRect().bottom < 12 } : { says: said.map((e) => e.textContent), near: false }; })()`);
+  }
   pick(tracker) { return this.click(`labelled(null, ${JSON.stringify(tracker)})`); }
   save(project = null) { return this.load(() => this.click(`button(${JSON.stringify(project)})`)); }
   /** What a person sees of the section or the project: its text, and each field by its label. */
@@ -137,6 +146,12 @@ async function e1(id, admin) {
 
 if (mode === "fresh") {
   await e1("E1 (new Hub)", await Page.open("admin"));
+  process.exit(failed);
+}
+
+const NOT_YET = "아직 확인하지 않았습니다.", NONE = (key) => `이 Jira에 ${key} 프로젝트가 없거나 볼 권한이 없습니다.`;
+if (mode.startsWith("model-")) {
+  await model(mode === "model-full");
   process.exit(failed);
 }
 
@@ -201,7 +216,7 @@ await e1("E1", admin);
   const maker = await Page.open("maker");
   let v = await maker.see(COUPON);
   same("E2", v?.fields, { "Jira 프로젝트 키": "", "덧붙일 규칙 (선택)": "" }, "QA 만든이 (made the project, not an admin, owns none of its repos) gets Jira 프로젝트 키 with 덧붙일 규칙 (선택), both empty");
-  check("E2", await maker.js(`control("${COUPON}", "Jira 프로젝트 키").getBoundingClientRect().bottom <= control("${COUPON}", "덧붙일 규칙 (선택)").getBoundingClientRect().top`), "덧붙일 규칙 (선택) is under the key");
+  check("E2", await maker.js(`control("${COUPON}", "Jira 프로젝트 키").getBoundingClientRect().bottom <= control("${COUPON}", "덧붙일 규칙 (선택)").getBoundingClientRect().top`), "덧붙일 규칙 (선택) is beside the key");
   await maker.type(COUPON, "Jira 프로젝트 키", "ABC");
   await maker.save(COUPON);
   v = await maker.see(COUPON);
@@ -249,6 +264,37 @@ await e1("E1", admin);
   check("E2", v.saved[0] === SAVED && recent(savedAgo(v.text, S.adminName)), "the admin saves a project's key the same way", v.text);
 }
 
+// ---- E11, the page: the Office's part is played through the Mac API it uses (--model runs the Office itself).
+{
+  const says = (id, got, want, what) => same(id, got, { says: want, near: true }, what);
+  const asked = async () => (await mac("/api/mac/tracker")).projectChecks ?? [];
+  const answer = (body) => c.macCall(t, S.mac, "POST", "/api/mac/tracker-project", body);
+  says("E11", await admin.keyCheck(PAY), NOT_YET, `right after [저장] with PAY, "${NOT_YET}" is beside the key`);
+  same("E11", await asked(), [], "while the saver's 작업 기록 is not connected (no token yet), no Office is asked");
+  await c.macCall(t, S.mac, "POST", "/api/mac/tracker-token", { state: "ok", user: "qa-admin" });
+  const first = await asked();
+  same("E11", first.map((x) => x.key), ["PAY"], "once it is connected, the saver's Office is asked for PAY only, not for ABC that QA 담당 saved");
+  await answer({ id: first[0]?.id, state: "found", name: "정산 개발" });
+  await admin.go("/tracker");
+  says("E11", await admin.keyCheck(PAY), "확인됨: 정산 개발", 'the project is there: "확인됨: 정산 개발" is beside the key');
+  await admin.shot("E11-found");
+  const reader = await Page.open("other");
+  says("E11", await reader.keyCheck(PAY), "확인됨: 정산 개발", "someone who only reads the key sees it too");
+  says("E11", await reader.keyCheck(COUPON), NOT_YET, `ABC, saved by QA 담당 who has no 작업 기록 connected, stays "${NOT_YET}"`);
+  same("E11", (await reader.see(COUPON)).rows["Jira 프로젝트 키"], "ABC", "and that save stands: the key is ABC");
+  await admin.type(PAY, "Jira 프로젝트 키", "NOPE");
+  await admin.save(PAY);
+  says("E11", await admin.keyCheck(PAY), NOT_YET, `another key saved: "${NOT_YET}" again`);
+  await answer({ id: first[0]?.id, state: "found", name: "정산 개발" });
+  await admin.go("/tracker");
+  says("E11", await admin.keyCheck(PAY), NOT_YET, "a late answer for the key before does not land on it");
+  await answer({ id: (await asked())[0]?.id, state: "missing" });
+  await admin.go("/tracker");
+  says("E11", await admin.keyCheck(PAY), NONE("NOPE"), `no such project: "${NONE("NOPE")}"`);
+  same("E11", (await admin.see(PAY)).fields["Jira 프로젝트 키"], "NOPE", "and the save stands: the key is NOPE");
+  await admin.shot("E11-missing");
+}
+
 // ---- E7: 직접 입력 is still there after Jira, and takes a tracker that is not Jira.
 {
   await admin.go("/tracker");
@@ -266,6 +312,162 @@ await e1("E1", admin);
   same("E7", [(await mac("/api/mac/tracker")).server, await guideOf(COUPON)], [{ kind: "url", ref: "https://mcp.tracker.example/mcp", settings: [{ name: "WORKSPACE", value: "team" }], tokenName: null }, notJira[`${COUPON} 기록 안내 글`]], "and an Office gets that server and guide");
 }
 process.exit(failed);
+
+// ---- E6 and E11 with the real claude (the run script's --model).
+async function model(full) {
+  const { createHash } = await import("node:crypto");
+  const { trackerDay } = await import(join(root, "src/hub/kit-tracker-records.ts"));
+  const { kitFirstRequest } = await import(join(root, "src/team/kit-session.ts"));
+  const at = full ? "(Jira)" : "(Jira without)";
+  const E6 = `E6 ${at}`, E11 = `E11 ${at}`, COUPON = "QA 쿠폰", PAY = "QA 정산";
+  const note = (what) => console.log(`  .. ${new Date().toISOString().slice(11, 19)} ${at} ${what}`);
+  const waitFor = async (what, minutes, fn) => {
+    for (const until = Date.now() + minutes * 60_000; Date.now() < until; await new Promise((r) => setTimeout(r, 3000))) {
+      const v = await fn();
+      if (v) return v;
+    }
+    note(`gave up waiting after ${minutes} minutes: ${what}`);
+    return null;
+  };
+  const jira = () => { try { return JSON.parse(readFileSync(join(dir, "jira.json"), "utf8")); } catch { return { issues: {}, links: [] }; } };
+  const asked = () => { try { return readFileSync(join(dir, "jira-calls.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+  const WRITES = /^jira_(create|update|assign|transition|add)/;
+  const N = full ? { story: "Story", task: "Task", link: "Issue split", doing: "In Progress", done: "Done" } : { story: "스토리", task: "작업", link: "Relates", doing: "진행 중", done: "완료" };
+
+  // ---- Only a key for each project, typed on the page.
+  const admin = await Page.open("admin");
+  const keys = full ? [[COUPON, "ABC"], [PAY, "NOPE"]] : [[COUPON, "ABC"]];
+  for (const [project, key] of keys) { await admin.type(project, "Jira 프로젝트 키", key); await admin.save(project); }
+  const savedAt = Date.now();
+  if (full) {
+    for (const [project, key, want] of [[COUPON, "ABC", "확인됨: 쿠폰 개발"], [PAY, "NOPE", NONE("NOPE")]]) {
+      const got = await waitFor(`the look-up of ${key}`, 8, async () => { await admin.go("/tracker"); const k = await admin.keyCheck(project); return k.says !== NOT_YET && k; });
+      same(E11, got ?? (await admin.keyCheck(project)), { says: want, near: true }, `${key} saved, the saver's Office looks it up with the real claude: "${want}" beside the key (${Math.round((Date.now() - savedAt) / 1000)} s after the save)`);
+      same(E11, (await admin.see(project)).fields["Jira 프로젝트 키"], key, `and the key is still ${key}`);
+    }
+    same(E11, asked().filter((x) => WRITES.test(x.tool)).map((x) => x.tool), [], "looking up only read: nothing was written to Jira");
+    await admin.shot("E11-model");
+  }
+
+  // ---- A plan of both repos, its shares taken and merged. The kit is played as the Offices and the PL's page do it.
+  const decode = (s) => s.replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n))).replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  const plain = (html) => decode(html.replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, "").replace(/<\/?(p|div|li|ol|ul|h[1-6]|section|br|dl|dt|dd)\b[^>]*>/gi, " | ").replace(/<[^>]+>/g, "")).replace(/\s+/g, " ");
+  const get = async (path) => (await c.hubRequest(t, "GET", path, { cookie: S.session.admin })).text;
+  const post = async (path, from, fields) => {
+    const csrf = /name="csrf" value="([^"]+)"/.exec(await get(from))?.[1];
+    const a = await c.hubRequest(t, "POST", path, { cookie: S.session.admin, body: new URLSearchParams([["csrf", csrf], ...fields]) });
+    if (a.status !== 303 && a.status !== 302) c.refuse(`POST ${path} answered ${a.status}: ${plain(a.text).slice(0, 200)}`);
+    return a;
+  };
+  const story = (who, repo, path, body) => c.storyCall(t, S.m[who].links[repo], "POST", `/api/link/story/${path}`, { holder: S.m[who].holder, ...body });
+  const next = async (who, repo) => (await story(who, repo, "kit-share-next", {})).lease ?? c.refuse(`${who}'s Office got no share of ${repo}`);
+  const report = async (who, repo, r) => { const l = await next(who, repo); return story(who, repo, "kit-share-report", { shareId: l.share.shareId, leaseId: l.leaseId, turn: l.share.turn, report: r(l.share) }); };
+  const sha = (what) => createHash("sha1").update(`qa easy-tracker ${what}`).digest("hex");
+  // The PL's own estimate at 이대로 시작, the kit turn time sent with the merge, and both as Jira keeps them.
+  const SHARES = [
+    { who: "owner", user: "qa-owner", repo: "app-be", minutes: 210, typed: "3시간 30분", work: 6290, logged: 105 * 60 },
+    { who: "admin", user: "qa-admin", repo: "app-etc", minutes: 60, typed: "1시간", work: 1500, logged: 25 * 60 },
+  ];
+  const TITLE = "QA 쿠폰 안내 문구 고치기", INTENT = "쿠폰 안내 문구 끝에 마침표를 붙이고 싶어요.";
+  const TEXT = (repo) => `${repo}: README 첫 줄 끝에 마침표를 붙인다`;
+  const plan = /^\/plans\/([^/?#]+)$/.exec((await post(`/projects/${S.projects[COUPON]}/plans`, `/projects/${S.projects[COUPON]}/new-story`, [["title", TITLE], ["intent", INTENT]])).headers.location ?? "")?.[1] ?? c.refuse("the plan was not made");
+  const PLAN = `/plans/${plan}`;
+  const split = (await story("admin", "app-etc", "kit-split-next", {})).lease ?? c.refuse("kit-split-next gave no lease");
+  await story("admin", "app-etc", "kit-split-result", { planId: plan, leaseId: split.leaseId, revision: split.revision, result: { kind: "proposal", shares: SHARES.map((s) => ({ repoId: S.repos[s.repo], text: TEXT(s.repo), estimateMinutes: 30 })) } });
+  await post(`${PLAN}/confirm`, PLAN, [["revision", /name="revision" value="(\d+)"/.exec(await get(PLAN))?.[1]],
+    ...SHARES.flatMap((s, i) => [["row", S.repos[s.repo]], ["repo", S.repos[s.repo]], [`text-${S.repos[s.repo]}`, TEXT(s.repo)], [`order-${S.repos[s.repo]}`, String(i + 1)], [`estimate-${S.repos[s.repo]}`, s.typed]])]);
+
+  const headOf = (html) => /<section class="head">[\s\S]*?<\/section>/.exec(html)?.[0] ?? "";
+  const boxOf = (html, repo) => {
+    const id = [...html.matchAll(/<h3 id="share-([^"]+)">\d+\. ([^<]+)<\/h3>/g)].find((m) => decode(m[2]) === repo)?.[1];
+    const from = html.indexOf(`id="share-${id}"`), after = html.indexOf('<li class="kitshare', from);
+    return id === undefined ? "" : html.slice(html.lastIndexOf('<li class="kitshare', from), after < 0 ? html.indexOf("</ol></section>", from) : after);
+  };
+  const link = (html) => { const m = /트래커: <a\b[^>]*href="([^"]*)"[^>]*>([^<]+)<\/a>/.exec(html); return m && { href: decode(m[1]), key: decode(m[2]) }; };
+  const records = (html) => plain(/<div class="kittracker">[\s\S]*?<\/div>/.exec(html)?.[0] ?? (html.match(/<p\b[^>]*>[^<]*(?:트래커|기록)[\s\S]*?<\/p>/g) ?? []).join("")).replace(/[ |]*\|[ |]*/g, " / ");
+  /** The part of the plan page once it says so; a failed try is told as it is seen, and waited out (the Office tries again). */
+  let told = "";
+  const page = (what, part, re) => waitFor(what, 20, async () => {
+    const p = part(await get(PLAN)), text = plain(p), bad = /기록하지 못했습니다: [^|]+/.exec(text)?.[0];
+    if (bad && bad !== told) note(`${what}: ${(told = bad)}`);
+    return re.test(text) ? p : null;
+  });
+  const today = trackerDay(Date.now());
+  const DATES = full ? { start: "customfield_10301", end: "customfield_10302" } : null;
+  const show = (i) => i && { type: i.type, status: i.status, assignee: i.assignee, estimate: i.estimate, custom: i.custom, worklogs: i.worklogs.map((w) => [w.author, w.seconds, w.started]) };
+
+  // The plan starts.
+  const head = await page("the start record", headOf, /트래커: [A-Z]+-\d/);
+  check(E6, !!head, "a plan started in a project with only a key: its page shows its Jira issue", records(headOf(await get(PLAN))));
+  if (!head) return;
+  note(records(head));
+  const storyKey = link(head)?.key;
+  same(E6, link(head), { href: `${ADDRESS}/browse/${storyKey}`, key: storyKey }, `the plan links to ${ADDRESS}/browse/${storyKey}`);
+  let html = await get(PLAN);
+  for (const s of SHARES) s.key = link(boxOf(html, s.repo))?.key;
+  let J = jira();
+  const made = Object.values(J.issues).filter((i) => !["ZZZ-1", "ABC-7"].includes(i.key));
+  same(E6, made.map((i) => [i.project, i.type, i.key]).sort(), [["ABC", N.story, storyKey], ...SHARES.map((s) => ["ABC", N.task, s.key])].sort(), `in the Jira project ABC there is one ${N.story} for the plan and one ${N.task} per repo share, and nothing else new`);
+  same(E6, [J.issues[storyKey]?.summary, J.issues[storyKey]?.description.includes(INTENT)], [TITLE, true], "the Story has the plan's title and intent");
+  same(E6, J.links.map((l) => [l.type, l.source, l.target]).sort(), SHARES.map((s) => [N.link, storyKey, s.key]).sort(), full ? `the Story and each Task are joined by one "Issue split" link, the Story split to the Task` : `this Jira has no "Issue split": the Story and each Task are joined by one "Relates" link`);
+
+  // Each share by its own person's Office, one after the other (the next starts once the one before is accepted):
+  // taken, accepted, merged. A share's merge is recorded while the next one goes on.
+  const plForm = async (repo, action, fields) => {
+    const h = await get(PLAN), id = /id="share-([^"]+)"/.exec(boxOf(h, repo))?.[1], from = h.indexOf(`${PLAN}/shares/${id}/${action}"`);
+    if (from < 0) c.refuse(`no ${action} form for ${repo}`);
+    await post(`${PLAN}/shares/${id}/${action}`, PLAN, [["turn", /name="turn" value="(\d+)"/.exec(h.slice(from))?.[1]], ...fields]);
+  };
+  const taken = async (s) => {
+    await report(s.who, s.repo, (share) => ({ stage: "building", message: "작은 작업(바로 진행): README 첫 줄 끝에 마침표.", request: kitFirstRequest(share) }));
+    const box = await page(`the taken record of ${s.repo}`, (h) => boxOf(h, s.repo), /기록됨: 맡음/);
+    check(E6, !!box, `${s.repo} taken: its box says 기록됨: 맡음`, records(boxOf(await get(PLAN), s.repo)));
+    if (box) note(`${s.repo}: ${records(box)}`);
+    const i = jira().issues[s.key];
+    same(E6, [i?.assignee, i?.estimate, i?.status], [s.user, s.minutes * 60, N.doing], `${s.key} is assigned to ${s.user}, has the estimate ${s.typed} and is ${N.doing}`);
+    if (full) same(E6, [i?.custom[DATES.start], i?.custom[DATES.end] ?? null], [today, null], `${s.key}: Target start is ${today}, Target end is still empty`);
+  };
+  const merge = async (s) => {
+    await plForm(s.repo, "send", [["text", "계속해 주세요."]]);
+    await report(s.who, s.repo, () => ({ stage: "review", message: "마침표를 붙였습니다.", review: { path: "kit의 보고(최종 리뷰 파일 없음)", text: "마침표를 붙였습니다." } }));
+    await plForm(s.repo, "review", [["verdict", "accept"]]);
+    await report(s.who, s.repo, () => ({ stage: "accepted", message: "수락을 받았습니다.", commit: sha(`accepted ${s.repo}`) }));
+    const l = await next(s.who, s.repo);
+    await story(s.who, s.repo, "kit-share-merged", { shareId: l.share.shareId, leaseId: l.leaseId, result: { kind: "merged", prUrl: `https://example.test/team/${s.repo}/pull/1`, mergeCommit: sha(`merge ${s.repo}`), workSeconds: s.work } });
+  };
+  const merged = async (s) => {
+    const box = await page(`the merged record of ${s.repo}`, (h) => boxOf(h, s.repo), /기록됨: 머지/);
+    check(E6, !!box, `${s.repo} merged: its box says 기록됨: 머지`, records(boxOf(await get(PLAN), s.repo)));
+    if (box) note(`${s.repo}: ${records(box)}`);
+    const i = jira().issues[s.key];
+    same(E6, [i?.status, i?.worklogs.map((w) => [w.author, w.seconds, w.started.slice(0, 10)])], [N.done, [[s.user, s.logged, today]]], `${s.key} is ${N.done} with one work log of ${s.logged / 60} minutes by ${s.user}`);
+    if (full) same(E6, [i?.custom[DATES.start], i?.custom[DATES.end]], [today, today], `${s.key}: Target start and Target end are ${today}`);
+    else {
+      same(E6, [Object.values(i?.custom ?? {}).filter((v) => v !== null), i?.duedate], [[], null], `${s.key}: this Jira has no start or end date field, so only those are empty (nothing put in another date field)`);
+      same(E6, [i?.assignee, i?.estimate], [s.user, s.minutes * 60], `${s.key} has everything else: ${s.user}, ${s.typed}`);
+    }
+  };
+  const later = [];
+  for (const s of SHARES) {
+    await taken(s);
+    await merge(s);
+    later.push(merged(s));
+  }
+  await Promise.all(later);
+  const end = await page("the done record", headOf, /기록됨: 완료/);
+  check(E6, !!end, "every share merged: the plan says 기록됨: 완료", records(headOf(await get(PLAN))));
+  J = jira();
+  same(E6, J.issues[storyKey]?.status, N.done, `the Story ${storyKey} is ${N.done}`);
+  same(E6, Object.keys(J.issues).length, 5, "still one Story and two Tasks: nothing was made twice");
+  // Through 진행 중: every step a Task took, as Jira was asked.
+  const steps = asked().filter((x) => !x.isError && x.tool === "jira_transition_issue");
+  for (const s of SHARES) check(E6, steps.filter((x) => x.arguments.issue_key === s.key).length === 2, `${s.key} went to ${N.done} in two steps, through ${N.doing}`, steps.filter((x) => x.arguments.issue_key === s.key).map((x) => x.arguments));
+  const outside = asked().filter((x) => WRITES.test(x.tool) && !x.isError && /ZZZ|ABC-7\b/.test(JSON.stringify(x.arguments)));
+  same(E6, outside.map((x) => x.tool), [], "nothing was written to an issue that was there before or to the other Jira project");
+  note(`Jira holds: ${JSON.stringify(Object.fromEntries([storyKey, ...SHARES.map((s) => s.key)].map((k) => [k, show(J.issues[k])])))}`);
+  await admin.go(PLAN);
+  await admin.shot(full ? "E6" : "E6-without");
+}
 JS
 node "$W/checks.mjs" "$ROOT" "$BASE_URL" "$QA_STATE" "$(head -1 "$W/chrome/DevToolsActivePort")" "${1:-all}" 2>"$W/err"; status=$?
 if [ -s "$W/err" ]; then echo "FAIL setup: the checks stopped: $(grep -m1 -E 'Error|error' "$W/err")"; grep -m3 -E '^ +at ' "$W/err"; status=1; fi

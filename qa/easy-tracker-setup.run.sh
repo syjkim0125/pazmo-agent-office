@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -u
-# Whole QA run for docs/stories/easy-tracker-setup.md, no model needed. Run: bash qa/easy-tracker-setup.run.sh [--serve]
-# Covers E1, E2 and E7 (task T1). Needs an agent: none for these; the other examples are not here yet.
+# Whole QA run for docs/stories/easy-tracker-setup.md. Run: bash qa/easy-tracker-setup.run.sh [--serve | --model]
+# Without an option, no model needed: E1, E2, E7, and E11's page with the Office's answers played through the Mac API.
+# Needs an agent: none for these. E6, and E11 with the real look-up, call a model (about 2 minutes): --model, below.
+# E3, E4, E5, E8, E9 and E10 are not here yet.
 #   Router-mode Hubs (docs/qa.md), one after another on one port, the kit from a clone of QA_KIT_SOURCE (default: this
 #   Mac's pazmo-story-to-dev marketplace copy; never the network):
 #   1. This branch's Hub on an empty data folder: E1 on a Hub nobody has set.
@@ -10,19 +12,45 @@ set -u
 #      "QA 쿠폰", then stopped being an owner of its repo), "QA 담당" (owns that repo), "QA 다른이" (neither); a second
 #      project "QA 정산" of the admin; the five fields saved; in "QA 정산" one plan whose start is recorded (QA-1, QA-2) and one whose
 #      start is still to be recorded. What its page and its Mac API say is kept in before.json.
-#   3. This branch's Hub on that same folder: E7, E1, E2, then E7 again (qa/easy-tracker-setup.sh, in this order).
+#   3. This branch's Hub on that same folder: E7, E1, E2, E11, then E7 again (qa/easy-tracker-setup.sh, in this order).
 #   The recording claude never runs: the records are leased and answered through the link API, as an Office does.
 # --serve: steps 2 and 3 only; prints one signed-in address per member and keeps the Hub up (Ctrl-C ends it).
+# --model: E6 and E11 with the real claude on the claude test token (QA_CLAUDE_TOKEN_FILE, default
+#   ~/.pazmo-probe/claude-token; never printed). Two runs at the same time, each its own Hub and its own fake Jira
+#   (tests/fixtures/fake-tracker-mcp in Jira mode, one `serve` process keeping its issues):
+#   "Jira": has `Issue split`, Target start and Target end, English names; E6 and E11.
+#   "Jira without": no `Issue split`, no start or end date field, Korean issue type and status names; E6.
+#   $T/offices.mjs is the two members' Offices as far as the tracker goes: this branch's token watch and record lane
+#   (createTrackerTokenWatch, createTrackerLane, recordTrackerEvent), asking every 3 s; an Office asks for
+#   records each claim cycle (30 s) and for one key to look up every 5 minutes. The kit's turns and merges are played through the link API.
+#   QA_KEEP_LOGS=<folder> keeps the Offices' logs and what each fake Jira was asked and holds.
+#   What it does not prove: tests/fixtures/fake-docker-tracker.mjs stands in for docker, so not the Office container, the
+#   VM, the network, the company certificate or the real image (mcp-atlassian) and not a real Jira.
 # Test passwords are random and never printed; sessions and Mac tokens stay in mode 600 files of the temp folder.
 cd "$(git rev-parse --show-toplevel)" || exit 1
 ROOT=$(pwd)
 OLD_COMMIT=6be5e62ae63246d38013ff184ca0c4bb9b977ccc
 T=$(mktemp -d) || exit 1
-APP_PID=""; PROXY_PID=""
+T=$(cd "$T" && pwd -P) || exit 1
+APP_PID=""; PROXY_PID=""; STORE_PID=""; OFFICES_PID=""; RUN_PIDS=""
 stop_app() { if [ -n "$APP_PID" ]; then pkill -P "$APP_PID" 2>/dev/null; kill "$APP_PID" 2>/dev/null; wait "$APP_PID" 2>/dev/null; APP_PID=""; fi; }
 stop_proxies() { if [ -n "$PROXY_PID" ]; then kill "$PROXY_PID" 2>/dev/null; wait "$PROXY_PID" 2>/dev/null; PROXY_PID=""; fi; }
-cleanup() { stop_proxies; stop_app; rm -rf "${T:?}"; }
+stop_model() {
+  local p
+  for p in $OFFICES_PID $STORE_PID $RUN_PIDS; do kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done
+  OFFICES_PID=""; STORE_PID=""; RUN_PIDS=""
+}
+cleanup() { stop_model; stop_proxies; stop_app; rm -rf "${T:?}"; }
 trap cleanup EXIT
+if [ "${1:-}" = "--model" ] && [ -z "${2:-}" ]; then
+  # Both Jiras at the same time, each a run of its own.
+  bash qa/easy-tracker-setup.run.sh --model full & RUN_PIDS=$!
+  bash qa/easy-tracker-setup.run.sh --model without & RUN_PIDS="$RUN_PIDS $!"
+  status=0
+  for p in $RUN_PIDS; do wait "$p" || status=1; done
+  RUN_PIDS=""
+  exit $status
+fi
 export PATH="$HOME/.nvm/versions/node/v24.19.0/bin:/opt/homebrew/opt/node@24/bin:$PATH"
 [ "$(node -p 'process.versions.node.split(".")[0]')" = 24 ] || { echo "FAIL setup: Node 24 is not first on PATH"; exit 2; }
 [ -d node_modules ] || npm ci >"$T/npm.log" 2>&1 || { echo "FAIL setup: npm ci"; tail -5 "$T/npm.log"; exit 2; }
@@ -46,7 +74,7 @@ git archive "$OLD_COMMIT" | tar -x -C "$T/old" && ln -s "$ROOT/node_modules" "$T
 # hub <tree> <data folder> <log name>: that tree's Hub on $PORT, ready.
 hub() {
   (cd "$1" && PAZMO_HUB_PUBLIC_URL=https://hub.example.test PAZMO_HUB_LISTEN="127.0.0.1:$PORT" PAZMO_HUB_DATA_DIR="$2" \
-    PAZMO_HUB_KIT_SOURCE="$T/kit" exec node bin/pazmo-hub.mjs) >"$T/$3.log" 2>&1 &
+    PAZMO_HUB_TRACKER_JIRA_IMAGE="${JIRA_IMAGE:-}" PAZMO_HUB_KIT_SOURCE="$T/kit" exec node bin/pazmo-hub.mjs) >"$T/$3.log" 2>&1 &
   APP_PID=$!
   for _ in $(seq 1 600); do
     curl -s -o /dev/null -H "Host: hub.example.test" "$BASE_URL/" && return 0
@@ -99,6 +127,43 @@ async function plan(title) {
   return id;
 }
 
+const kitReady = async (project) => {
+  for (let i = 0; i < 60; i += 1) {
+    if ((await page("admin", `/projects/${project}/new-story`)).includes("진행합니다")) return;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  c.refuse("the Hub never showed its kit version");
+};
+/** --model: the admin (the PL, owns app-etc) and "QA 담당" (owns app-be), each with a paired Mac and 작업 기록 on; the
+ * projects "QA 쿠폰" of both repos and "QA 정산"; Jira picked with its address, and no project key yet. */
+async function model() {
+  S.m = {};
+  const pair = async (who, name) => {
+    const p = await c.pairMac(t, S.session[who], name);
+    S.m[who] = { mac: p.macToken, macId: p.macId, id: p.memberId, name: p.memberName, links: {}, holder: randomBytes(16).toString("hex") };
+    await c.macCall(t, p.macToken, "POST", "/api/mac/heartbeat", { state: "idle", detail: null, until: null });
+  };
+  const link = async (who, repo) => { S.m[who].links[repo] = (await c.macCall(t, S.m[who].mac, "POST", "/api/mac/link", { repoId: S.repos[repo] })).token; };
+  await pair("admin", "QA 관리자 Mac");
+  for (const name of ["app-be", "app-etc"]) {
+    await form("admin", "/repos", [["name", name], ["remote", `https://example.test/team/${name}.git`]], "/repos");
+    S.repos[name] = (await c.macCall(t, S.m.admin.mac, "GET", "/api/mac/repos")).repos.find((r) => r.name === name)?.repoId ?? c.refuse(`${name} was not registered`);
+    await link("admin", name);
+  }
+  const made = await form("admin", "/invites", [["name", "QA 담당"], ["email", "qa-owner@example.test"], ["repo", S.repos["app-be"]]], "/members");
+  S.session.owner = await accept(made.text, "qa-owner@example.test");
+  await pair("owner", "QA 담당 Mac");
+  await link("owner", "app-be");
+  for (const [name, repos] of [["QA 쿠폰", ["app-be", "app-etc"]], ["QA 정산", ["app-etc"]]]) {
+    const p = await form("admin", "/projects", [["name", name], ...repos.flatMap((r) => [["repo", S.repos[r]], [`base-${S.repos[r]}`, "main"]])], "/projects/new");
+    S.projects[name] = decodeURIComponent(/project=([^&#]+)/.exec(p.headers.location ?? "")?.[1] ?? c.refuse(`the project ${name} was not made`));
+  }
+  await form("admin", "/tracker", [["preset", "jira"], ["baseUrl", "https://jira.example.com"]], "/tracker");
+  for (const who of ["admin", "owner"]) await form(who, "/me/tracker-records", [["on", "1"]], "/tracker");
+  await kitReady(S.projects["QA 쿠폰"]);
+  save();
+}
+
 await c.runFixture(async () => {
   const invite = readFileSync(hubLog, "utf8").split("\n").map((l) => { try { return JSON.parse(l).adminInvite; } catch { return undefined; } }).find(Boolean) ?? c.refuse("no adminInvite in the Hub's output");
   S.session.admin = await accept(invite, "qa-admin@example.test");
@@ -106,6 +171,7 @@ await c.runFixture(async () => {
     await form("admin", "/mac/exempt", [["on", "1"]], "/mac");
     return save();
   }
+  if (command === "model") return model();
   const paired = await c.pairMac(t, S.session.admin, "QA 관리자 Mac");
   S.mac = paired.macToken;
   S.id.admin = paired.memberId;
@@ -145,12 +211,7 @@ await c.runFixture(async () => {
   await form("admin", "/tracker", [["server", S.typed.server], ["settings", S.typed.settings], ["tokenName", S.typed.tokenName], ["issueUrl", S.typed.issueUrl], ...Object.entries(S.typed.guides).map(([name, g]) => [`guide-${S.projects[name]}`, g])], "/tracker");
   await form("admin", "/me/tracker-records", [["on", "1"]], "/tracker");
 
-  let kit = false;
-  for (let i = 0; i < 60 && !kit; i += 1) {
-    kit = (await page("admin", `/projects/${S.projects["QA 정산"]}/new-story`)).includes("진행합니다");
-    if (!kit) await new Promise((r) => setTimeout(r, 1000));
-  }
-  if (!kit) c.refuse("the Hub never showed its kit version");
+  await kitReady(S.projects["QA 정산"]);
   S.plans = { recorded: await plan("QA 이미 기록된 기획") };
   const lease = (await story("kit-record-next", { holder: S.holder })).lease ?? c.refuse("no record to make for the first plan");
   await story("kit-record-result", { holder: S.holder, recordId: lease.recordId, leaseId: lease.leaseId, result: { kind: "done", story: "QA-1", tasks: lease.event.shares.map((s) => ({ shareId: s.shareId, key: "QA-2" })), issues: ["QA-1", "QA-2"], skipped: [] } });
@@ -189,6 +250,99 @@ process.on("SIGTERM",()=>process.exit(0));' "$PORT" "$1" &
   done
 }
 
+# finish <status>: ends everything, says what still runs, and exits with the checks' result.
+finish() {
+  cleanup; trap - EXIT
+  local pid; pid=$(lsof -ti "tcp:$PORT" 2>/dev/null | head -1)
+  echo "Left running: ${pid:+$pid $PORT}${pid:-none}"
+  exit "$1"
+}
+
+# ---- --model full | without
+model() {
+  CLAUDE_TOKEN_FILE="${QA_CLAUDE_TOKEN_FILE:-$HOME/.pazmo-probe/claude-token}"
+  [ -s "$CLAUDE_TOKEN_FILE" ] || { echo "Not run: no claude test token file ($CLAUDE_TOKEN_FILE)"; exit 2; }
+  CLAUDE_BIN=$(command -v claude) && CLAUDE_BIN=$(node -p 'require("fs").realpathSync(process.argv[1])' "$CLAUDE_BIN") || { echo "Not run: no claude on PATH"; exit 2; }
+  JIRA_IMAGE="registry.example.test/qa/fake-jira@sha256:$(printf 'f1%.0s' $(seq 1 32))"
+  local S="$T/state" w users="" jira
+  mkdir -p "$S/docker" "$S/office.admin" "$S/office.owner" || exit 2
+  for w in admin owner; do
+    node -e 'require("fs").writeFileSync(process.argv[1], require("crypto").randomBytes(24).toString("base64url") + "\n", { mode: 0o600 })' "$S/tracker-token.$w" || exit 2
+    users="${users:+$users,}qa-$w=sha256:$(tr -d '\n' <"$S/tracker-token.$w" | shasum -a 256 | cut -d' ' -f1)"
+  done
+  # The key the projects get is not the fake Jira's first project, and another project is there to be left alone.
+  jira=(FAKE_TRACKER_MODE=jira FAKE_TRACKER_USERS="$users" FAKE_TRACKER_PREFIX=ZZZ "FAKE_TRACKER_PROJECTS=ABC=쿠폰 개발" FAKE_TRACKER_SEED=ZZZ-1=Story,ABC-7=Bug
+    FAKE_TRACKER_STATE="$S/jira.json" FAKE_TRACKER_CALLS="$S/jira-calls.jsonl")
+  [ "$1" = without ] && jira+=(FAKE_JIRA_WITHOUT=issue-split,dates "FAKE_JIRA_TYPES=에픽,스토리,작업,버그,하위 작업" "FAKE_JIRA_STATUSES=할 일=new,진행 중=indeterminate,검토 중=indeterminate,완료=done,취소=done"
+    FAKE_TRACKER_SEED=ZZZ-1=스토리,ABC-7=버그)
+  env "${jira[@]}" node tests/fixtures/fake-tracker-mcp/server.mjs serve >"$S/jira.port" 2>"$S/jira.log" &
+  STORE_PID=$!
+  for _ in $(seq 1 40); do [ -s "$S/jira.port" ] && break; sleep 0.25; done
+  [ -s "$S/jira.port" ] || { echo "FAIL setup: the fake Jira did not start"; tail -5 "$S/jira.log"; exit 2; }
+  echo "FAKE_TRACKER_STORE=http://127.0.0.1:$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).listening' "$S/jira.port")" >"$S/docker/image.env"
+  hub "$ROOT" "$T/hub" model
+  fixture "$S" model model
+  proxies "$S"
+  cat >"$T/offices.mjs" <<'JS'
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+const [root, via, dir, claudeBin, claudeTokenFile] = process.argv.slice(2);
+const c = await import(join(root, "scripts/qa-hub-client.mjs"));
+const { createTrackerLane, TRACKER_MODEL } = await import(join(root, "src/team/tracker-lane.ts"));
+const { createTrackerTokenWatch } = await import(join(root, "src/team/tracker-token.ts"));
+const { recordTrackerEvent } = await import(join(root, "src/team/tracker-record.ts"));
+const { macClient } = await import(join(root, "src/team/mac.ts"));
+const { HUB_MAC_PROTOCOL } = await import(join(root, "src/hub/protocol.ts"));
+const { planLink } = await import(join(root, "src/team/plan-link.ts"));
+const { runCommand } = await import(join(root, "src/runners/command.ts"));
+const HUB = "https://hub.example.test";
+const t = c.hubTarget({ hub: HUB, via });
+const S = JSON.parse(readFileSync(join(dir, "state.json"), "utf8"));
+const out = (line) => process.stdout.write(`${new Date().toISOString()} ${line}\n`);
+/** The Hub call as an Office's hubCall answers it (errors with code and status), over the router-mode Hub's plain HTTP. */
+const call = async (cfg, method, path, body, protocol) => {
+  const a = await c.hubRequest(t, method, path, { token: cfg.token, protocol, body });
+  if (a.status >= 400) throw Object.assign(new Error(a.json?.message ?? `HUB_${a.status}`), { code: a.json?.error ?? `HUB_${a.status}`, status: a.status });
+  if (a.json === null && a.text) throw new Error(`HUB_BAD_RESPONSE_${a.status}`);
+  return a.json;
+};
+const args = [`FAKE_DOCKER_DIR=${join(dir, "docker")}`, process.execPath, join(root, "tests/fixtures/fake-docker-tracker.mjs")];
+const docker = {
+  run: (more, timeoutMs = 30000, maxBytes = 256 * 1024, signal) => runCommand("/usr/bin/env", [...args, ...more], { timeoutMs, maxBytes, signal, env: { PATH: process.env.PATH } }),
+  client: { command: "/usr/bin/env", args },
+};
+const sha256 = createHash("sha256").update(readFileSync(claudeBin)).digest("hex");
+const env = { CLAUDE_CODE_OAUTH_TOKEN: readFileSync(claudeTokenFile, "utf8").trim() };
+const ca = join(process.env.HOME, ".pazmo-probe/corp-ca.pem");
+if (existsSync(ca)) env.NODE_EXTRA_CA_CERTS = ca;
+const offices = Object.entries(S.m).map(([w, m]) => {
+  const [repo, token] = Object.entries(m.links).at(-1);
+  const link = planLink({ hub: HUB, caPem: null, fingerprint: null, token, memberId: m.id, memberName: m.name, repoId: S.repos[repo] }, call, m.holder);
+  const file = { hub: HUB, macId: m.macId, macToken: m.mac, memberId: m.id, memberName: m.name };
+  const both = { claude: async () => ({ binary: claudeBin, sha256, model: TRACKER_MODEL }), record: (input) => recordTrackerEvent({ ...input, docker }), tokenFile: join(dir, `tracker-token.${w}`),
+    claudeMode: { mode: "fixture", env }, log: (line) => out(`[${w}] ${line}`) };
+  return { file, jobs: [createTrackerTokenWatch({ ...both, root: join(dir, `office.${w}`), link: () => file, client: (f) => macClient(f, (target, method, path, body) => call(target, method, path, body, HUB_MAC_PROTOCOL)), canCheck: () => true }),
+    createTrackerLane({ ...both, link: () => link, canStart: () => true })] };
+});
+let stopping = false;
+process.on("SIGTERM", () => { stopping = true; for (const o of offices) for (const j of o.jobs) j.stop(); setTimeout(() => process.exit(0), 500); });
+const every = async (ms, act) => { while (!stopping) { await act().catch((e) => out(`tick: ${e.message}`)); await new Promise((r) => setTimeout(r, ms)); } };
+for (const o of offices) {
+  void every(50_000, () => c.macCall(t, o.file.macToken, "POST", "/api/mac/heartbeat", { state: "idle", detail: null, until: null }));
+  for (const j of o.jobs) void every(3000, () => j.tick());
+}
+out("offices started");
+JS
+  node "$T/offices.mjs" "$ROOT" "$BASE_URL" "$S" "$CLAUDE_BIN" "$CLAUDE_TOKEN_FILE" >"$S/offices.log" 2>&1 &
+  OFFICES_PID=$!
+  QA_STATE="$S" bash qa/easy-tracker-setup.sh "model-$1"; status=$?
+  if [ -n "${QA_KEEP_LOGS:-}" ]; then for w in offices.log jira.json jira-calls.jsonl; do cp "$S/$w" "$QA_KEEP_LOGS/$1.$w" 2>/dev/null; done; fi
+  if grep -qF -f "$CLAUDE_TOKEN_FILE" "$S/offices.log" "$T/model.log"; then echo "FAIL setup: the claude test token is in a log"; status=1; fi
+  finish "$status"
+}
+[ "${1:-}" = "--model" ] && model "$2"
+
 status=0
 if [ "${1:-}" != "--serve" ]; then
   hub "$ROOT" "$T/fresh" fresh
@@ -208,7 +362,4 @@ if [ "${1:-}" = "--serve" ]; then
   wait "$APP_PID"; exit 0
 fi
 QA_STATE="$T/state" bash qa/easy-tracker-setup.sh || status=1
-cleanup; trap - EXIT
-pid=$(lsof -ti "tcp:$PORT" 2>/dev/null | head -1)
-echo "Left running: ${pid:+$pid $PORT}${pid:-none}"
-exit $status
+finish "$status"
