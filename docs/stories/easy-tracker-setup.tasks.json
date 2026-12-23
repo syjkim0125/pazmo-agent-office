@@ -72,8 +72,10 @@
         "E9"
       ],
       "design": "The fake tracker MCP server (tests/fixtures/fake-tracker-mcp) gets a Jira mode with the preset's tool names (issue types, create fields, link types, issue links, transitions, worklog, assign, get_user_profile me, search by JQL text), with settings to leave out Issue split or the date fields. Prove the composed guide with it; where a model run is needed use the test token docs/qa.md names, on local docker other than the pazmo-office profile. A record whose answer names an issue outside the key's project (and not the plan's existing issue) must not count as done.",
-      "status": "todo",
-      "commits": [],
+      "status": "built",
+      "commits": [
+        "56a44ac"
+      ],
       "note": null
     },
     {
