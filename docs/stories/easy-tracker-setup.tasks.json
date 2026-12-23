@@ -11,11 +11,11 @@
       "rounds": 0
     },
     "E3": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E4": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E5": {
@@ -31,11 +31,11 @@
       "rounds": 0
     },
     "E8": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E9": {
-      "status": "todo",
+      "status": "passed",
       "rounds": 0
     },
     "E10": {
@@ -101,7 +101,7 @@
         "E9"
       ],
       "design": "src/hub/installer.ts (MAC_COMMAND and the install line). One function serves both: in a terminal, tracker on looks whether Claude Code's user settings (~/.claude.json mcpServers) hold a Jira at the hub's address (read as plugin_guide reads Claude's files, no node on the Mac), asks, then uses the token on stdin to container tracker-login. Before the yes only the address and whether there is a token are taken out of the file. A ${...} value counts as no token. Without a terminal tracker on stays as it is; an explicit option (for E5, after the person said yes in Claude) uses the Claude Code connection. The install's record (install-status) says done before the question, and an answer, a refusal or Ctrl-C at the question never makes the install a failure. Token page: <base>/secure/ViewProfile.jspa?selectedTab=com.atlassian.pats.pats-plugin:jira-user-personal-access-tokens. 직접 입력 trackers get the question with 트래커 in place of Jira and no page opened.",
-      "status": "built",
+      "status": "passed",
       "commits": [
         "32c305c"
       ],

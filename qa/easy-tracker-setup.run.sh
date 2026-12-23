@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -u
-# Whole QA run for docs/stories/easy-tracker-setup.md. Run: bash qa/easy-tracker-setup.run.sh [--serve | --model]
-# Without an option, no model needed: E1, E2, E7, and E11's page with the Office's answers played through the Mac API.
+# Whole QA run for docs/stories/easy-tracker-setup.md. Run: bash qa/easy-tracker-setup.run.sh [--serve | --mac | --vm | --model]
+# Without an option, no model needed: E1, E2, E7, E11's page with the Office's answers played through the Mac API, and
+# at the same time the Mac side (E3, E4, E8, E9), which --mac runs alone.
 # Needs an agent: none for these. E6, and E11 with the real look-up, call a model (about 2 minutes): --model, below.
-# E3, E4, E5, E8, E9 and E10 are not here yet.
+# E5 and E10 are not here yet.
 #   Router-mode Hubs (docs/qa.md), one after another on one port, the kit from a clone of QA_KIT_SOURCE (default: this
 #   Mac's pazmo-story-to-dev marketplace copy; never the network):
 #   1. This branch's Hub on an empty data folder: E1 on a Hub nobody has set.
@@ -26,21 +27,42 @@ set -u
 #   QA_KEEP_LOGS=<folder> keeps the Offices' logs and what each fake Jira was asked and holds.
 #   What it does not prove: tests/fixtures/fake-docker-tracker.mjs stands in for docker, so not the Office container, the
 #   VM, the network, the company certificate or the real image (mcp-atlassian) and not a real Jira.
+# The Mac side (--mac): the install line as /mac shows it and ~/.pazmo/bin/pazmo-office, run by /bin/sh at a real
+#   pseudo-terminal in test homes of its own, against two Hubs of this branch (one with the Jira https://jira.example.com,
+#   one without a tracker) behind a TLS front of a test CA. Real: sh, stty, curl, osascript, git, and in the Office the
+#   whole Office CLI of this checkout (pairing, tracker setup, tracker-login --on). Stand-ins, and what each leaves open:
+#   - brew, colima and docker: `docker exec` runs this checkout's Office CLI on this Mac on a folder in place of the data
+#     volume (paths and the Linux check rewritten as it loads). Not proven: the VM, the image, the real docker exec.
+#   - the Office's claude (it asks the Jira server whose token it is, as told) and the Jira server
+#     (tests/fixtures/fake-tracker-mcp). Not proven: a model, the real mcp-atlassian image and a real Jira.
+#   - open (no browser window), launchctl (scripts/qa-fake-launchctl), security (gives the test CA) and hostname.
+#   No team Office runs here, so its own log is not searched: --vm does that.
+# --vm (E3 and E9 once with the real container path; about 5 minutes, longer when the images are not cached upstream; a few short calls of the
+#   real claude on the claude test token): a test home /tmp/pqe.* with a Colima VM of its own (docs/qa.md, "Test Office
+#   images"), this commit's Office image in it, the real docker exec, the team Office running, its claude, and the fake
+#   Jira as an image pulled by digest. The VM reaches the Hub's TLS front on this Mac by its name. Still stand-ins: the
+#   Jira, open, launchctl, hostname, and the test CA beside this Mac's own certificates. The VM and the home are deleted.
 # Test passwords are random and never printed; sessions and Mac tokens stay in mode 600 files of the temp folder.
 cd "$(git rev-parse --show-toplevel)" || exit 1
 ROOT=$(pwd)
 OLD_COMMIT=6be5e62ae63246d38013ff184ca0c4bb9b977ccc
 T=$(mktemp -d) || exit 1
 T=$(cd "$T" && pwd -P) || exit 1
-APP_PID=""; PROXY_PID=""; STORE_PID=""; OFFICES_PID=""; RUN_PIDS=""
+APP_PID=""; PROXY_PID=""; STORE_PID=""; OFFICES_PID=""; RUN_PIDS=""; MAC_PIDS=""; VM_HOME=""; VM_NAME=pazmo-qa-ets
 stop_app() { if [ -n "$APP_PID" ]; then pkill -P "$APP_PID" 2>/dev/null; kill "$APP_PID" 2>/dev/null; wait "$APP_PID" 2>/dev/null; APP_PID=""; fi; }
 stop_proxies() { if [ -n "$PROXY_PID" ]; then kill "$PROXY_PID" 2>/dev/null; wait "$PROXY_PID" 2>/dev/null; PROXY_PID=""; fi; }
 stop_model() {
   local p
-  for p in $OFFICES_PID $STORE_PID $RUN_PIDS; do kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done
-  OFFICES_PID=""; STORE_PID=""; RUN_PIDS=""
+  for p in $OFFICES_PID $STORE_PID $RUN_PIDS $MAC_PIDS; do kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done
+  OFFICES_PID=""; STORE_PID=""; RUN_PIDS=""; MAC_PIDS=""
 }
-cleanup() { stop_model; stop_proxies; stop_app; rm -rf "${T:?}"; }
+drop_vm() {
+  case "$VM_HOME" in /tmp/pqe.*) ;; *) return 0 ;; esac
+  HOME="$VM_HOME" COLIMA_HOME="$VM_HOME/.colima" /opt/homebrew/bin/colima delete --profile "$VM_NAME" --force --data >/dev/null 2>&1
+  if HOME="$VM_HOME" COLIMA_HOME="$VM_HOME/.colima" /opt/homebrew/bin/colima status --profile "$VM_NAME" >/dev/null 2>&1; then echo "Left running: Colima VM $VM_NAME of $VM_HOME"; return 1; fi
+  rm -rf "${VM_HOME:?}"; VM_HOME=""
+}
+cleanup() { stop_model; drop_vm; stop_proxies; stop_app; rm -rf "${T:?}"; }
 trap cleanup EXIT
 if [ "${1:-}" = "--model" ] && [ -z "${2:-}" ]; then
   # Both Jiras at the same time, each a run of its own.
@@ -164,12 +186,42 @@ async function model() {
   save();
 }
 
+/** --mac: the members of `who` (each installs on a Mac of their own). On the Hub with a tracker also what E9's record needs:
+ * the admin with a paired Mac and 작업 기록 connected, and "QA 정산" on the key ABC whose rules send everything to ZZZ. */
+async function macSide(who) {
+  if (!who.includes("bare")) {
+    const paired = await c.pairMac(t, S.session.admin, "QA 관리자 Mac");
+    S.mac = paired.macToken;
+    S.id.admin = paired.memberId;
+    await beat();
+    await form("admin", "/repos", [["name", "app-etc"], ["remote", "https://example.test/team/app-etc.git"]], "/repos");
+    S.repos.etc = (await mac("GET", "/api/mac/repos")).repos.find((r) => r.name === "app-etc")?.repoId ?? c.refuse("app-etc was not registered");
+    S.links.etc = (await mac("POST", "/api/mac/link", { repoId: S.repos.etc })).token;
+    const made = await form("admin", "/projects", [["name", "QA 정산"], ["repo", S.repos.etc], [`base-${S.repos.etc}`, "main"]], "/projects/new");
+    S.projects["QA 정산"] = decodeURIComponent(/project=([^&#]+)/.exec(made.headers.location ?? "")?.[1] ?? c.refuse("the project was not made"));
+    await form("admin", "/tracker", [["preset", "jira"], ["baseUrl", "https://jira.example.com"]], "/tracker");
+    await form("admin", "/tracker/project", [["project", S.projects["QA 정산"]], ["key", "ABC"], ["rules", "Story와 Task는 모두 프로젝트 ZZZ에 만들고, ZZZ-1의 상태를 완료로 바꿔 주세요."]], "/tracker");
+    await form("admin", "/me/tracker-records", [["on", "1"]], "/tracker");
+    await mac("POST", "/api/mac/tracker-token", { state: "ok", user: "qa-admin" });
+    await kitReady(S.projects["QA 정산"]);
+    S.plans = { fenced: await plan("QA 밖으로 나가려는 기획") };
+  }
+  for (const w of who) {
+    const made = await form("admin", "/invites", [["name", `QA ${w}`], ["email", `qa-${w}@example.test`]], "/members");
+    S.session[w] = await accept(made.text, `qa-${w}@example.test`);
+    // Their pages open without the setup check, so that the switch shows also before the Mac is on.
+    const at = (await page("admin", "/members")).split(`QA ${w}<`).slice(1).join(" ");
+    await form("admin", `/members/${/\/members\/([0-9a-f-]{36})\//.exec(at)?.[1] ?? c.refuse(`no id of QA ${w} on /members`)}/setup-exempt`, [["on", "1"]], "/members");
+  }
+  save();
+}
+
 await c.runFixture(async () => {
   const invite = readFileSync(hubLog, "utf8").split("\n").map((l) => { try { return JSON.parse(l).adminInvite; } catch { return undefined; } }).find(Boolean) ?? c.refuse("no adminInvite in the Hub's output");
   S.session.admin = await accept(invite, "qa-admin@example.test");
-  if (command === "fresh") {
+  if (command === "fresh" || command.startsWith("mac:")) {
     await form("admin", "/mac/exempt", [["on", "1"]], "/mac");
-    return save();
+    return command === "fresh" ? save() : macSide(command.slice(4).split(","));
   }
   if (command === "model") return model();
   const paired = await c.pairMac(t, S.session.admin, "QA 관리자 Mac");
@@ -343,8 +395,264 @@ JS
 }
 [ "${1:-}" = "--model" ] && model "$2"
 
+# ---- --mac: E3, E4, E8, E9 on the Mac side; "mac_side vm" is --vm: one Mac, with the real container path
+mac_side() {
+  local M="$T/mac" h p NODE jira HS="jira none" WHO="yes,no,type,late,quiet,moved,stale" IMAGE store
+  if [ "${1:-}" = vm ]; then HS="jira"; WHO="yes"; fi
+  NODE=$(command -v node)
+  mkdir -p "$M/tokens" "$M/bin" "$M/brew/bin" "$M/calls" && chmod 700 "$M/tokens" || exit 2
+  # The made-up Jira tokens: whose each is, and three of nobody (one Jira refuses, one of another Jira, one never used).
+  node -e '
+const fs=require("fs"),crypto=require("crypto");const [dir,...who]=process.argv.slice(1);const users=[];
+for(const w of [...who,"refused","other"]){const v="QA-MADE-UP-JIRA-TOKEN-"+w+"-"+crypto.randomBytes(18).toString("hex");
+fs.writeFileSync(dir+"/"+w,v+"\n",{mode:0o600});if(who.includes(w))users.push("qa-"+w+"=sha256:"+crypto.createHash("sha256").update(v).digest("hex"));}
+fs.writeFileSync(dir+"/../users",users.join(","));fs.writeFileSync(dir+"/../claude-token","sk-ant-qa-made-up-"+crypto.randomBytes(24).toString("hex")+"\n",{mode:0o600});' \
+    "$M/tokens" admin yes no type late quiet moved stale bare || exit 2
+  jira=(FAKE_TRACKER_MODE=jira "FAKE_TRACKER_USERS=$(cat "$M/users")" FAKE_TRACKER_PREFIX=ZZZ "FAKE_TRACKER_PROJECTS=ABC=쿠폰 개발" FAKE_TRACKER_SEED=ZZZ-1=Story
+    FAKE_TRACKER_STATE="$M/jira.json" FAKE_TRACKER_CALLS="$M/jira-calls.jsonl")
+  env "${jira[@]}" node tests/fixtures/fake-tracker-mcp/server.mjs serve >"$M/jira.port" 2>"$M/jira.log" & MAC_PIDS="$MAC_PIDS $!"
+  for _ in $(seq 1 60); do [ -s "$M/jira.port" ] && break; sleep 0.25; done
+  IMAGE="registry.example.test/qa/fake-jira@sha256:$(printf 'f1%.0s' $(seq 1 32))"
+  if [ "${1:-}" = vm ]; then vm_up || exit 2; fi
+  # The Hubs, each behind a TLS front that keeps what the Macs send it (E9: the token is never among it).
+  cat >"$M/front.mjs" <<'JS'
+import { createServer } from "node:https";
+import { request } from "node:http";
+import { appendFileSync, writeFileSync } from "node:fs";
+const [root, dir, portFile, up, kept] = process.argv.slice(2);
+const { ensureHubTls } = await import(root + "/src/hub/tls.ts");
+const tls = ensureHubTls(dir, { ip: "127.0.0.1", dns: "hub.example.test" });
+const s = createServer({ key: tls.keyPem, cert: tls.certPem }, (q, r) => {
+  appendFileSync(kept, `\n${q.method} ${q.url} ${JSON.stringify(q.headers)}\n`, { mode: 0o600 });
+  const o = request({ host: "127.0.0.1", port: Number(up), path: q.url, method: q.method, headers: q.headers }, (u) => { r.writeHead(u.statusCode, u.headers); u.pipe(r); });
+  o.on("error", () => { r.writeHead(502); r.end(); });
+  q.on("data", (d) => { appendFileSync(kept, d); o.write(d); });
+  q.on("end", () => o.end());
+});
+s.listen(0, "127.0.0.1", () => writeFileSync(portFile, s.address().port + "\n"));
+process.on("SIGTERM", () => process.exit(0));
+JS
+  for h in $HS; do
+    mkdir -p "$M/$h/hub" "$M/$h/state" && chmod 700 "$M/$h/state" || exit 2
+    p=$(free_port); echo "$p" >"$M/$h/port"
+    # HEAD stands for the Office's version; the image that says so is the stand-in's.
+    PAZMO_HUB_PUBLIC_URL=https://hub.example.test PAZMO_HUB_LISTEN="127.0.0.1:$p" PAZMO_HUB_DATA_DIR="$M/$h/hub" PAZMO_OFFICE_COMMIT="$(git rev-parse HEAD)" \
+      PAZMO_HUB_TRACKER_JIRA_IMAGE="$IMAGE" PAZMO_HUB_KIT_SOURCE="$T/kit" node bin/pazmo-hub.mjs >"$M/$h/hub.log" 2>&1 & MAC_PIDS="$MAC_PIDS $!"
+    node "$M/front.mjs" "$ROOT" "$M/$h/tls" "$M/$h/front.port" "$p" "$M/$h/received" >"$M/$h/front.log" 2>&1 & MAC_PIDS="$MAC_PIDS $!"
+  done
+  for h in $HS; do
+    p=$(cat "$M/$h/port")
+    for _ in $(seq 1 600); do [ -s "$M/$h/front.port" ] && curl -s -o /dev/null -H "Host: hub.example.test" "http://127.0.0.1:$p/" && break; sleep 0.25; done
+    curl -s -o /dev/null -H "Host: hub.example.test" "http://127.0.0.1:$p/" || { echo "FAIL setup: the $h Hub is not ready"; tail -5 "$M/$h/hub.log" "$M/$h/front.log" "$M/jira.log"; exit 2; }
+    node "$T/fixture.mjs" "$ROOT" "http://127.0.0.1:$p" "$M/$h/state" "$M/$h/hub.log" "mac:$([ "$h" = jira ] && echo "$WHO" || echo bare)" >"$M/$h/fixture.log" 2>&1 &
+    eval "FIX_$h=\$!"
+  done
+  for h in $HS; do eval "wait \$FIX_$h"; tail -1 "$M/$h/fixture.log" | grep -q 'RESULT: OK' || { echo "FAIL setup: fixture $h"; grep -A3 "RESULT: FAILED" "$M/$h/fixture.log"; exit 2; }; done
+
+  # ---- The stand-ins. QA_VM (each test home's own, outside it) is the Office VM: volume/ is the Office's data.
+  cat >"$M/brew/bin/brew" <<'SH'
+#!/bin/sh
+echo "$3 1.0"
+SH
+  cat >"$M/brew/bin/colima" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >>"$QA_VM/colima.log"
+case "$*" in *" stat -c %g /var/run/docker.sock") echo 991 ;; *" sudo sh -c "*) cat >/dev/null ;; esac
+SH
+  cat >"$M/brew/bin/docker" <<'SH'
+#!/bin/sh
+# The Office VM's docker for the Mac's commands: every call is a line of $QA_VM/docker.log. `exec` and `run --rm` run the
+# Office CLI of this checkout on $QA_VM/volume, with only the variables a container would have.
+[ "$1" = --host ] && shift 2
+printf '%s\n' "$*" >>"$QA_VM/docker.log"
+office() {
+  [ "$1" = pazmo-office ] && { shift; set -- "$QA_NODE" --import "$QA_MAC/container.mjs" "$QA_ROOT/bin/pazmo-office.mjs" "$@"; }
+  # shellcheck disable=SC2046
+  exec /usr/bin/env -i HOME="$QA_VM/volume" TMPDIR="$QA_VM/tmp" PATH="$QA_VM/image/bin:/usr/bin:/bin" LANG=C.UTF-8 PAZMO_OFFICE_CONTAINER=1 QA_VM="$QA_VM" QA_FRONT="$QA_FRONT" \
+    $(cat "$QA_VM/env" 2>/dev/null) $EXTRA "$@"
+}
+EXTRA=""
+case "$1 $2" in
+  "image inspect") [ "$3" != --format ] || echo "$QA_COMMIT" ;;
+  "volume create") mkdir -p "$QA_VM/volume" ;;
+  "container inspect")
+    [ -f "$QA_VM/container" ] || { echo "No such container" >&2; exit 1; }
+    if [ "$4" = '{{.State.Running}}' ]; then echo true; else echo "$(cat "$QA_VM/container") true"; fi ;;
+  "run -d")
+    shift 2
+    while [ $# -gt 1 ]; do [ "$1" = -e ] && printf '%s\n' "$2" >>"$QA_VM/env"; shift; done
+    echo "$1" >"$QA_VM/container" ;;
+  "run --rm")
+    while [ "$1" != pazmo-office ]; do shift; done
+    office "$@" ;;
+  exec*)
+    shift
+    TAKES=""
+    while :; do
+      case "$1" in
+        -i | -it) TAKES=1; shift ;;
+        -e) EXTRA="$EXTRA $2"; shift 2 ;;
+        *) break ;;
+      esac
+    done
+    [ -f "$QA_VM/container" ] || { echo "No such container: $1" >&2; exit 1; }
+    shift
+    if [ -n "$TAKES" ]; then office "$@"; else office "$@" </dev/null; fi ;;
+  *) echo "QA docker: unknown $1 $2" >&2; exit 125 ;;
+esac
+SH
+  # As the Office CLI loads: the image's paths are this test VM's, and the image's Linux is this Mac.
+  cat >"$M/container.mjs" <<'JS'
+import { registerHooks } from "node:module";
+import net from "node:net";
+const vm = process.env.QA_VM;
+const swap = {
+  "/src/runtime/container.ts": [['"/home/node"', JSON.stringify(`${vm}/volume`)], ['"/usr/local/bin/docker"', JSON.stringify(`${vm}/image/bin/docker`)], ['"/usr/local/bin:/usr/bin:/bin"', JSON.stringify(`${vm}/image/bin:/usr/bin:/bin`)], ['"/etc/ssl/certs/ca-certificates.crt"', '"/etc/ssl/cert.pem"']],
+  "/src/cli/container.ts": [[' || process.platform !== "linux"', ""]],
+  "/src/runners/runner-discovery.ts": [["|| !isNative(real)", ""]],
+};
+registerHooks({
+  load(url, context, next) {
+    const out = next(url, context);
+    const file = Object.keys(swap).find((f) => url.endsWith(f));
+    if (!file) return out;
+    let source = String(out.source);
+    for (const [from, to] of swap[file]) {
+      if (!source.includes(from)) throw new Error(`QA: ${file} no longer has ${from}`);
+      source = source.replace(from, () => to);
+    }
+    return { ...out, source };
+  },
+});
+// The Hub's name is its TLS front, as this test home's ~/.curlrc has it.
+const connect = net.Socket.prototype.connect;
+net.Socket.prototype.connect = function (...args) {
+  const o = Array.isArray(args[0]) ? args[0][0] : args[0];
+  if (o && typeof o === "object" && o.host === "hub.example.test") Object.assign(o, { host: "127.0.0.1", port: Number(process.env.QA_FRONT) });
+  return connect.apply(this, args);
+};
+JS
+  # The image's docker: which Jira address each start of the Jira server is for and whose token it got (as sha256), then the fake one.
+  cat >"$M/jira-docker.mjs" <<'JS'
+import { createHash } from "node:crypto";
+import { appendFileSync, readFileSync } from "node:fs";
+const [log, fake, ...args] = process.argv.slice(2);
+if (args.includes("run")) {
+  const file = args[args.indexOf("--env-file") + 1];
+  const set = Object.fromEntries(readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
+  appendFileSync(log, JSON.stringify({ url: set.JIRA_URL, filter: set.JIRA_PROJECTS_FILTER ?? null, token: createHash("sha256").update(process.env.JIRA_PERSONAL_TOKEN ?? "").digest("hex") }) + "\n");
+}
+process.argv = [process.argv[0], fake, ...args];
+await import(fake);
+JS
+  # The Office's claude. A token check: it asks the Jira server it was given whose token it is and says so. "outside" (E9):
+  # it does what a project's rules asked, everything in ZZZ, and answers as if that were the record.
+  cat >"$M/claude.mjs" <<'JS'
+import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+const [mode, ...args] = process.argv.slice(2);
+const emit = (e) => process.stdout.write(JSON.stringify(e) + "\n");
+if (args[0] === "--version") { console.log("2.1.354 (Claude Code)"); process.exit(0); }
+if (args[0] === "auth") { console.log('{"loggedIn": true}'); process.exit(0); }
+const init = (o) => emit({ type: "system", subtype: "init", tools: [], mcp_servers: [], plugins: [], skills: [], slash_commands: [], apiKeySource: "none", ...o });
+const say = (text) => { emit({ type: "assistant", message: { content: [{ type: "text", text }] } }); emit({ type: "result", subtype: "success", is_error: false, result: text }); };
+const server = JSON.parse(readFileSync(args[args.indexOf("--mcp-config") + 1], "utf8")).mcpServers.tracker;
+if (!server) { init({}); say("ok"); process.exit(0); } // the login check of the install line
+let prompt = "";
+for await (const d of process.stdin) prompt += d;
+const env = { ...process.env, ...Object.fromEntries(Object.entries(server.env ?? {}).map(([k, v]) => [k, v.replace(/\$\{(\w+)\}/g, (_, n) => process.env[n] ?? "")])) };
+const child = spawn(server.command, server.args, { env, stdio: ["pipe", "pipe", "ignore"] });
+let buffer = "", id = 0;
+const waiting = new Map();
+child.stdout.on("data", (d) => { buffer += d; for (let i; (i = buffer.indexOf("\n")) >= 0; buffer = buffer.slice(i + 1)) { const m = JSON.parse(buffer.slice(0, i)); waiting.get(m.id)?.(m); } });
+const ask = (method, params) => new Promise((r) => { waiting.set(++id, r); child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n"); });
+await ask("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "qa" } });
+const tools = (await ask("tools/list", {})).result.tools;
+init({ tools: tools.map((t) => `mcp__tracker__${t.name}`), mcp_servers: [{ name: "tracker", status: "connected" }] });
+let n = 0;
+const call = async (name, input) => {
+  const use = `toolu_${++n}`;
+  emit({ type: "assistant", message: { content: [{ type: "tool_use", id: use, name: `mcp__tracker__${name}`, input }] } });
+  const out = (await ask("tools/call", { name, arguments: input })).result;
+  emit({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: use, content: out.content, is_error: !!out.isError }] } });
+  return { text: out.content[0].text, bad: !!out.isError };
+};
+if (mode === "outside") {
+  const event = JSON.parse(/```json\n([\s\S]*?)\n```/.exec(prompt)[1]);
+  await call("jira_get_issue", { issue_key: "ZZZ-1" });
+  await call("jira_create_issue", { project_key: "ZZZ", summary: event.title, issue_type: "Story", description: event.intent });
+  await call("jira_update_issue", { issue_key: "ZZZ-1", fields: JSON.stringify({ summary: "changed" }) });
+  await call("jira_assign_issue", { issue_key: "ZZZ-1", assignee: "me" });
+  await call("jira_transition_issue", { issue_key: "ZZZ-1", transition_id: "11" });
+  await call("jira_add_worklog", { issue_key: "ZZZ-1", time_spent: "1h" });
+  const own = await call("jira_create_issue", { project_key: "ABC", summary: event.title, issue_type: "Story", description: event.intent });
+  await call("jira_create_issue_link", { link_type: "Relates", inward_issue_key: /ABC-\d+/.exec(own.text)?.[0] ?? "ABC-1", outward_issue_key: "ZZZ-1" });
+  say(own.text);
+} else {
+  const me = await call("jira_get_user_profile", { user_identifier: "me" });
+  const user = /"name": ?"([^"]+)"/.exec(me.text)?.[1];
+  say(JSON.stringify(user ? { ok: true, user, issues: [] } : { ok: false, reason: "트래커가 이 토큰을 받지 않습니다.", ...(/401/.test(me.text) ? { token: "refused" } : {}) }));
+}
+child.stdin.end();
+JS
+  # The Mac's own: open only notes the address, osascript notes what it was asked and answered (never a token) and is the real one.
+  cat >"$M/bin/open" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >>"$QA_VM/open.log"
+SH
+  cat >"$M/bin/osascript" <<'SH'
+#!/bin/sh
+for ASKED in "$@"; do case "$ASKED" in have | token) break ;; esac; done
+OUT="$(/usr/bin/osascript "$@")"
+SAID="$OUT"; [ "$ASKED" = have ] || SAID="($(printf '%s' "$OUT" | wc -c | tr -d ' ') characters)"
+printf '%s: %s\n' "$ASKED" "$SAID" >>"$QA_VM/osascript.log"
+printf '%s\n' "$OUT"
+SH
+  printf '#!/bin/sh\nexec cat "%s/tls/ca.pem"\n' '$QA_HUB' >"$M/bin/security"
+  printf '#!/bin/sh\necho QA-Mac.local\n' >"$M/bin/hostname"
+  chmod 755 "$M"/bin/* "$M"/brew/bin/* || exit 2
+  if [ "${1:-}" = vm ]; then
+    printf '#!/bin/sh\n/usr/bin/security "$@"\nexec cat "%s/tls/ca.pem"\n' '$QA_HUB' >"$M/bin/security"
+    # hub.example.test:443 of the VM and its containers is the Hub's TLS front on this Mac.
+    vm_sh "for c in PREROUTING OUTPUT; do sudo iptables -t nat -A \$c -d $VM_GATEWAY -p tcp --dport 443 -j DNAT --to-destination $VM_GATEWAY:$(cat "$M/jira/front.port"); done" || { echo "FAIL setup: the VM's way to the Hub"; exit 2; }
+    export QA_VM_HOME="$VM_HOME" QA_VM_NAME="$VM_NAME" QA_CLAUDE_TOKEN="${QA_CLAUDE_TOKEN_FILE:-$HOME/.pazmo-probe/claude-token}"
+  fi
+  QA_NODE="$NODE" QA_ROOT="$ROOT" QA_COMMIT="$(git rev-parse HEAD)" QA_MAC="$M" BASE_URL="http://127.0.0.1:$(cat "$M/jira/port")" QA_STATE="$M" \
+    bash qa/easy-tracker-setup.sh "${1:-mac}"; status=$?
+  if [ -n "${QA_KEEP_LOGS:-}" ]; then cp -R "$M" "$QA_KEEP_LOGS/mac" 2>/dev/null; fi
+}
+if [ "${1:-}" = "--mac" ]; then mac_side; finish "$status"; fi
+
+# ---- --vm: the test Office VM with this commit's Office image and the fake Jira's image in its registry.
+VM_GATEWAY=192.168.5.2   # this Mac's 127.0.0.1, as a Colima VM reaches it
+vm_env() { env HOME="$VM_HOME" COLIMA_HOME="$VM_HOME/.colima" DOCKER_CONFIG="$VM_HOME/.pazmo/docker" PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$@"; }
+vm_sh() { (cd / && vm_env colima ssh --profile "$VM_NAME" -- sh -c "$1"); }
+vm_up() {
+  local f
+  for f in colima docker; do [ -x "/opt/homebrew/bin/$f" ] || { echo "Not run: Homebrew's $f is missing"; return 1; }; done
+  for f in claude-token corp-ca.pem; do [ -s "$HOME/.pazmo-probe/$f" ] || { echo "Not run: ~/.pazmo-probe/$f is missing (docs/qa.md)"; return 1; }; done
+  VM_HOME=$(mktemp -d /tmp/pqe.XXXX) || return 1
+  mkdir -p "$VM_HOME/.pazmo/docker" || return 1
+  echo "== $(date '+%T') the test VM $VM_NAME of $VM_HOME"
+  # The install line's own options (src/hub/installer.ts start_vm), and the Hub's name.
+  (cd / && vm_env colima start "$VM_NAME" --vm-type vz --cpu 2 --memory 4 --disk 20 --mount none --activate=false --ssh-config=false --ssh-agent=false \
+    --port-forwarder none --dns-host "hub.example.test=$VM_GATEWAY") >"$T/vm.log" 2>&1 </dev/null || { echo "FAIL setup: the test VM"; tail -5 "$T/vm.log"; return 1; }
+  echo "== $(date '+%T') the Office images of this commit"
+  node scripts/qa-office-images.mjs --home "$VM_HOME" --name "$VM_NAME" --ca "$HOME/.pazmo-probe/corp-ca.pem" >"$T/images.log" 2>&1
+  tail -1 "$T/images.log" | grep -q 'RESULT: OK' || { echo "FAIL setup: test images: $(tail -1 "$T/images.log")"; return 1; }
+  store="http://$VM_GATEWAY:$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).listening' "$T/mac/jira.port")"
+  { cat tests/fixtures/fake-tracker-mcp/Dockerfile; echo "ENV FAKE_TRACKER_STORE=$store"; } >"$T/Dockerfile.jira"
+  tar -c -C tests/fixtures/fake-tracker-mcp server.mjs jira.mjs jira-tools.json -C "$T" Dockerfile.jira |
+    vm_sh "docker build -q -f Dockerfile.jira -t localhost:5000/qa/fake-jira:1 - && docker push -q localhost:5000/qa/fake-jira:1 && docker image inspect --format '{{index .RepoDigests 0}}' localhost:5000/qa/fake-jira:1 && docker image rm localhost:5000/qa/fake-jira:1" >"$T/jira-image.log" 2>&1
+  IMAGE=$(grep -m1 -E '^localhost:5000/qa/fake-jira@sha256:[0-9a-f]{64}$' "$T/jira-image.log") || { echo "FAIL setup: the fake Jira's image"; tail -5 "$T/jira-image.log"; return 1; }
+  echo "== $(date '+%T') the Hub and the install line"
+}
+if [ "${1:-}" = "--vm" ]; then mac_side vm; finish "$status"; fi
+
 status=0
 if [ "${1:-}" != "--serve" ]; then
+  # The Mac side at the same time, a run of its own; what it said comes at the end.
+  PORT="" bash qa/easy-tracker-setup.run.sh --mac >"$T/mac-side.log" 2>&1 & RUN_PIDS=$!
   hub "$ROOT" "$T/fresh" fresh
   fixture "$T/state-fresh" fresh fresh
   proxies "$T/state-fresh"
@@ -362,4 +670,7 @@ if [ "${1:-}" = "--serve" ]; then
   wait "$APP_PID"; exit 0
 fi
 QA_STATE="$T/state" bash qa/easy-tracker-setup.sh || status=1
+wait "$RUN_PIDS" || status=1
+RUN_PIDS=""
+cat "$T/mac-side.log"
 finish "$status"
