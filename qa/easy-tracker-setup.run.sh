@@ -41,8 +41,9 @@ set -u
 #   E12, E13 and E14 are on a third Hub, whose admin moves it from https://jira.example.com to https://jira2.example.com
 #   (a second fake Jira that would take every token, so one that came there would show) and back. What the team Office does
 #   with the token and the records is this branch's token watch and record lane on that Mac's own Office data, one look at
-#   a time; its claude is the same stand-in, which makes a plan's Story and Tasks. One Mac's Office is first the one of
-#   $OLD_COMMIT (its token has no agreed address), then this branch's. Two waits are not waited for: a failed record's
+#   a time; its claude is the same stand-in, which makes a plan's Story and Tasks. Two Macs' Offices are first the
+#   one of $OLD_COMMIT (their tokens have no agreed address, and one was never judged: that Jira did not answer), then this
+#   branch's. The Jira server of another answers a token check only once a plan was started meanwhile (E13). Two waits are not waited for: a failed record's
 #   next try (its time is moved in the test Hub's database) and the Office's hour before it checks a token again (its clock).
 # --talk (E5, E10, E12): seven conversations at the same time, each a person's own claude (`claude -p`, then --resume for their next
 #   words; model QA_TALK_MODEL, default sonnet; the claude test token as for --model) in a test home of --mac on which the
@@ -204,7 +205,7 @@ async function model() {
 /** --mac: the members of `who` (each installs on a Mac of their own). On the Hub with a tracker also what E9's record needs:
  * the admin with a paired Mac and 작업 기록 connected, and "QA 정산" on the key ABC whose rules send everything to ZZZ; and for
  * E10 "QA 쿠폰" without a key and "QA 배송" on OLD with rules, both the admin's, of the repo app-be the members in CHARGE own. */
-const CHARGE = ["keeper", "saver", "doubter", "mover", "older", "downed"];
+const CHARGE = ["keeper", "saver", "doubter", "mover", "older", "downed", "slow", "early"];
 async function macSide(who) {
   if (!who.includes("bare")) {
     const paired = await c.pairMac(t, S.session.admin, "QA 관리자 Mac");
@@ -427,7 +428,7 @@ JS
 
 # ---- --mac: E3, E4, E8, E9 and the commands of E5 and E10 on the Mac side; "mac_side talk" is --talk; "mac_side vm" is --vm: one Mac, with the real container path
 mac_side() {
-  local M="$T/mac" h p NODE jira HS="jira none change" WHO="yes,no,type,late,quiet,moved,stale,chat,keeper" CHANGE="mover,typer,stayer,older,downed" IMAGE store who
+  local M="$T/mac" h p NODE jira HS="jira none change" WHO="yes,no,type,late,quiet,moved,stale,chat,keeper" CHANGE="mover,typer,stayer,older,downed,slow,early" IMAGE store who
   case "${1:-}" in
     vm) HS="jira"; WHO="yes"; CHANGE="" ;;
     talk)
@@ -598,6 +599,8 @@ if (args.includes("run")) {
   const file = args[args.indexOf("--env-file") + 1];
   const set = Object.fromEntries(readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
   appendFileSync(log, JSON.stringify({ url: set.JIRA_URL, filter: set.JIRA_PROJECTS_FILTER ?? null, token: createHash("sha256").update(process.env.JIRA_PERSONAL_TOKEN ?? "").digest("hex") }) + "\n");
+  // A Jira that takes its time (E13): it answers this Mac once the check takes the file away.
+  while (existsSync(log.replace(/log$/, "hold"))) await new Promise((r) => setTimeout(r, 50));
   const store = existsSync(stores) ? JSON.parse(readFileSync(stores, "utf8"))[set.JIRA_URL] : undefined;
   if (store) args.splice(args.indexOf("run") + 1, 0, "-e", `FAKE_TRACKER_STORE=${store}`);
 }

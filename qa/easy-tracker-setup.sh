@@ -485,7 +485,7 @@ async function commands(m) {
   const gone = m.said("mac", "disconnect");
   same(id, [gone.code, gone.out.at(-1).startsWith("이 Mac의 허브 연결을 끊고 Office를 지웠습니다."), m.office(), within(m.vm)], [0, true, null, []], "mac disconnect: the token is gone from the Office's data, and nowhere else in the Office VM");
 }
-// ---- E12, E13, E14: a Hub whose admin changes the Jira's address, five members with a Mac each, and what their Offices do.
+// ---- E12, E13, E14: a Hub whose admin changes the Jira's address, seven members with a Mac each, and what their Offices do.
 /** The admin's [저장] of a Jira address, and of 직접 입력 with these values. */
 const saveJira = (url) => form(C, "admin", "/tracker", "/tracker", [["preset", "jira"], ["baseUrl", url]]);
 const saveDirect = (v) => form(C, "admin", "/tracker", "/tracker", [["preset", "direct"], ["server", v.server], ["settings", v.settings], ["tokenName", v.tokenName], ["issueUrl", v.issueUrl]]);
@@ -549,6 +549,8 @@ async function officeOf(m) {
   return o;
 }
 const STORY = /^ABC-\d+$/;
+const LOGIN = "트래커 토큰을 붙여 넣고 Enter를 누르세요(화면에 보이지 않습니다): ";
+const loginOf = (m) => m.open([join(m.home, ".pazmo/bin/pazmo-office"), "tracker", "login"]);
 async function changed() {
   const E12 = "E12", E13 = "E13", E14 = "E14";
   const status = (m) => m.said("tracker", "status").out;
@@ -557,6 +559,8 @@ async function changed() {
   const stayer = new Mac(C, "stayer", { url: JIRA, token: TOKENS.stayer });
   const older = new Mac(C, "older", null);
   const downed = new Mac(C, "downed", null);
+  const slowly = new Mac(C, "slow", null);
+  const early = new Mac(C, "early", null);
   const all = [mover, typer, stayer, older];
   await form(C, "admin", "/tracker/project", "/tracker", [["project", C.S.projects["QA 쿠폰"]], ["key", "ABC"], ["rules", ""]]);
   /** The install line or `tracker on` at its question: yes, with this token pasted when it asks for one. */
@@ -585,6 +589,8 @@ async function changed() {
       older.env.QA_ROOT = ROOT; // the Office is updated
     })(),
     down(downed),
+    slow(slowly),
+    unsettled(early),
   ]);
   const { server } = await c.macCall(C.t, readMacLink(join(mover.vm, "volume/.local/share/pazmo-agent-office")).macToken, "GET", "/api/mac/tracker");
   const linkedRows = async (what) => {
@@ -626,6 +632,13 @@ async function changed() {
     const said = await offices[m.who].says(held[m.who]);
     check(E12, said.startsWith("기록하지 못했습니다: 허브의 트래커 주소가 바뀌었습니다.") && said.endsWith("Office가 다시 시도합니다."), `${m.who}'s next plan, started now and tried twice: its record waits ("${said}")`, said);
   }
+  // D28: tracker login is no answer to the new address, whatever token is pasted.
+  const login = loginOf(typer);
+  await login.until(LOGIN);
+  login.type(`${TOKENS["next-typer"]}\n`);
+  same(E12, [await login.end() !== 0, after(login, LOGIN), asksOnce(login), login.shown.includes(TOKENS["next-typer"])], [true, `토큰을 넣지 않았습니다. ${MOVED}`, 0, false], `tracker login with a token of the new Jira: "토큰을 넣지 않았습니다. ${MOVED}"`);
+  await offices.typer.look();
+  same(E12, [typer.office(), within(typer.vm), status(typer), await rowOf(typer)], [["typer", "600"], ["volume/.pazmo-office/tracker-token"], ["작업 기록 켜짐", `작업 기록 연결됨: 아직: ${MOVED}`], `아직: ${MOVED}`], "the token in place stays as it was, the pasted one is kept nowhere, and /mac and tracker status still ask for the answer");
   same(E12, [all.map((m) => startsOf(m).length - before[m.who]), callsAt("next-jira"), all.map((m) => m.office()[0])], [[0, 0, 0, 0], [], all.map((m) => m.who)], `through all that no Jira server was started, ${NEXT} was asked nothing, and each token stayed where it was`);
 
   // ---- The answers.
@@ -670,6 +683,74 @@ async function changed() {
   await words(E14, "Jira 주소가", "Jira picked, its address empty");
   await saveDirect({ server: "", settings: "", tokenName: "", issueUrl: "" });
   await words(E14, "트래커 MCP 서버가", "직접 입력 with an empty server");
+
+  /** E13: the Jira takes its time over the token typed at `tracker login`; what a plan started meanwhile comes to. */
+  async function slow(m) {
+    const REFUSED = "아직: 트래커가 이 토큰을 받지 않습니다. 다시 넣으세요.", WAITS = "기록 전: 기획 시작", hold = join(m.vm, "jira.hold");
+    await install(m, async (s) => { await s.until(Q4); s.type("n\n"); await s.end(); });
+    m.said("tracker", "on");
+    const o = await officeOf(m);
+    await o.look();
+    /** `tracker login` with this token, and a plan started while the Jira has been asked and has not answered. */
+    const login = async (token, title) => {
+      const asked = startsOf(m).length;
+      writeFileSync(hold, "");
+      try {
+        const s = loginOf(m);
+        await s.until(LOGIN);
+        s.type(`${token}\n`);
+        for (const end = Date.now() + 30_000; startsOf(m).length === asked && Date.now() < end; ) await sleep(50);
+        const plan = await o.start(title);
+        const seen = [startsOf(m).length - asked, await o.says(plan), await rowOf(m), s.code];
+        rmSync(hold);
+        await s.end();
+        return { plan, seen, shown: after(s, LOGIN) };
+      } finally { rmSync(hold, { force: true }); }
+    };
+    same(E13, [await rowOf(m), await switchOf(m)], ["아직: 이 Mac의 Office에 트래커 토큰이 없습니다. 넣으세요.", "작업 기록 켜짐"], "a slow Jira: 작업 기록 is on and the Hub knows that the Office has no token");
+    const one = await login(TOKENS.refused, "QA 첫 토큰을 확인하는 동안 시작한 기획");
+    same(E13, one.seen, [1, WAITS, `확인 중: ${LOOKING}`, null], `while tracker login still checks the token, a plan is started: it is not skipped ("${WAITS}"), and /mac says "확인 중: ${LOOKING}"`);
+    same(E13, [one.shown.includes(REFUSED), await rowOf(m)], [true, REFUSED], `then the Jira does not take that token: "${REFUSED}"`);
+    const late = await o.start("QA 토큰이 거절된 뒤 시작한 기획");
+    const skipped = await o.says(late);
+    check(E13, skipped === "PL QA slow는 작업 기록이 꺼져 있거나 토큰이 없어 트래커에 기록하지 않았습니다.", `a plan started now, with a refused token, is not recorded, as before ("${skipped}")`, skipped);
+    const two = await login(TOKENS.slow, "QA 새 토큰을 확인하는 동안 시작한 기획");
+    same(E13, two.seen, [1, WAITS, `확인 중: ${LOOKING}`, null], `the refused token's place is taken by a new one: a plan started while tracker login still checks it is not skipped either ("${WAITS}")`);
+    same(E13, [two.shown.split("\n").at(-1), m.office(), await rowOf(m)], [LINKED("slow"), ["slow", "600"], LINKED("slow")], `then the Jira takes it: "${LINKED("slow")}"`);
+    await o.look();
+    await o.record();
+    const done = await o.says(two.plan);
+    same(E13, [STORY.test(done), issuesAt("jira", two.plan), issuesAt("jira", late)], [true, 2, 0], `and the plan started during the check is recorded, a Story and a Task ("트래커: ${done}")`);
+  }
+
+  /** E12, D23: a token from before this version that the Jira had not judged yet. */
+  async function unsettled(m) {
+    const jira = join(m.vm, "jira/image.env"), works = read(jira);
+    m.env.QA_ROOT = OLD;
+    const s = await m.install();
+    await s.end();
+    writeFileSync(jira, "FAKE_TRACKER_STORE=http://127.0.0.1:9\n");
+    const login = loginOf(m);
+    await login.until(LOGIN);
+    login.type(`${TOKENS.early}\n`);
+    await login.end();
+    m.said("tracker", "on");
+    same("setup", [login.shown.includes("토큰을 확인하지 못했습니다: "), m.office(), readdirSync(join(m.vm, "volume/.pazmo-office")).filter((f) => f.includes("address"))], [true, ["early", "600"], []], "a Mac whose Office is the one from before this work, and whose token the Jira did not judge: it did not answer");
+    m.env.QA_ROOT = ROOT; // the Office is updated
+    writeFileSync(jira, works);
+    const o = await officeOf(m);
+    await o.look();
+    same(E12, [status(m), await rowOf(m)], [["작업 기록 켜짐", `작업 기록 연결됨: 확인 중: ${LOOKING}`], `확인 중: ${LOOKING}`], `the Office is updated, the Hub's address the same, and the Jira had not answered at that token's last check: "확인 중: ${LOOKING}", nothing of a changed address`);
+    const on = m.trackerOn();
+    same(E12, [await on.end(), asksOnce(on), m.office()], [0, 0, ["early", "600"]], "tracker on asks nothing");
+    const plan = await o.start("QA 확인 전 토큰의 기획");
+    await o.record();
+    const done = await o.says(plan);
+    same(E12, [STORY.test(done), issuesAt("jira", plan)], [true, 2], `the member's next plan is recorded with that token ("트래커: ${done}")`);
+    o.hours = 1.1;
+    await o.look();
+    same(E12, [await rowOf(m), status(m).at(-1)], [LINKED("early"), LINKED("early")], `and the Office's own check says "${LINKED("early")}"`);
+  }
 
   /** E13: the Jira of this Mac does not answer while its member puts the token in. */
   async function down(m) {
@@ -890,7 +971,7 @@ for (const s of terminals) writeFileSync(join(M, `terminal.${s.mac.who}`), `${s.
 // ---- E9: where a token must not be, once all of that is over.
 {
   const macs = readdirSync(join(M, "homes"));
-  same("E9", macs.length, 15, "15 test Macs and their Offices are searched, for each token whole, its last 24 characters and in base64");
+  same("E9", macs.length, 17, "17 test Macs and their Offices are searched, for each token whole, its last 24 characters and in base64");
   const files = (dir) => readdirSync(dir, { recursive: true }).length;
   for (const h of ["jira", "none", "change"]) same("E9", [within(join(M, h, "hub")), holds(read(join(M, h, "hub.log")))], [[], []], `no token in the ${h === "jira" ? "Hub's" : h === "none" ? "other Hub's" : "Hub's of E12"} data folder (${files(join(M, h, "hub"))} files, its database among them) or log`);
   same("E9", [J, N, C].map((h) => holds(read(join(h.dir, "received")))), [[], [], []], `no token in anything the Macs and Offices sent the Hubs (${[J, N, C].reduce((n, h) => n + lines(join(h.dir, "received")).length, 0)} lines of requests)`);
@@ -906,7 +987,7 @@ for (const s of terminals) writeFileSync(join(M, `terminal.${s.mac.who}`), `${s.
   const nextOnes = Object.keys(TOKENS).filter((w) => w.startsWith("next-")).map((w) => sha256(TOKENS[w]));
   same("E9", [starts.filter((x) => x.url !== (nextOnes.includes(x.token) ? NEXT : JIRA)), new Set(starts.map((x) => x.url)).size], [[], 2], `each of the ${starts.length} times the Jira server got a token, it was set to the address that token was given for: ${JIRA}, and ${NEXT} for the ${nextOnes.length} tokens of E12's second Jira`);
   const got = (w) => starts.some((x) => x.token === sha256(TOKENS[w]));
-  same("E9", [["yes", "no", "type", "late", "moved", "stale", "refused", "bare", "chat", "keeper", "mover", "typer", "stayer", "older", "downed", "next-mover", "next-typer"].every(got), ["other", "quiet"].some(got)], [true, false], "it got the tokens people said yes to or typed, and never the one of another Jira or of the install without a terminal");
+  same("E9", [["yes", "no", "type", "late", "moved", "stale", "refused", "bare", "chat", "keeper", "mover", "typer", "stayer", "older", "downed", "slow", "early", "next-mover", "next-typer"].every(got), ["other", "quiet"].some(got)], [true, false], "it got the tokens people said yes to or typed, and never the one of another Jira or of the install without a terminal");
 }
 
 // ---- E9: nothing outside the key's project, also when the project's rules ask for it and the claude obeys them.
