@@ -320,7 +320,7 @@ test("a server that cannot start, no token, no server or no guide fails before c
   assert.deepEqual(await fx.record(started(), { guide: "  " }), {
     kind: "failed",
     code: "NO_GUIDE",
-    reason: "이 프로젝트에 기록 안내 글이 없습니다. 허브 관리자에게 작업 기록 연동 페이지에서 넣어 달라고 하세요.",
+    reason: "이 프로젝트에 기록 안내 글이 없습니다. 작업 기록 연동 페이지에서 Jira 프로젝트 키(직접 입력이면 기록 안내 글)를 넣어야 합니다.",
   });
   assert.equal((await fx.record({ ...started(), shares: [] })).code, "INVALID_EVENT");
   assert.equal(existsSync(join(fx.dir, "claude-argv.jsonl")), false);

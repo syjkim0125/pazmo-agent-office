@@ -234,6 +234,9 @@ ol.kitmsgs{list-style:none;margin:0;padding:0;display:grid;grid-template-columns
 .kitwho{margin:0;font-size:13px;font-weight:700;color:var(--muted)}
 .kitdoc{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;min-width:0}.kitdoc h4{margin:0;font-size:15px;overflow-wrap:anywhere}
 /* tracker-records-kit-plans E1: the 작업 기록 연동 page. A one-value box grows with its text or its example, so neither is cut on a narrow screen. */
+/* easy-tracker-setup E1: only the picked tracker's fields show; without a script the radio button decides. */
+.pick{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}.trackerform:has(input[value=direct]:checked) .pick-preset,.trackerform:not(:has(input[value=direct]:checked)) .pick-direct{display:none}
+.trackerproject{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:16px;border:1px solid var(--line);border-radius:14px;min-width:0}
 textarea.fit{field-sizing:content}textarea.fit.long{min-height:7em}p.saved{padding:10px 12px;border-radius:8px;background:var(--done-bg);color:var(--done)}
 dl.readonly{margin:0;display:grid;grid-template-columns:minmax(0,1fr);gap:4px}dl.readonly dt{font-weight:700;margin-top:8px}dl.readonly dt:first-child{margin-top:0}dl.readonly dd{margin:0;min-width:0}
 /* U49: on a wide screen an ⓘ note opens beside its button where the browser can anchor it, centred otherwise. */

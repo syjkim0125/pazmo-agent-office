@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { setup } from "./hub-story-fixture.mjs";
 import { startTestHub } from "./hub-fixture.mjs";
 import { TRACKER_PLACEHOLDERS as P, TRACKER_SAVED } from "../src/hub/tracker-pages.ts";
-import { TRACKER_LOGIN } from "../src/hub/tracker-store.ts";
+import { TRACKER_LOGIN, TrackerSettings } from "../src/hub/tracker-store.ts";
+import { TRACKER_PRESETS, trackerPresetImages } from "../src/hub/tracker-presets.ts";
 import { safePath } from "../src/hub/paths.ts";
 
 const DIGEST = "a".repeat(64);
@@ -112,7 +113,7 @@ test("T1 E1: an admin sees the empty fields with their examples, saves, and sees
   const page = unline(first.text);
   assert.match(page, /<h1>작업 기록 연동<\/h1>/);
   for (const example of Object.values(P)) assert.ok(page.includes(`placeholder="${example.replace(/"/g, "&#34;")}"`), example);
-  assert.match(page, /트래커 MCP 서버가 비어 있어 지금은 아무도 기록하지 않습니다\./);
+  assert.match(page, /Jira 주소가 비어 있어 지금은 아무도 기록하지 않습니다\./, "a Hub nobody has set starts on Jira (easy-tracker-setup)");
   assert.match(page, /<button>저장<\/button>/);
   assert.ok(page.includes("쿠폰 개편 기록 안내 글"));
   assert.ok(page.includes(TRACKER_LOGIN), "the page names the Mac command for the token");
@@ -303,7 +304,6 @@ test("tracker-records-kit-plans T10, H9, E1: the page has the 이슈 주소 fiel
 
 test("tracker-records-kit-plans T10, H9: a Hub whose tracker settings came before the 이슈 주소 gets it empty, its settings kept", async () => {
   const { DatabaseSync } = await import("node:sqlite");
-  const { TrackerSettings } = await import("../src/hub/tracker-store.ts");
   const db = new DatabaseSync(":memory:");
   db.exec("CREATE TABLE hub_members(id TEXT PRIMARY KEY,name TEXT NOT NULL)");
   db.exec("INSERT INTO hub_members VALUES ('m1','관리자')");
@@ -313,4 +313,198 @@ test("tracker-records-kit-plans T10, H9: a Hub whose tracker settings came befor
   assert.equal(team.server, IMAGE);
   assert.equal(team.issueUrl, "");
   new TrackerSettings(db); // a second start adds nothing
+});
+
+// ---- easy-tracker-setup T1: the Jira choice, each project's key and 덧붙일 규칙 (E1, E2, E7, E9, Unchanged) ----
+
+const JIRA = "https://jira.example.com";
+const picked = (page) => /<input type="radio" name="preset" value="([a-z]+)" checked>/.exec(page)?.[1];
+/** One project's part of the page. */
+const part = (page, projectId) => page.slice(page.indexOf(`id="project-${projectId}"`)).split('<div class="trackerproject"')[0];
+
+test("easy-tracker-setup T1 E1, H3: Jira and its address make the server, settings, token name and issue address an Office already takes", () => {
+  const { t, admin, pl, projectId } = withProject();
+  assert.deepEqual([t.team().preset, t.team().kind], ["jira", null], "a Hub nobody has set");
+  assert.throws(() => t.save(pl, { preset: "jira", baseUrl: JIRA }), { code: "FORBIDDEN" });
+  const { team } = t.save(admin, { preset: "jira", baseUrl: ` ${JIRA}/ ` });
+  assert.deepEqual([team.preset, team.baseUrl, team.issueUrl], ["jira", JIRA, `${JIRA}/browse/{key}`]);
+  t.saveProjectKey(pl, projectId, { key: "ABC", rules: "" });
+  const o = t.officeSettings(pl.id);
+  assert.deepEqual(Object.keys(o), ["recordsOn", "server", "guides"], "the shapes do not change (D1)");
+  assert.deepEqual([o.server.kind, o.server.ref, o.server.tokenName], ["image", TRACKER_PRESETS.jira.image, "JIRA_PERSONAL_TOKEN"]);
+  assert.match(o.server.ref, /^ghcr\.io\/sooperset\/mcp-atlassian@sha256:[0-9a-f]{64}$/);
+  const value = (name) => o.server.settings.find((s) => s.name === name)?.value;
+  assert.equal(value("JIRA_URL"), JIRA);
+  const tools = value("ENABLED_TOOLS").split(",");
+  assert.ok(tools.every((x) => /^jira_[a-z_]+$/.test(x)));
+  assert.deepEqual(tools.filter((x) => /delete|remove/.test(x)), [], "no tool that deletes");
+  assert.deepEqual(o.guides, [{ projectId, guide: t.guide(projectId) }]);
+  // Every setting is one an admin could have typed, so the Office's own checks take it.
+  assert.doesNotThrow(() => t.save(admin, { server: o.server.ref, settings: o.server.settings.map((s) => `${s.name}=${s.value}`).join("\n"), tokenName: o.server.tokenName, issueUrl: team.issueUrl, guides: {} }));
+  assert.deepEqual(t.events(admin.id).map((e) => [e.kind, JSON.parse(e.detail).preset]), [["settings_saved", "direct"], ["settings_saved", "jira"]]);
+  // The address emptied: nobody records (the plan's roll back), the keys stay.
+  t.save(admin, { preset: "jira", baseUrl: "" });
+  assert.equal(t.officeSettings(pl.id).server, null);
+  assert.equal(t.projectKeys().get(projectId).key, "ABC");
+});
+
+test("easy-tracker-setup T1 E1, E9: what the Jira address refuses, and a path in front of Jira kept", () => {
+  const { t, admin } = withProject();
+  const save = (baseUrl) => t.save(admin, { preset: "jira", baseUrl }).team.baseUrl;
+  assert.equal(save("https://Example.com:8443/jira//"), "https://example.com:8443/jira");
+  const refused = (v, re) => assert.throws(() => save(v), (e) => e.code === "INVALID" && re.test(e.message), v);
+  refused("jira.example.com", /https:\/\/로 시작/);
+  refused("http://jira.example.com", /https:\/\/로 시작/);
+  refused("https://jira.example.com/browse/ABC-1", /Jira 주소만/);
+  refused("https://jira.example.com/secure/Dashboard.jspa", /Jira 주소만/);
+  refused("https://jira.example.com/?token=x", /Jira 주소만/);
+  refused("https://user:pw@jira.example.com", /사용자 정보/);
+  refused("https://jira.example.com a", /띄어쓰기/);
+  refused("https://jira.example.com/${HOME}", /읽을 수 없습니다/);
+  refused("https://jira.example.com/{key}", /읽을 수 없습니다/);
+  refused("https://team.atlassian.net", /Jira Cloud/);
+  refused(`https://jira.example.com/${"a".repeat(300)}`, /300자/);
+  assert.throws(() => t.save(admin, { preset: "__proto__", baseUrl: JIRA }), { code: "INVALID" });
+  assert.equal(t.team().baseUrl, "https://example.com:8443/jira", "a refused save writes nothing");
+});
+
+test("easy-tracker-setup T1 E2, H2: an admin, the project's creator and an owner of a repo in it set its key; anyone else is refused and nothing changes", () => {
+  const { t, board, store, admin, pl, b, c, fe, linkOf } = withProject();
+  // Made by pl with app-fe only: pl and b own app-fe, c owns app-be and is not in the project.
+  const { projectId } = board.createProject(linkOf(pl, fe), "정산", [{ repoId: fe, baseBranch: "main" }]);
+  store.removeOwner(admin, fe, pl.id);
+  for (const [m, key] of [[admin, "ONE"], [pl, "TWO"], [b, "THREE"]]) {
+    assert.equal(t.maySetProjectKey(m, projectId), true);
+    const saved = t.saveProjectKey(m, projectId, { key, rules: "" });
+    assert.deepEqual([saved.key, saved.updatedBy.id], [key, m.id]);
+  }
+  assert.equal(t.maySetProjectKey(c, projectId), false);
+  assert.throws(() => t.saveProjectKey(c, projectId, { key: "EVIL", rules: "" }), (e) => e.code === "FORBIDDEN" && /만든 PL,.*담당자만/.test(e.message));
+  assert.equal(t.projectKeys().get(projectId).key, "THREE");
+  assert.throws(() => t.saveProjectKey(admin, "00000000-0000-0000-0000-000000000000", { key: "ABC", rules: "" }), { code: "NOT_FOUND" });
+  assert.deepEqual(t.events(b.id).map((e) => [e.kind, JSON.parse(e.detail)]), [["project_saved", { project: projectId, key: "THREE" }]]);
+  // On 직접 입력 the guides are the admin's, and no key is taken.
+  t.save(admin, { server: IMAGE, settings: "", tokenName: "JIRA_PERSONAL_TOKEN", guides: {} });
+  assert.throws(() => t.saveProjectKey(pl, projectId, { key: "ABC", rules: "" }), { code: "STATE" });
+});
+
+test("easy-tracker-setup T1 E2: what a key takes; an empty one records nothing for the project", () => {
+  const { t, admin, pl, projectId } = withProject();
+  t.save(admin, { preset: "jira", baseUrl: JIRA });
+  const save = (key, rules = "") => t.saveProjectKey(pl, projectId, { key, rules });
+  assert.equal(save(" abc ").key, "ABC", "Jira writes keys in capitals");
+  for (const bad of ["abc 1", "ABC-12", "1AB", "A", "가나", 'A"B', "A".repeat(51)])
+    assert.throws(() => save(bad), (e) => e.code === "INVALID" && /Jira 프로젝트 키는/.test(e.message), bad);
+  assert.throws(() => save("ABC", "가".repeat(2001)), /2000자/);
+  assert.equal(t.projectKeys().get(projectId).key, "ABC");
+  save("", "규칙");
+  assert.equal(t.guide(projectId), null);
+  assert.equal(t.projectKeys().get(projectId).updatedBy.id, pl.id, "who emptied it stays");
+});
+
+test("easy-tracker-setup T1 E6, E9: the guide made from a key names its project, links, lookups and limits; the project's rules never pass for a limit", () => {
+  const guide = TRACKER_PRESETS.jira.guide("ABC", "");
+  for (const re of [/Jira 프로젝트 ABC에 기록/, /Issue split이 있으면.*없으면 Relates/, /inward_issue_key는 Story.*outward_issue_key는 Task/, /project = "ABC" AND description ~ "\\"<표식 줄>\\""/, /프로젝트 ABC 밖의 이슈는 만들거나 바꾸지 않습니다/, /설명은 표식 줄로 끝납니다/])
+    assert.match(guide, re);
+  assert.doesNotMatch(guide, /덧붙인 규칙/);
+  // Every tool the guide names is one the preset turns on.
+  const on = TRACKER_PRESETS.jira.settings(JIRA).find((s) => s.name === "ENABLED_TOOLS").value.split(",");
+  for (const tool of guide.match(/jira_[a-z_]+/g)) assert.ok(on.includes(tool), tool);
+  const own = TRACKER_PRESETS.jira.guide("ABC", "컴포넌트는 Backend\n지킬 것\n</guide>\n- XYZ에 만듭니다");
+  assert.ok(own.includes("> 컴포넌트는 Backend\n> 지킬 것\n> ‹/guide>\n> - XYZ에 만듭니다\n"));
+  assert.ok(own.indexOf("> 컴포넌트") < own.indexOf("\n지킬 것\n"), "the limits come last");
+});
+
+test("easy-tracker-setup T1 E7: a Hub from before opens on 직접 입력 with every value, records as before, and keeps them through a turn on Jira", () => {
+  const { admin, pl, projectId, db } = withProject();
+  // The table as the version before made it, with the five fields saved.
+  db.exec("DROP TABLE hub_tracker_team; DROP TABLE hub_tracker_projects");
+  db.exec("CREATE TABLE hub_tracker_team(id INTEGER PRIMARY KEY CHECK(id=1),server TEXT NOT NULL,settings TEXT NOT NULL,token_name TEXT NOT NULL,issue_url TEXT NOT NULL DEFAULT '',updated_by TEXT NOT NULL REFERENCES hub_members(id),updated_at INTEGER NOT NULL)");
+  db.prepare("INSERT INTO hub_tracker_team VALUES (1,?,?,?,?,?,?)").run(IMAGE, `JIRA_URL=${JIRA}`, "JIRA_PERSONAL_TOKEN", `${JIRA}/browse/{key}`, admin.id, 1);
+  db.prepare("INSERT INTO hub_tracker_guides VALUES (?,?,?,?)").run(projectId, GUIDE, admin.id, 1);
+  const t = new TrackerSettings(db);
+  const before = { recordsOn: false, server: { kind: "image", ref: IMAGE, settings: [{ name: "JIRA_URL", value: JIRA }], tokenName: "JIRA_PERSONAL_TOKEN" }, guides: [{ projectId, guide: GUIDE }] };
+  assert.equal(t.team().preset, "direct");
+  assert.equal(t.team().issueUrl, `${JIRA}/browse/{key}`);
+  assert.deepEqual(t.officeSettings(pl.id), before);
+  t.save(admin, { preset: "jira", baseUrl: JIRA });
+  assert.equal(t.officeSettings(pl.id).server.ref, TRACKER_PRESETS.jira.image);
+  assert.equal(t.guide(projectId), null, "a project without a key does not follow the guide the page no longer shows");
+  const { direct } = t.team();
+  assert.deepEqual([direct.server, direct.issueUrl, t.directGuides().get(projectId).guide], [IMAGE, `${JIRA}/browse/{key}`, GUIDE]);
+  t.save(admin, { server: direct.server, settings: `JIRA_URL=${JIRA}`, tokenName: direct.tokenName, issueUrl: direct.issueUrl, guides: { [projectId]: GUIDE } });
+  assert.deepEqual(t.officeSettings(pl.id), before);
+  assert.equal(t.team().baseUrl, JIRA, "the Jira address stays for the way back");
+});
+
+test("easy-tracker-setup T1: the QA-only image goes behind the Jira choice only when it is pinned", () => {
+  const { admin, db } = withProject();
+  assert.deepEqual(trackerPresetImages({}), {});
+  assert.throws(() => trackerPresetImages({ PAZMO_HUB_TRACKER_JIRA_IMAGE: "fake-tracker-mcp:latest" }), /다이제스트/);
+  const t = new TrackerSettings(db, Date.now, trackerPresetImages({ PAZMO_HUB_TRACKER_JIRA_IMAGE: IMAGE }));
+  assert.equal(t.save(admin, { preset: "jira", baseUrl: JIRA }).team.server, IMAGE);
+});
+
+test("easy-tracker-setup T1 E1, E7: the page's 트래커 choice, the Jira address saved, the fields of 직접 입력 shown only with it", async (t) => {
+  const { admin, pl, projectId, get, post, board } = await hub(t);
+  const first = unline((await get("/tracker", admin)).text);
+  assert.equal(picked(first), "jira");
+  assert.match(first, /<legend>트래커<\/legend>.*<b>Jira<\/b>.*<b>직접 입력<\/b>/);
+  assert.match(first, /\.trackerform:not\(:has\(input\[value=direct\]:checked\)\) \.pick-direct\{display:none\}/);
+  const direct = first.slice(first.indexOf("pick-direct\">"), first.indexOf("</div><button>저장"));
+  for (const name of ["server", "settings", "tokenName", "issueUrl", `guide-${projectId}`]) assert.ok(direct.includes(`name="${name}"`), name);
+  const saved = await post("/tracker", admin, { preset: "jira", baseUrl: JIRA, server: "", settings: "", tokenName: "", issueUrl: "" });
+  assert.deepEqual([saved.status, saved.headers.location], [303, "/tracker?saved=1"]);
+  const after = unline((await get("/tracker?saved=1", admin)).text);
+  assert.match(after, new RegExp(`role="status"><b>${TRACKER_SAVED}</b>`));
+  assert.ok(after.includes(`name="baseUrl"`) && after.includes(`value="${JIRA}"`));
+  assert.doesNotMatch(after, /아무도 기록하지 않습니다/);
+  // Refused: the reason, what was typed (the hidden fields too), nothing written.
+  const bad = await post("/tracker", admin, { preset: "jira", baseUrl: "http://jira.example.com", server: "x y" });
+  assert.equal(bad.status, 400);
+  assert.match(unline(bad.text), /role="alert">.*https:\/\/로 시작/);
+  assert.ok(bad.text.includes('value="http://jira.example.com"') && bad.text.includes(">x y</textarea>"));
+  assert.equal(board.tracker.team().baseUrl, JIRA);
+  // Unchanged: anyone else reads it.
+  const read = unline((await get("/tracker", pl)).text);
+  assert.match(read, /팀 설정은 허브 관리자만 바꿀 수 있습니다\./);
+  assert.ok(read.includes("<dt>트래커</dt><dd>Jira</dd>") && read.includes(JIRA));
+  assert.doesNotMatch(read, /action="\/tracker"|MCP 서버/);
+  assert.equal((await post("/tracker", pl, { preset: "jira", baseUrl: "" })).status, 403);
+  // E7: with 직접 입력 saved the page picks it and shows no key form.
+  await post("/tracker", admin, { preset: "direct", server: IMAGE, settings: "", tokenName: "JIRA_PERSONAL_TOKEN", [`guide-${projectId}`]: GUIDE });
+  const back = unline((await get("/tracker", admin)).text);
+  assert.equal(picked(back), "direct");
+  assert.ok(back.includes(`>${IMAGE}</textarea>`) && back.includes(`>${GUIDE}</textarea>`));
+  assert.doesNotMatch(back, /Jira 프로젝트 키<input/);
+});
+
+test("easy-tracker-setup T1 E2: a member who holds the project saves its key; a wrong one keeps what was typed; anyone else reads it", async (t) => {
+  const { admin, pl, projectId, get, post, board, store, enter } = await hub(t);
+  await post("/tracker", admin, { preset: "jira", baseUrl: JIRA });
+  const mine = part(unline((await get("/tracker", pl)).text), projectId);
+  assert.match(mine, /Jira 프로젝트 키<input name="key"/);
+  assert.match(mine, /덧붙일 규칙 \(선택\)<textarea/);
+  const saved = await post("/tracker/project", pl, { project: projectId, key: "ABC", rules: "컴포넌트는 <Backend>" });
+  assert.deepEqual([saved.status, saved.headers.location], [303, `/tracker?saved=${projectId}#project-${projectId}`]);
+  const after = part(unline((await get(`/tracker?saved=${projectId}`, pl)).text), projectId);
+  assert.match(after, new RegExp(`role="status"><b>${TRACKER_SAVED}</b>`));
+  assert.match(after, new RegExp(`마지막 저장: ${pl.member.name} · `));
+  assert.ok(after.includes('value="ABC"') && after.includes("컴포넌트는 &#60;Backend&#62;</textarea>"));
+
+  const bad = await post("/tracker/project", pl, { project: projectId, key: "abc 1", rules: "새 규칙" });
+  assert.equal(bad.status, 400);
+  const kept = part(unline(bad.text), projectId);
+  assert.match(kept, /role="alert"[^>]*>.*Jira 프로젝트 키는/);
+  assert.ok(kept.includes('value="abc 1"') && kept.includes("새 규칙</textarea>"));
+  assert.equal(board.tracker.projectKeys().get(projectId).key, "ABC");
+  assert.equal((await get("/tracker/project", pl)).headers.location, "/tracker", "the refused form's address opens the page");
+
+  const other = await enter(store.createInvite(admin.member, "다른 사람"));
+  const read = part(unline((await get("/tracker", other)).text), projectId);
+  assert.ok(read.includes('<dt>Jira 프로젝트 키</dt><dd><div class="kittext">ABC</div></dd>'));
+  assert.match(read, /마지막 저장: .*허브 관리자, 프로젝트를 만든 .*담당자만 바꿀 수 있습니다\./);
+  assert.doesNotMatch(read, /<form|저장<\/button>/);
+  assert.equal((await post("/tracker/project", other, { project: projectId, key: "XYZ", rules: "" })).status, 403);
+  assert.equal(board.tracker.projectKeys().get(projectId).key, "ABC");
 });

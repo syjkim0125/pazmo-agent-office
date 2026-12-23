@@ -418,3 +418,16 @@ test("T6: a form that did not ask keeps the AI's estimate, a proposal stored wit
   const id = bare.kitPlans.createPlan(bare.pl, { projectId: bare.projectId, title: "쿠폰 발급", intent: "쿠폰", direct: false }).planId;
   assert.equal(bare.view(id).asksEstimate, false);
 });
+
+test("easy-tracker-setup T1, E6, D1: with Jira and a key alone a record is leased in the same shape, with the server and the guide made from them", () => {
+  const w = world({ on: ["pl"] });
+  const id = w.running();
+  w.tracker.save(w.admin, { preset: "jira", baseUrl: "https://jira.example.com" });
+  w.tracker.saveProjectKey(w.pl, w.projectId, { key: "ABC", rules: "" });
+  const lease = w.kitPlans.recordNext(w.links.plBe, H);
+  assert.deepEqual(Object.keys(lease).sort(), ["event", "guide", "leaseId", "projectId", "recordId", "server"]);
+  assert.deepEqual([lease.event.kind, lease.event.planId], ["plan_started", id]);
+  assert.deepEqual(Object.keys(lease.server).sort(), ["kind", "ref", "settings", "tokenName"]);
+  assert.deepEqual([lease.server.kind, lease.server.tokenName, lease.server.settings[0]], ["image", "JIRA_PERSONAL_TOKEN", { name: "JIRA_URL", value: "https://jira.example.com" }]);
+  assert.match(lease.guide, /Jira 프로젝트 ABC에 기록/);
+});

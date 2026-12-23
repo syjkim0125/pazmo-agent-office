@@ -3,6 +3,7 @@ import { transaction } from "../core/approvals.ts";
 import { TRACKER_LOGIN_COMMAND } from "./setup.ts";
 import { TRACKER_KEY } from "./tracker-protocol.ts";
 import { HubError, type Member } from "./store.ts";
+import { PINNED_IMAGE, PRESET_LIMITS, TRACKER_PRESETS, type TrackerChoice, type TrackerPresetImages } from "./tracker-presets.ts";
 
 /**
  * tracker-records-kit-plans T1: the Hub's 작업 기록 settings. One tracker MCP server for the Hub (H6, H7: only an
@@ -11,10 +12,16 @@ import { HubError, type Member } from "./store.ts";
  * stays in each member's Office data volume. An empty server stops every record (the plan's roll back).
  * `hub_tracker_events` keeps the planned events (작업 기록 켜짐/꺼짐, 팀 설정 저장); later tasks add their own kinds.
  * Its tables reference `hub_members` and `hub_projects`, so HubStore and StoryBoard run first on the same db.
+ *
+ * easy-tracker-setup T1: the admin picks a tracker the product knows (`preset`, tracker-presets.ts) and gives its address
+ * (`base_url`), and each project has a key and 덧붙일 규칙 (`hub_tracker_projects`), set by those who hold the project
+ * (H2). The server, its settings and each project's guide are then made from them; what a Hub typed before (`direct`,
+ * 직접 입력) stays in its own columns and in `hub_tracker_guides` whichever is picked, so going back loses nothing.
  */
 const SCHEMA = `
-CREATE TABLE IF NOT EXISTS hub_tracker_team(id INTEGER PRIMARY KEY CHECK(id=1),server TEXT NOT NULL,settings TEXT NOT NULL,token_name TEXT NOT NULL,issue_url TEXT NOT NULL DEFAULT '',updated_by TEXT NOT NULL REFERENCES hub_members(id),updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS hub_tracker_team(id INTEGER PRIMARY KEY CHECK(id=1),server TEXT NOT NULL,settings TEXT NOT NULL,token_name TEXT NOT NULL,issue_url TEXT NOT NULL DEFAULT '',preset TEXT NOT NULL DEFAULT 'direct',base_url TEXT NOT NULL DEFAULT '',updated_by TEXT NOT NULL REFERENCES hub_members(id),updated_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS hub_tracker_guides(project_id TEXT PRIMARY KEY REFERENCES hub_projects(id),guide TEXT NOT NULL,updated_by TEXT NOT NULL REFERENCES hub_members(id),updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS hub_tracker_projects(project_id TEXT PRIMARY KEY REFERENCES hub_projects(id),project_key TEXT NOT NULL,rules TEXT NOT NULL,updated_by TEXT NOT NULL REFERENCES hub_members(id),updated_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS hub_tracker_members(member_id TEXT PRIMARY KEY REFERENCES hub_members(id),records_on INTEGER NOT NULL CHECK(records_on IN (0,1)),updated_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS hub_tracker_events(id INTEGER PRIMARY KEY AUTOINCREMENT,member_id TEXT NOT NULL REFERENCES hub_members(id),kind TEXT NOT NULL,detail TEXT,at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS hub_tracker_tokens(member_id TEXT PRIMARY KEY REFERENCES hub_members(id),state TEXT NOT NULL CHECK(state IN ('ok','refused','missing')),user TEXT,checked_at INTEGER NOT NULL);
@@ -24,8 +31,6 @@ export const TRACKER_LIMITS = { server: 500, settingLines: 40, settingLine: 1000
 /** E2: the Mac command a member runs to put their token in; the Hub only names it. */
 export const TRACKER_LOGIN = TRACKER_LOGIN_COMMAND;
 
-/** A container image pinned by digest (D2): `[registry[:port]/]path[:tag]@sha256:<64 hex>`. */
-const IMAGE = /^(?:[a-z0-9]+(?:[.-][a-z0-9]+)*(?::\d{1,5})?\/)?[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:\/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:[0-9a-f]{64}$/;
 /** An environment variable name: what an image server reads its settings and the token from. */
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 /** A header name: what a URL server may take the token in instead of Authorization. */
@@ -43,8 +48,17 @@ const expandsWhy = "기록용 claude가 ${…}를 다른 값으로 바꿔 읽습
 
 export type TrackerServerKind = "image" | "url";
 export type TrackerSetting = { name: string; value: string };
-/** The team settings as stored; `server` "" means no tracker MCP server (nobody records). */
+/** What an admin typed into 직접 입력, kept as stored whichever tracker is picked. */
+export type TrackerDirect = { server: string; settings: TrackerSetting[]; tokenName: string; issueUrl: string };
+/**
+ * The team settings the records run on; `server` "" means no tracker MCP server (nobody records). With a preset they are
+ * made from its address; with 직접 입력 they are `direct`. A Hub nobody has set yet starts on Jira, without an address.
+ */
 export type TrackerTeam = {
+  preset: TrackerChoice;
+  /** The preset's address; "" for none (nobody records). Kept while 직접 입력 is picked. */
+  baseUrl: string;
+  direct: TrackerDirect;
   server: string;
   kind: TrackerServerKind | null;
   settings: TrackerSetting[];
@@ -55,8 +69,12 @@ export type TrackerTeam = {
   updatedBy: { id: string; name: string } | null;
 };
 export type TrackerGuide = { projectId: string; guide: string; updatedAt: number };
-/** What the admin's form sends: the team fields as typed, and a guide per project id ("" removes it). */
-export type TrackerInput = { server: string; settings: string; tokenName: string; issueUrl?: string; guides: Record<string, string> };
+/** A project's key in the picked tracker and its 덧붙일 규칙, with who saved them last (H2); `key` "" is none. */
+export type TrackerProject = { projectId: string; key: string; rules: string; updatedAt: number; updatedBy: { id: string; name: string } };
+/** What the admin's form sends for 직접 입력: the team fields as typed, and a guide per project id ("" removes it). */
+export type TrackerInput = { preset?: "direct"; server: string; settings: string; tokenName: string; issueUrl?: string; guides: Record<string, string> };
+/** What it sends for a preset: only the address. */
+export type TrackerPresetInput = { preset: string; baseUrl: string };
 /**
  * What an Office needs to record for a member (T3, T4 read it through the Mac API later): whether this member records,
  * the server to start (null when the Hub has none), and each project's guide. No token: the Office holds it.
@@ -68,8 +86,8 @@ export type TrackerOfficeSettings = {
   server: { kind: TrackerServerKind; ref: string; settings: TrackerSetting[]; tokenName: string | null } | null;
   guides: { projectId: string; guide: string }[];
 };
-/** `token_ok` / `token_not_ok` (T5): 토큰 통함 / 안 통함, when what a member's Office found of the token changed. */
-export type TrackerEventKind = "records_on" | "records_off" | "settings_saved" | "token_ok" | "token_not_ok";
+/** `project_saved` (easy-tracker-setup): who set which project to which key. `token_ok` / `token_not_ok` (T5): 토큰 통함 / 안 통함, when what a member's Office found of the token changed. */
+export type TrackerEventKind = "records_on" | "records_off" | "settings_saved" | "project_saved" | "token_ok" | "token_not_ok";
 /**
  * What the Hub knows of a member's tracker token (T4 reads it, T5 reports it from the member's Office): `ok` the tracker
  * took it, `refused` the tracker did not, `missing` the Office has none; `unknown` until an Office has said (no row).
@@ -84,6 +102,12 @@ type Arg = string | number | null;
 const invalid = (message: string): never => {
   throw new HubError("INVALID", 400, message);
 };
+
+/** The preset of a stored or typed choice; null for 직접 입력 and anything unknown. */
+const presetOf = (choice: string) => (Object.hasOwn(TRACKER_PRESETS, choice) ? TRACKER_PRESETS[choice as keyof typeof TRACKER_PRESETS] : null);
+/** H2: who can set a project's key, as the page and a refusal say it. */
+export const projectKeyEditors = (creator: string) =>
+  `이 프로젝트의 키는 허브 관리자, 프로젝트를 만든 ${creator}, 이 프로젝트에 든 레포의 담당자만 바꿀 수 있습니다.`;
 
 /** The kind of a server value, or an INVALID refusal saying what the field takes. "" is no server. */
 export function serverKind(raw: string): TrackerServerKind | null {
@@ -104,7 +128,7 @@ export function serverKind(raw: string): TrackerServerKind | null {
       invalid("트래커 MCP 서버 주소에 사용자 정보나 ? # 뒤 값을 넣지 마세요. 토큰은 각자 Mac에서 넣습니다.");
     return "url";
   }
-  if (!IMAGE.test(value))
+  if (!PINNED_IMAGE.test(value))
     invalid("트래커 MCP 서버는 sha256 다이제스트로 고정한 이미지(예: ghcr.io/team/tracker-mcp@sha256:<64자리>) 또는 https:// 주소여야 합니다.");
   return "image";
 }
@@ -182,13 +206,18 @@ export function trackerIssueHref(issueUrl: string, key: string): string | null {
 export class TrackerSettings {
   #db: DatabaseSync;
   #now: () => number;
-  constructor(db: DatabaseSync, now: () => number = Date.now) {
+  #images: TrackerPresetImages;
+  constructor(db: DatabaseSync, now: () => number = Date.now, images: TrackerPresetImages = {}) {
     this.#db = db;
     this.#now = now;
+    this.#images = images;
     db.exec(SCHEMA);
     // H9: the 이슈 주소 came after the table; a Hub from before keeps none ("": keys as text).
     const columns = new Set(db.prepare("PRAGMA table_info(hub_tracker_team)").all().map((c) => (c as { name: string }).name));
     if (!columns.has("issue_url")) db.exec("ALTER TABLE hub_tracker_team ADD COLUMN issue_url TEXT NOT NULL DEFAULT ''");
+    // easy-tracker-setup E7: a Hub from before the presets typed every value itself, so it is on 직접 입력.
+    if (!columns.has("preset")) db.exec("ALTER TABLE hub_tracker_team ADD COLUMN preset TEXT NOT NULL DEFAULT 'direct'");
+    if (!columns.has("base_url")) db.exec("ALTER TABLE hub_tracker_team ADD COLUMN base_url TEXT NOT NULL DEFAULT ''");
   }
   #get<T>(sql: string, ...args: Arg[]) {
     const row = this.#db.prepare(sql).get(...args);
@@ -205,22 +234,46 @@ export class TrackerSettings {
   }
 
   team(): TrackerTeam {
-    const row = this.#get<{ server: string; settings: string; token_name: string; issue_url: string; updated_at: number; updated_by: string; name: string }>(
-      "SELECT t.server,t.settings,t.token_name,t.issue_url,t.updated_at,t.updated_by,m.name FROM hub_tracker_team t JOIN hub_members m ON m.id=t.updated_by WHERE t.id=1",
+    const row = this.#get<{ server: string; settings: string; token_name: string; issue_url: string; preset: string; base_url: string; updated_at: number; updated_by: string; name: string }>(
+      "SELECT t.server,t.settings,t.token_name,t.issue_url,t.preset,t.base_url,t.updated_at,t.updated_by,m.name FROM hub_tracker_team t JOIN hub_members m ON m.id=t.updated_by WHERE t.id=1",
     );
-    if (!row) return { server: "", kind: null, settings: [], tokenName: "", issueUrl: "", updatedAt: null, updatedBy: null };
-    return {
+    if (!row) {
+      const direct = { server: "", settings: [], tokenName: "", issueUrl: "" };
+      return { preset: "jira", baseUrl: "", direct, kind: null, ...direct, updatedAt: null, updatedBy: null };
+    }
+    const direct: TrackerDirect = {
       server: row.server,
-      kind: row.server === "" ? null : /^https:\/\//i.test(row.server) ? "url" : "image",
       settings: row.settings === "" ? [] : row.settings.split("\n").map((l) => ({ name: l.slice(0, l.indexOf("=")), value: l.slice(l.indexOf("=") + 1) })),
       tokenName: row.token_name,
       issueUrl: row.issue_url,
-      updatedAt: row.updated_at,
-      updatedBy: { id: row.updated_by, name: row.name },
+    };
+    const saved = { baseUrl: row.base_url, direct, updatedAt: row.updated_at, updatedBy: { id: row.updated_by, name: row.name } };
+    const preset = presetOf(row.preset);
+    if (!preset) return { preset: "direct", ...saved, ...direct, kind: row.server === "" ? null : /^https:\/\//i.test(row.server) ? "url" : "image" };
+    if (row.base_url === "") return { preset: preset.id, ...saved, kind: null, server: "", settings: [], tokenName: preset.tokenName, issueUrl: "" };
+    return {
+      preset: preset.id,
+      ...saved,
+      kind: "image",
+      server: this.#images[preset.id] ?? preset.image,
+      settings: preset.settings(row.base_url),
+      tokenName: preset.tokenName,
+      issueUrl: preset.issueUrl(row.base_url),
     };
   }
-  /** Every project's guide that is set, by project id. */
+  /** Each project's guide the records follow, by project id: made from its key with a preset, as typed with 직접 입력. */
   guides(): Map<string, TrackerGuide> {
+    const preset = presetOf(this.team().preset);
+    if (!preset) return this.directGuides();
+    return new Map(
+      [...this.projectKeys().values()].filter((p) => p.key !== "").map((p) => [p.projectId, { projectId: p.projectId, guide: preset.guide(p.key, p.rules), updatedAt: p.updatedAt }]),
+    );
+  }
+  guide(projectId: string): string | null {
+    return this.guides().get(projectId)?.guide ?? null;
+  }
+  /** Every guide typed into 직접 입력, by project id, whichever tracker is picked. */
+  directGuides(): Map<string, TrackerGuide> {
     return new Map(
       this.#all<{ project_id: string; guide: string; updated_at: number }>("SELECT project_id,guide,updated_at FROM hub_tracker_guides").map((g) => [
         g.project_id,
@@ -228,16 +281,55 @@ export class TrackerSettings {
       ]),
     );
   }
-  guide(projectId: string): string | null {
-    return this.#get<{ guide: string }>("SELECT guide FROM hub_tracker_guides WHERE project_id=?", projectId)?.guide ?? null;
+  /** Every project whose key was ever saved, by project id. */
+  projectKeys(): Map<string, TrackerProject> {
+    return new Map(
+      this.#all<{ project_id: string; project_key: string; rules: string; updated_at: number; updated_by: string; name: string }>(
+        "SELECT p.project_id,p.project_key,p.rules,p.updated_at,p.updated_by,m.name FROM hub_tracker_projects p JOIN hub_members m ON m.id=p.updated_by",
+      ).map((p) => [p.project_id, { projectId: p.project_id, key: p.project_key, rules: p.rules, updatedAt: p.updated_at, updatedBy: { id: p.updated_by, name: p.name } }]),
+    );
+  }
+  /** H2: who may set a project's key: an admin, the project's creator, an owner of a repo in it. */
+  maySetProjectKey(member: Member, projectId: string): boolean {
+    return (
+      member.admin ||
+      !!this.#get("SELECT 1 FROM hub_projects WHERE id=? AND created_by=?", projectId, member.id) ||
+      !!this.#get("SELECT 1 FROM hub_project_repos pr JOIN hub_repo_owners o ON o.repo_id=pr.repo_id WHERE pr.project_id=? AND o.member_id=?", projectId, member.id)
+    );
+  }
+  /**
+   * A project's [저장] (E2): its key and 덧붙일 규칙, checked before anything is written. "" takes the key away: the
+   * project is not recorded. Every save is a `project_saved` event and moves 마지막 저장, also with the same values.
+   */
+  saveProjectKey(member: Member, projectId: string, input: { key: string; rules: string }): TrackerProject {
+    return transaction(this.#db, () => {
+      const project = this.#get<{ creator: string }>("SELECT m.name creator FROM hub_projects p JOIN hub_members m ON m.id=p.created_by WHERE p.id=?", projectId);
+      if (!project) throw new HubError("NOT_FOUND", 404, "프로젝트를 찾을 수 없습니다.");
+      if (!this.maySetProjectKey(member, projectId))
+        throw new HubError("FORBIDDEN", 403, projectKeyEditors(project.creator));
+      const preset = presetOf(this.team().preset);
+      if (!preset) throw new HubError("STATE", 409, "지금은 허브 관리자가 트래커를 직접 입력으로 연결해, 프로젝트 키를 쓰지 않습니다.");
+      const key = preset.projectKey(typeof input.key === "string" ? input.key : "");
+      const rules = (typeof input.rules === "string" ? input.rules : "").replace(/\r\n?/g, "\n").trim();
+      if (rules.length > PRESET_LIMITS.rules) invalid(`덧붙일 규칙은 ${PRESET_LIMITS.rules}자 이하로 적어주세요.`);
+      this.#run(
+        `INSERT INTO hub_tracker_projects(project_id,project_key,rules,updated_by,updated_at) VALUES (?,?,?,?,?)
+         ON CONFLICT(project_id) DO UPDATE SET project_key=excluded.project_key,rules=excluded.rules,updated_by=excluded.updated_by,updated_at=excluded.updated_at`,
+        projectId, key, rules, member.id, this.#now(),
+      );
+      this.#event(member.id, "project_saved", JSON.stringify({ project: projectId, key }));
+      return this.projectKeys().get(projectId)!;
+    });
   }
 
   /**
    * The admin's [저장] (E1): the team fields and every project's guide, all checked before anything is written, in one
-   * transaction. Anyone else is FORBIDDEN (H7, E9). A guide for a project that does not exist is INVALID.
+   * transaction. Anyone else is FORBIDDEN (H7, E9). A guide for a project that does not exist is INVALID. With a preset,
+   * only the address (easy-tracker-setup E1).
    */
-  save(member: Member, input: TrackerInput): { team: TrackerTeam } {
+  save(member: Member, input: TrackerInput | TrackerPresetInput): { team: TrackerTeam } {
     if (!member.admin) throw new HubError("FORBIDDEN", 403, "트래커 설정은 허브 관리자만 바꿀 수 있습니다.");
+    if ("baseUrl" in input) return this.#savePreset(member, input);
     const text = (v: unknown) => (typeof v === "string" ? v : "");
     const server = text(input.server).trim();
     const kind = serverKind(server);
@@ -255,8 +347,8 @@ export class TrackerSettings {
       const before = this.team();
       const now = this.#now();
       this.#run(
-        `INSERT INTO hub_tracker_team(id,server,settings,token_name,issue_url,updated_by,updated_at) VALUES (1,?,?,?,?,?,?)
-         ON CONFLICT(id) DO UPDATE SET server=excluded.server,settings=excluded.settings,token_name=excluded.token_name,issue_url=excluded.issue_url,updated_by=excluded.updated_by,updated_at=excluded.updated_at`,
+        `INSERT INTO hub_tracker_team(id,preset,server,settings,token_name,issue_url,updated_by,updated_at) VALUES (1,'direct',?,?,?,?,?,?)
+         ON CONFLICT(id) DO UPDATE SET preset=excluded.preset,server=excluded.server,settings=excluded.settings,token_name=excluded.token_name,issue_url=excluded.issue_url,updated_by=excluded.updated_by,updated_at=excluded.updated_at`,
         server, settings.map((s) => `${s.name}=${s.value}`).join("\n"), tokenName, issueUrl, member.id, now,
       );
       for (const g of guides) {
@@ -270,7 +362,23 @@ export class TrackerSettings {
           );
       }
       // Which server the records run on is what a later look needs (who changed it, to what); the rest is in the row.
-      this.#event(member.id, "settings_saved", before.server === server ? null : JSON.stringify({ server }));
+      this.#event(member.id, "settings_saved", before.preset === "direct" && before.server === server ? null : JSON.stringify({ preset: "direct", server }));
+      return { team: this.team() };
+    });
+  }
+  /** The admin's [저장] with a preset: what 직접 입력 holds is not touched. */
+  #savePreset(member: Member, input: TrackerPresetInput): { team: TrackerTeam } {
+    const preset = presetOf(input.preset) ?? invalid("트래커를 골라주세요.");
+    const baseUrl = preset.address(typeof input.baseUrl === "string" ? input.baseUrl : "");
+    return transaction(this.#db, () => {
+      const before = this.team();
+      this.#run(
+        `INSERT INTO hub_tracker_team(id,preset,base_url,server,settings,token_name,issue_url,updated_by,updated_at) VALUES (1,?,?,'','','','',?,?)
+         ON CONFLICT(id) DO UPDATE SET preset=excluded.preset,base_url=excluded.base_url,updated_by=excluded.updated_by,updated_at=excluded.updated_at`,
+        preset.id, baseUrl, member.id, this.#now(),
+      );
+      const same = before.updatedAt !== null && before.preset === preset.id && before.baseUrl === baseUrl;
+      this.#event(member.id, "settings_saved", same ? null : JSON.stringify({ preset: preset.id, baseUrl }));
       return { team: this.team() };
     });
   }

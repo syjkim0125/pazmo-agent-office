@@ -12,6 +12,7 @@ import { linkApi } from "./link-api.ts";
 import { checkOfficeCommitOverride, hubOfficeCommit } from "./office-commit.ts";
 import { HubKit, kitSettings } from "./kit.ts";
 import { KitPlanBoard } from "./kit-plan-store.ts";
+import { trackerPresetImages } from "./tracker-presets.ts";
 
 export type RunHubInput =
   | { mode: "lan"; host: string; name?: string; port: number; dataDir?: string }
@@ -84,6 +85,7 @@ export async function startHub(input: RunHubInput, env: NodeJS.ProcessEnv = proc
   const officeCommit = hubOfficeCommit(env);
   // The kit source and pin (hub-story-runs-on-kit D10); a malformed one is refused here, before anything is created.
   const kitConfig = kitSettings(env);
+  const trackerImages = trackerPresetImages(env);
   const installer = input.mode === "proxy" ? { officeCommit } : undefined;
   const dir = join(dataRoot(input.dataDir), "team-hub");
   noSymlinks(dir);
@@ -104,7 +106,7 @@ export async function startHub(input: RunHubInput, env: NodeJS.ProcessEnv = proc
     db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
     const store = new HubStore(db);
     // After HubStore: the board's tables reference the hub's own.
-    const board = new StoryBoard(db);
+    const board = new StoryBoard(db, Date.now, { trackerImages });
     // After the board: a plan's Story is one of the board's.
     const plans = new PlanBoard(db, board);
     kit = new HubKit(db, join(dir, "kit"), kitConfig);

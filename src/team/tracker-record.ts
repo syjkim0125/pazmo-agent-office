@@ -786,7 +786,7 @@ export async function recordTrackerEvent(input: TrackerRecordInput): Promise<Tra
     if (!server) stop("NO_SERVER", "허브에 트래커 MCP 서버가 없습니다.");
     const guide = input.guide?.trim() || null;
     if (input.event.kind !== "whoami" && !guide)
-      stop("NO_GUIDE", "이 프로젝트에 기록 안내 글이 없습니다. 허브 관리자에게 작업 기록 연동 페이지에서 넣어 달라고 하세요.");
+      stop("NO_GUIDE", "이 프로젝트에 기록 안내 글이 없습니다. 작업 기록 연동 페이지에서 Jira 프로젝트 키(직접 입력이면 기록 안내 글)를 넣어야 합니다.");
     token = readTrackerToken(input.tokenFile);
     if (!token) stop("NO_TOKEN", "이 Mac의 Office에 트래커 토큰이 없습니다.");
     verifyControllerBinary(input.claude.binary, input.claude.sha256);

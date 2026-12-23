@@ -372,9 +372,11 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
     });
     const live = (): page.Chrome => ({ ...chrome(), live: true });
     /** tracker-records-kit-plans E1: the 작업 기록 연동 page as the member sees it now. */
-    const trackerPage = (o: { saved?: boolean; error?: string; typed?: trackerPages.TrackerTyped } = {}) => {
+    const trackerPage = (o: Parameters<typeof trackerPages.trackerPage>[3] = {}) => {
       const t = c.board!.tracker;
-      const v = { team: t.team(), guides: t.guides(), projects: c.board!.projects({ member: me }), recordsOn: t.recordsOn(me.id), switchedAt: t.switchedAt(me.id) };
+      const projects = c.board!.projects({ member: me });
+      const mayKey = new Set(projects.filter((p) => t.maySetProjectKey(me, p.id)).map((p) => p.id));
+      const v = { team: t.team(), guides: t.directGuides(), projects, keys: t.projectKeys(), mayKey, recordsOn: t.recordsOn(me.id), switchedAt: t.switchedAt(me.id) };
       return trackerPages.trackerPage(me, s.csrf, v, o, chrome());
     };
     /** A kit plan's page as the viewer sees it now, with the PL's and each executor's Mac (E9). */
@@ -471,7 +473,9 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
           };
           return html(res, 200, storyPages.home(me, s.csrf, work, o, { ...ch, live: true }));
         }
-        if (path === "/tracker") return html(res, 200, trackerPage({ saved: url.searchParams.get("saved") === "1" }));
+        if (path === "/tracker") return html(res, 200, trackerPage({ saved: url.searchParams.get("saved") === "1", project: { saved: url.searchParams.get("saved") ?? undefined } }));
+        // A refused key answers at its form's own address; opened again (a reload, the address bar), it is the page.
+        if (path === "/tracker/project") return redirect(res, "/tracker");
         if (path === "/team") {
           const badges = c.store.macBadges(),
             current = board.currentTasks();
@@ -677,15 +681,30 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
       if (path === "/tracker") {
         const guides: Record<string, string> = {};
         for (const [key, value] of form) if (key.startsWith("guide-")) guides[key.slice("guide-".length)] = value;
-        const typed = { server: f("server"), settings: f("settings"), tokenName: f("tokenName"), issueUrl: f("issueUrl"), guides };
+        // A form from before the choice (a page open while the Hub was updated) names no tracker: it is 직접 입력.
+        const typed = { preset: f("preset") || "direct", baseUrl: f("baseUrl"), server: f("server"), settings: f("settings"), tokenName: f("tokenName"), issueUrl: f("issueUrl"), guides };
         try {
-          board.tracker.save(me, typed);
+          if (typed.preset === "direct") {
+            const { server, settings, tokenName, issueUrl } = typed;
+            board.tracker.save(me, { server, settings, tokenName, issueUrl, guides });
+          } else board.tracker.save(me, { preset: typed.preset, baseUrl: typed.baseUrl });
         } catch (error) {
           // A mistake in what was typed: the page with the reason and the form as typed, never lost.
           if (!(error instanceof HubError && error.code === "INVALID")) throw error;
           return html(res, 400, trackerPage({ error: error.message, typed }));
         }
         return redirect(res, "/tracker?saved=1");
+      }
+      // easy-tracker-setup E2: one project's key and 덧붙일 규칙 (H2: the store refuses who does not hold the project).
+      if (path === "/tracker/project") {
+        const typed = { projectId: f("project"), key: f("key"), rules: f("rules") };
+        try {
+          board.tracker.saveProjectKey(me, typed.projectId, typed);
+        } catch (error) {
+          if (!(error instanceof HubError && error.code === "INVALID")) throw error;
+          return html(res, 400, trackerPage({ project: { error: error.message, typed } }));
+        }
+        return redirect(res, `/tracker?saved=${encodeURIComponent(typed.projectId)}#project-${encodeURIComponent(typed.projectId)}`);
       }
       if (path === "/me/auto-work") {
         const on = f("on");

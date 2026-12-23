@@ -20,4 +20,60 @@ D1. The Hub turns "Jira + address + project key" into the server settings and th
 - To reverse: cheap (choose 직접 입력)
 - Kept true by: tests/hub-tracker.test.mjs
 
+D2. The Hub keeps the picked tracker and its address in `hub_tracker_team` (`preset`, `base_url`) and each project's key and 덧붙일 규칙 with who saved them in `hub_tracker_projects`; a Hub from before is on 직접 입력, a Hub nobody has set starts on Jira without an address; what 직접 입력 holds is neither used nor changed while Jira is picked, and the reverse   Status: proposed
+- Chosen: columns and a table beside the old ones, so changing the tracker back and forth loses nothing
+- Instead of: writing the made server, settings and guides over the typed ones; following a project's typed guide on Jira until it has a key
+- Because: E1, E2, E7, H2
+- You would notice it is wrong if: 직접 입력 opens empty after Jira was tried, or a project without a key records on Jira
+- To reverse: cheap (choose 직접 입력; an older Hub version ignores the new columns)
+- Kept true by: tests/hub-tracker.test.mjs
+
+D3. The Jira address takes only `https://` and Jira's own address (a path in front such as `/jira` stays, the last `/` is dropped); a Jira page's address, http and Jira Cloud (atlassian.net) are refused with the reason. Emptied, nobody records   Status: proposed
+- Chosen: refuse with what to write instead, keeping what was typed
+- Instead of: cutting a pasted page address down silently; taking a Cloud address that a personal token cannot open
+- Because: E1, E9, O1
+- You would notice it is wrong if: [저장] refuses the address your Jira really opens at
+- To reverse: cheap
+- Kept true by: tests/hub-tracker.test.mjs
+
+D4. A project key typed in lower case is stored in capitals (`abc` → `ABC`); anything else that is not a key is refused; an empty key may be saved and stops that project's records; 덧붙일 규칙 is up to 2000 characters; every [저장] moves 마지막 저장, also with the same values, and is a `project_saved` event with the project and key   Status: proposed
+- Chosen: take what clearly means one key
+- Instead of: refusing lower case
+- Because: E2; Jira writes its keys in capitals
+- You would notice it is wrong if: your Jira project's key is refused, or shows as another key
+- To reverse: cheap
+- Kept true by: tests/hub-tracker.test.mjs
+
+D5. 덧붙일 규칙 may change issue types, fields and status names, and never the limits (nothing outside the key's project, nothing deleted, the marker line last): the made guide quotes the rules line by line and puts the limits after them   Status: proposed
+- Chosen: limits last, and said to win
+- Instead of: the rules at the end, as the last word
+- Because: E9; people other than the admin write the rules, and they run with another member's Jira token
+- You would notice it is wrong if: a rule that names another Jira project makes an issue there
+- To reverse: cheap
+- Kept true by: tests/hub-tracker.test.mjs (the text only; what a run really does is not checked by it)
+
+D6. In Jira 시작일 goes to the first date field named Target start, Start date, Actual start or 시작일, and 끝난 날 to Target end, End date, Actual end, 종료일 or 완료일, never to Due date; work is logged as started at 09:00 Korean time on the day it ended   Status: proposed
+- Chosen: a fixed order of names, each looked up in that Jira; 덧붙일 규칙 can name another field
+- Instead of: asking each team for field numbers; using the due date when there is no end date
+- Because: E6
+- You would notice it is wrong if: the dates land in a field your team does not look at, or stay empty though a field exists
+- To reverse: cheap for new records; dates already written stay in Jira
+- Kept true by: nothing
+
+D7. The plan screen's reason for a project without a guide now ends "작업 기록 연동 페이지에서 Jira 프로젝트 키(직접 입력이면 기록 안내 글)를 넣어야 합니다." instead of sending the person to the admin   Status: proposed
+- Chosen: name what is missing, since the project's own people can put the key in
+- Instead of: keeping "허브 관리자에게 … 넣어 달라고 하세요"
+- Because: E2, H2
+- You would notice it is wrong if: the line names a field the page does not show
+- To reverse: cheap
+- Kept true by: tests/tracker-record.test.mjs
+
+D8. `PAZMO_HUB_TRACKER_JIRA_IMAGE` on the Hub puts another image, pinned by digest, behind the Jira choice, for QA only; a malformed value stops the Hub at start and the page does not show that it is set   Status: proposed
+- Chosen: one environment variable, unset on the company Hub
+- Instead of: a hidden field on the page; a test-only build
+- Because: QA of E6 and E11 must not reach a real Jira
+- You would notice it is wrong if: the Hub's environment has this variable outside QA
+- To reverse: cheap
+- Kept true by: tests/hub-tracker.test.mjs
+
 ## Flags
