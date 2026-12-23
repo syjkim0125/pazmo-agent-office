@@ -17,6 +17,8 @@ set -u
 #   $T/records.mjs with this Mac's claude, the claude test token (QA_CLAUDE_TOKEN_FILE, default
 #   ~/.pazmo-probe/claude-token; never printed) and the QA VM's docker; it also sends each Mac's heartbeat. The kit
 #   turns and merges are played through the link API (no kit session, no GitHub).
+#   QA_VM=0: without the QA VM, its docker and any claude: E1, the Unchanged list, quality: a11y-scan and states only (no
+#   tracker, no record lanes, no D37; the test Macs' heartbeats still come).
 #   --serve: the Hub with the test data and the record lanes, behind a sign-in proxy as the admin, until stopped.
 #   E2, E6 (the Mac): test homes with the install line's Mac command and guide, the Office container a stand-in running
 #   this branch's Office code (see "test Macs" below); E2's Mac claude is this Mac's claude in the test home on the claude
@@ -66,11 +68,13 @@ cleanup() {
 trap cleanup EXIT
 export PATH="$HOME/.nvm/versions/node/v24.19.0/bin:/opt/homebrew/opt/node@24/bin:$PATH"
 MODE="${1:-}"
+VM="${QA_VM:-1}"
+if [ "$VM" = 0 ]; then QA_D37=0; export QA_EXAMPLES=E1; fi
 KIT_SOURCE="${QA_KIT_SOURCE:-$HOME/.claude/plugins/marketplaces/pazmo-story-to-dev}"
 git -C "$KIT_SOURCE" rev-parse --verify -q HEAD >/dev/null \
   || { echo "Not run: set QA_KIT_SOURCE to a local git copy of the public kit (never the network)"; exit 2; }
 CLAUDE_TOKEN_FILE="${QA_CLAUDE_TOKEN_FILE:-$HOME/.pazmo-probe/claude-token}"
-[ -s "$CLAUDE_TOKEN_FILE" ] || { echo "Not run: no claude test token file ($CLAUDE_TOKEN_FILE)"; exit 2; }
+[ "$VM" = 0 ] || [ -s "$CLAUDE_TOKEN_FILE" ] || { echo "Not run: no claude test token file ($CLAUDE_TOKEN_FILE)"; exit 2; }
 CLAUDE_BIN=$(command -v claude) || { echo "Not run: no claude on PATH"; exit 2; }
 CLAUDE_BIN=$(node -e 'console.log(require("fs").realpathSync(process.argv[1]))' "$CLAUDE_BIN") || exit 2
 free_port() { node -e 'const s=require("net").createServer();s.listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})'; }
@@ -80,15 +84,18 @@ kgit() { git -C "$1" -c user.name="QA" -c user.email="qa@example.test" -c commit
 mkdir -p "$T/hub" "$T/state" "$T/state/tokens" "$T/docker" && chmod 700 "$T/hub" "$T/state" "$T/state/tokens" "$T/docker" || exit 2
 
 # ---- The tracker on the QA VM: the fake tracker MCP image (pinned by digest through a throwaway registry) and its store.
+if [ "$VM" != 0 ]; then
 if ! colima status pazmo-probe >/dev/null 2>&1; then
   colima start pazmo-probe >"$T/colima.log" 2>&1 || { echo "FAIL setup: the QA VM pazmo-probe did not start"; tail -5 "$T/colima.log"; exit 2; }
   VM_STARTED=1
+fi
 fi
 RUN="qa-trk-$(node -e 'console.log(require("crypto").randomBytes(4).toString("hex"))')"
 QNAME="pazmo-qa-trk${RUN#qa-trk-}"
 REG_PORT=$((20000 + RANDOM % 9000))
 STORE_PORT=$((30000 + RANDOM % 9000))
 REF=""
+if [ "$VM" != 0 ]; then
 dk image inspect registry:2.8.3 >/dev/null 2>&1 || { echo "Not run: the QA VM has no registry:2.8.3 image (never pulled here)"; exit 2; }
 dk build -q -t "localhost:$REG_PORT/qa-fake-tracker:$RUN" tests/fixtures/fake-tracker-mcp >"$T/build.log" 2>&1 \
   || { echo "FAIL setup: the fake tracker image did not build"; tail -5 "$T/build.log"; exit 2; }
@@ -98,12 +105,14 @@ for _ in $(seq 1 30); do dk push -q "localhost:$REG_PORT/qa-fake-tracker:$RUN" >
 REF=$(dk image inspect --format '{{index .RepoDigests 0}}' "localhost:$REG_PORT/qa-fake-tracker:$RUN" 2>/dev/null)
 case "$REF" in *@sha256:*) ;; *) echo "FAIL setup: the fake tracker image has no digest"; tail -3 "$T/push.log"; exit 2 ;; esac
 GW=$(dk network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}') || exit 2
+fi
 USERS=""
 for w in pl a a2 c d wrong; do
   node -e 'require("fs").writeFileSync(process.argv[1], require("crypto").randomBytes(24).toString("base64url"), { mode: 0o600 })' "$T/state/tokens/$w" || exit 2
   # "wrong" (E2's token the tracker does not take) is not one of the tracker's users.
   [ "$w" = wrong ] || USERS="${USERS:+$USERS,}qa-$w=sha256:$(shasum -a 256 <"$T/state/tokens/$w" | cut -d' ' -f1)"
 done
+if [ "$VM" != 0 ]; then
 dk run -d --name "$RUN-store" -u 0 -p "$GW:$STORE_PORT:7777" --pull never -e FAKE_TRACKER_HOST=0.0.0.0 -e FAKE_TRACKER_PORT=7777 \
   -e FAKE_TRACKER_USERS="$USERS" -e FAKE_TRACKER_PREFIX=EEVEE -e FAKE_TRACKER_SEED=EEVEE-77 -e FAKE_TRACKER_STATE=/tmp/state.json \
   -e FAKE_TRACKER_CALLS=/tmp/calls.jsonl "$REF" serve >/dev/null || { echo "FAIL setup: the tracker store did not start"; exit 2; }
@@ -111,6 +120,11 @@ for _ in $(seq 1 20); do dk logs "$RUN-store" 2>/dev/null | grep -q listening &&
 cat >"$T/state/tracker.json" <<EOF
 {"ref":"$REF","store":"$RUN-store","storeUrl":"http://$GW:$STORE_PORT","dockerConfig":"$T/docker","dockerSock":"$PROBE_SOCK"}
 EOF
+else
+  # A server the Hub can keep and nobody can start; RUN empty: nothing on the VM to remove.
+  RUN=""
+  printf '{"ref":"ghcr.io/qa-team/tracker-mcp@sha256:%064d","store":"","storeUrl":"http://tracker.example.com","dockerConfig":"%s","dockerSock":null}\n' 0 "$T/docker" >"$T/state/tracker.json"
+fi
 
 # ---- D37: the stand-in Office container on the QA VM (see the top). Its secrets folder gets the company certificate as
 # the Office's ca-bundle.pem (what prepareContainerCa leaves there); the tracker token is made in it by the check.
@@ -290,11 +304,19 @@ try {
   if (args[1] === "tracker") {
     const { trackerSwitch, TRACKER_SWITCH_ACTIONS } = await import(join(root, "src/team/tracker-switch.ts"));
     const action = args[2];
-    if (!TRACKER_SWITCH_ACTIONS.includes(action ?? "")) throw new OfficeError("ARGUMENT", "container tracker needs an action: on, off, status or guide.");
+    if (!TRACKER_SWITCH_ACTIONS.includes(action ?? "")) throw new OfficeError("ARGUMENT", "container tracker needs an action: on, off, status, guide or setup.");
     const rest = args.slice(3);
     if (!(rest.length === 0 || (rest.length === 2 && rest[0] === "--project" && action === "guide")))
       throw new OfficeError("ARGUMENT", "container tracker takes only --project, and only with guide.");
-    const lines = await trackerSwitch(action, rest.length ? { project: rest[1] } : {}, { link: () => file, client: (f) => macClient(f, hub(HUB_MAC_PROTOCOL)) });
+    // As the Office's own `container tracker` gives them (src/cli/container-setup.ts): `setup` is what tracker on --check asks.
+    const { readTrackerToken } = await import(join(root, "src/team/tracker-record.ts"));
+    const { tokenAgreed } = await import(join(root, "src/team/tracker-token.ts"));
+    const tokenFile = join(cfg.office, "tracker-token");
+    const client = (f) => macClient(f, hub(HUB_MAC_PROTOCOL));
+    const lines = await trackerSwitch(action, rest.length ? { project: rest[1] } : {}, {
+      link: () => file, client, tokenInPlace: () => readTrackerToken(tokenFile) !== null,
+      tokenAgreed: (f) => tokenAgreed({ root: cfg.office, tokenFile, file: f, client: client(f) }),
+    });
     for (const l of lines) { out(l); log(`printed: ${l}`); }
     process.exit(0);
   }
@@ -375,6 +397,7 @@ const [root, via, stateDir, claudeBin, claudeTokenFile] = process.argv.slice(2);
 const c = await import(join(root, "scripts/qa-hub-client.mjs"));
 const { createTrackerLane, TRACKER_MODEL } = await import(join(root, "src/team/tracker-lane.ts"));
 const { recordTrackerEvent } = await import(join(root, "src/team/tracker-record.ts"));
+const { agreeTo, agreedAddress } = await import(join(root, "src/team/tracker-address.ts"));
 const { planLink } = await import(join(root, "src/team/plan-link.ts"));
 const { runCommand } = await import(join(root, "src/runners/command.ts"));
 const t = c.hubTarget({ hub: "https://hub.example.test", via });
@@ -395,7 +418,7 @@ const docker = {
   client: { command: "/opt/homebrew/bin/docker", args: dockerArgs },
 };
 const sha256 = createHash("sha256").update(readFileSync(claudeBin)).digest("hex");
-const claudeEnv = { CLAUDE_CODE_OAUTH_TOKEN: readFileSync(claudeTokenFile, "utf8").trim() };
+const claudeEnv = { CLAUDE_CODE_OAUTH_TOKEN: X.dockerSock ? readFileSync(claudeTokenFile, "utf8").trim() : "" };
 const ca = join(process.env.HOME, ".pazmo-probe/corp-ca.pem");
 if (existsSync(ca)) claudeEnv.NODE_EXTRA_CA_CERTS = ca;
 // Which of the member's links the lane asks through (any of them: the records are the member's).
@@ -403,15 +426,23 @@ if (existsSync(ca)) claudeEnv.NODE_EXTRA_CA_CERTS = ca;
 // E9 restarts it (kill -9 of it and its children; the loop in the run script starts it again).
 const HOLDERS = Object.fromEntries(Object.keys(S.m).map((w) => [w, randomBytes(16).toString("hex")]));
 writeFileSync(join(stateDir, "lanes.pid"), String(process.pid));
+// The member's token was given for the Hub's tracker, as tracker login keeps it beside the token (easy-tracker-setup E12):
+// for the first server the Hub hands out, and for no later one.
+const given = (tokenFile, server) => {
+  if (!existsSync(tokenFile)) return;
+  const token = readFileSync(tokenFile, "utf8").trim();
+  if (agreedAddress(tokenFile, token) === null) agreeTo(tokenFile, token, server);
+};
 const LINK = { pl: "app-be", a: "rec-e", a2: "rec-a", b: "rec-b", c: "rec-c" };
-const lanes = Object.entries(LINK).map(([w, repo]) => {
+// Without the QA VM (QA_VM=0) nothing can record: only the heartbeats.
+const lanes = Object.entries(X.dockerSock ? LINK : {}).map(([w, repo]) => {
   const M = S.m[w];
   const link = planLink({ hub: "https://hub.example.test", caPem: null, fingerprint: null, token: M.links[repo], memberId: M.id, memberName: M.name, repoId: S.repos[repo] }, call, HOLDERS[w]);
   return createTrackerLane({
     link: () => link,
     claude: async () => ({ binary: claudeBin, sha256, model: TRACKER_MODEL }),
     canStart: () => true,
-    record: (input) => recordTrackerEvent({ ...input, docker }),
+    record: (input) => { given(input.tokenFile, input.server); return recordTrackerEvent({ ...input, docker }); },
     tokenFile: join(stateDir, "tokens", w),
     claudeMode: { mode: "fixture", env: claudeEnv },
     log: (line) => out(`[${w}] ${line}`),
