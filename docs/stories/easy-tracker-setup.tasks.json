@@ -60,7 +60,8 @@
       "design": "New src/hub/tracker-presets.ts holds what the product knows of Jira as data (image ghcr.io/sooperset/mcp-atlassian@sha256:e8e3f1be949fca69f41727fda254fe6ec62ff0793987b0a31af93be00a255e23 = 0.24.10, token name JIRA_PERSONAL_TOKEN, JIRA_URL, ENABLED_TOOLS without any delete tool but with the read tools that find issue types, create fields, link types, transitions and projects, issue address <base>/browse/{key}, token page address, the composed guide). The Hub stores preset and base address and derives server, settings, tokenName and issueUrl from them, and composes the guide from key + 덧붙일 규칙, so the shapes an Office receives (TrackerOfficeSettings, KitRecordLease) do not change and an older Office records as it does now. A Hub from before opens as 직접 입력 with every value kept; the raw guides stay stored when the preset changes. Who may change a key: admin, project creator, owner of a repo in the project, checked in the store, not only the page. The page has no script today: keep that (radio + CSS :has). A QA-only environment variable on the Hub may replace the preset's image, so that QA can put the fake tracker behind it. Composed guide: Story and Task, linked with Issue split (inward_issue_key = the Story, outward_issue_key = the Task) or Relates when Jira has no such link; children of the Story = issues linked that way; field and status names looked up in that Jira; missing date fields skipped; nothing outside the key's project except the existing issue a plan is attached to; marker line last.",
       "status": "passed",
       "commits": [
-        "f304ec2"
+        "f304ec2",
+        "b9dd341"
       ],
       "note": null
     },
@@ -74,7 +75,8 @@
       "design": "The fake tracker MCP server (tests/fixtures/fake-tracker-mcp) gets a Jira mode with the preset's tool names (issue types, create fields, link types, issue links, transitions, worklog, assign, get_user_profile me, search by JQL text), with settings to leave out Issue split or the date fields. Prove the composed guide with it; where a model run is needed use the test token docs/qa.md names, on local docker other than the pazmo-office profile. A record whose answer names an issue outside the key's project (and not the plan's existing issue) must not count as done.",
       "status": "passed",
       "commits": [
-        "56a44ac"
+        "56a44ac",
+        "b9dd341"
       ],
       "note": null
     },
@@ -103,7 +105,8 @@
       "design": "src/hub/installer.ts (MAC_COMMAND and the install line). One function serves both: in a terminal, tracker on looks whether Claude Code's user settings (~/.claude.json mcpServers) hold a Jira at the hub's address (read as plugin_guide reads Claude's files, no node on the Mac), asks, then uses the token on stdin to container tracker-login. Before the yes only the address and whether there is a token are taken out of the file. A ${...} value counts as no token. Without a terminal tracker on stays as it is; an explicit option (for E5, after the person said yes in Claude) uses the Claude Code connection. The install's record (install-status) says done before the question, and an answer, a refusal or Ctrl-C at the question never makes the install a failure. Token page: <base>/secure/ViewProfile.jspa?selectedTab=com.atlassian.pats.pats-plugin:jira-user-personal-access-tokens. 직접 입력 trackers get the question with 트래커 in place of Jira and no page opened.",
       "status": "passed",
       "commits": [
-        "32c305c"
+        "32c305c",
+        "b9dd341"
       ],
       "note": null
     },
