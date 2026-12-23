@@ -116,8 +116,10 @@
         "Unchanged"
       ],
       "design": "A Mac command and /api/mac route that save a project's key as this Mac's member (same store rule as the page), skills/pazmo-hub-upload/SKILL.md, the plugin's skill text, src/hub/install-prompt.ts with docs/INSTALL-WITH-CLAUDE.md (same words, compared by a test), docs/STATUS.md. No real company name or address anywhere.",
-      "status": "todo",
-      "commits": [],
+      "status": "built",
+      "commits": [
+        "fd36076"
+      ],
       "note": null
     }
   ]

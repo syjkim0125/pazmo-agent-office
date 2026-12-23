@@ -165,3 +165,7 @@ D19. `tracker guide` says of a project without a guide "작업 기록 연동 페
 - Kept true by: tests/tracker-switch.test.mjs
 
 ## Flags
+
+F1. With Jira picked but no address yet, `tracker status` and `tracker on` on a Mac still say "트래커 MCP 서버가 비어 있어…", while the page says "Jira 주소가 비어 있어…"   Status: open
+- Options: (a) leave it, since the plan keeps `tracker status` Unchanged and the install prompt looks for those words; (b) change the sentence, the prompt and its test together
+- Blocks: nothing (for the final review)
