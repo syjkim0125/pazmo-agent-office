@@ -76,4 +76,20 @@ D8. `PAZMO_HUB_TRACKER_JIRA_IMAGE` on the Hub puts another image, pinned by dige
 - To reverse: cheap
 - Kept true by: tests/hub-tracker.test.mjs
 
+D9. With Jira a record cannot leave the project's key: the Hub gives the Office's Jira server the key as its limit (`JIRA_PROJECTS_FILTER`), and a record that still names an issue outside it is failed, not done, with "프로젝트 ABC 밖의 이슈(XYZ-3)에 남겨 기록한 것으로 치지 않습니다. …" and tried again. The one exception is the plan's existing issue, whose project is open to the plan's start and end records only   Status: proposed
+- Chosen: both on the Hub, in the shapes an Office already takes, so older Offices are held to it too
+- Instead of: the guide's words alone; a check in the Office
+- Because: E9, D1, D5
+- You would notice it is wrong if: a plan attached to an issue that has since moved to another Jira project fails under its old number (attach it by its current one); or an issue shows up in another project
+- To reverse: cheap
+- Kept true by: tests/hub-kit-records.test.mjs, tests/fake-tracker-mcp.test.mjs
+
+D10. When a project's key is changed while a plan runs, that plan's remaining records stay in the Jira project its Tasks were made in; a start record that failed is tried again with the new key, and a plan started later uses the new key. An emptied key stops the running plan's records as well   Status: proposed
+- Chosen: read the project off the Task the record is for; nothing new is stored
+- Instead of: following the new key at once (the plan's own Tasks would then count as outside it, and every record of it would fail)
+- Because: E2, E9
+- You would notice it is wrong if: after changing the key you expect a running plan's issues to move
+- To reverse: cheap
+- Kept true by: tests/hub-kit-records.test.mjs
+
 ## Flags

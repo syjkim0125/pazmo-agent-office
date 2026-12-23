@@ -30,6 +30,10 @@ export type TrackerPreset = {
   projectKey(raw: string): string;
   /** The project's 기록 안내 글, from its key and its 덧붙일 규칙. */
   guide(key: string, rules: string): string;
+  /** The project an issue key is in, or null when the key does not say. */
+  projectOf(issueKey: string): string | null;
+  /** The server setting that keeps a record's run inside these projects, whatever its guide says (E9). */
+  within(projects: string[]): { name: string; value: string };
 };
 
 export const PRESET_LIMITS = { address: 300, projectKey: 50, rules: 2000 };
@@ -116,21 +120,23 @@ ${rules.replace(/<(?=\/?guide)/gi, "‹").split("\n").map((l) => `> ${l}`.trimEn
   return `이 프로젝트의 일은 Jira 프로젝트 ${key}에 기록합니다. 유형, 칸, 상태의 이름은 Jira마다 다르니 아래 도구로 찾아서 씁니다.
 
 이슈
-- 기획은 Story, 레포 몫은 Task입니다. jira_get_project_issue_types로 ${key}의 유형을 보고 Story(또는 스토리), Task(또는 작업) 유형으로 만듭니다. Task를 하위 작업(Sub-task)으로 만들지 않습니다.
+- 기획은 Story, 레포 몫은 Task입니다. jira_get_project_issue_types로 ${key}의 유형을 보고 Story(또는 스토리), Task(또는 작업) 유형으로 만듭니다. Task를 하위 작업(Sub-task)으로 만들지 않습니다. 유형이 하나도 나오지 않으면 프로젝트가 없거나 볼 권한이 없는 것입니다.
 - 만들기 전에 jira_search로 표식 줄을 찾습니다. JQL: project = "${key}" AND description ~ "\\"<표식 줄>\\"". 찾은 이슈는 jira_get_issue로 읽어 설명의 마지막 줄이 그 표식인지 봅니다. 레포 몫의 Task도 이렇게 찾고, 있으면 새로 만들지 않고 그것을 씁니다.
 - jira_get_create_fields에서 꼭 넣어야 하는데 값을 알 수 없는 칸이 있으면 만들지 말고, 그 칸 이름을 실패한 이유로 답합니다.
 
 Story와 Task 잇기
 - jira_get_link_types에 Issue split이 있으면 그 링크로, 없으면 Relates 링크로 잇습니다. jira_create_issue_link에 inward_issue_key는 Story(기존 이슈에 붙인 기획이면 그 이슈), outward_issue_key는 Task입니다.
-- Story 아래의 Task(children)는 이 링크로 이어진 이슈입니다. jira_get_issue의 fields에 issuelinks를 넣어 보고, 이어진 이슈를 하나씩 읽습니다.
+- Story 아래의 Task(children)는 이 링크로 이어진 이슈입니다. jira_get_issue의 fields에 "summary,description,status,issuelinks"를 넣어 보고(issuelinks는 적어야만 나옵니다), 이어진 이슈를 하나씩 읽습니다.
 - 이미 이어져 있으면 다시 잇지 않습니다. Task는 있는데 이어져 있지 않으면 링크만 만듭니다.
 
 값
 - 담당: jira_get_user_profile에 "me"를 넣어 토큰 주인을 알아낸 뒤 jira_assign_issue로 맡깁니다.
 - 시작일: 이름이 Target start, Start date, Actual start, 시작일인 날짜 칸 가운데 먼저 있는 것.
 - 끝난 날: 이름이 Target end, End date, Actual end, 종료일, 완료일인 날짜 칸 가운데 먼저 있는 것. 기한(Due date)에는 넣지 않습니다.
-- 칸 번호는 jira_search_fields와 jira_get_create_fields로 찾습니다. 날짜는 다른 값과 따로 jira_update_issue로 넣습니다. 칸이 없거나 그 이슈에 넣을 수 없는 칸이면 그 값만 비우고 skipped에 적은 뒤 나머지를 계속합니다.
+- 칸 번호는 jira_search_fields와 jira_get_create_fields로 찾습니다. jira_search_fields는 비슷하기만 한 칸도 돌려주니 이름이 위와 같은 칸만 씁니다. 날짜는 다른 값과 따로 jira_update_issue로 넣습니다. 칸이 없거나 그 이슈에 넣을 수 없는 칸이면 그 값만 비우고 skipped에 적은 뒤 나머지를 계속합니다.
 - 예상 시간: timetracking의 originalEstimate. 넣을 수 없으면 비우고 skipped에 적습니다.
+- jira_update_issue는 넣지 못해도 오류를 내지 않습니다. 답의 operations_failed가 비었는지 봅니다.
+- skipped에는 사람이 읽을 한국어로 어떤 값을 왜 비웠는지 적습니다. 예: "시작일: 이 Jira에 시작일 칸이 없음".
 - 작업 시간: jira_get_worklog로 같은 댓글의 기록이 있는지 본 뒤 jira_add_worklog로 남깁니다. started는 그날의 09:00(예: 2026-01-02T09:00:00.000+0900)입니다.
 
 상태
@@ -163,6 +169,10 @@ export const TRACKER_PRESETS: Record<TrackerPresetId, TrackerPreset> = {
     address: jiraAddress,
     projectKey: jiraProjectKey,
     guide: jiraGuide,
+    projectOf: (issueKey) => /^([A-Za-z][A-Za-z0-9_]+)-\d+$/.exec(issueKey.trim())?.[1].toUpperCase() ?? null,
+    // mcp-atlassian looks up every issue and project a tool names and refuses one outside these, reads and writes alike;
+    // a search only finds issues in them, and links to others are left out of what an issue shows.
+    within: (projects) => ({ name: "JIRA_PROJECTS_FILTER", value: projects.join(",") }),
   },
 };
 

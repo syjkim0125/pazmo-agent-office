@@ -23,6 +23,26 @@
 //   FAKE_TRACKER_UNREACHABLE=1    every tools/call fails as if the tracker did not answer (E8)
 //   FAKE_TRACKER_UNREACHABLE_FILE while this file exists, the same
 //
+// Jira mode (easy-tracker-setup T2, jira.mjs): the tools, arguments and answers of mcp-atlassian 0.24.10 on a Jira Data
+// Center, for the Hub's Jira preset. It is on by itself when ENABLED_TOOLS names jira_ tools, as the preset's settings
+// do, or with FAKE_TRACKER_MODE=jira. The preset's own settings are read as the real server reads them:
+//   JIRA_URL, JIRA_PERSONAL_TOKEN (the presented token, unless FAKE_TRACKER_AUTH_VAR names another),
+//   ENABLED_TOOLS                 only these tools (default all 18 of jira-tools.json); TOOLSETS is ignored
+//   JIRA_PROJECTS_FILTER          refuses every issue and project outside these keys
+// FAKE_TRACKER_USERS, _PREFIX, _PROJECTS (`KEY` or `KEY=Name`), _SEED, _STATE, _CALLS, _UNREACHABLE(_FILE) and _STORE
+// mean the same; one state file holds one mode. More for this mode:
+//   FAKE_JIRA_WITHOUT             what this Jira lacks, comma separated: `issue-split` (the link type), `dates` (the
+//                                 fields Target start and Target end), `dates-screen` (they exist, but the project's
+//                                 screens do not have them: a write is refused), `estimate` (no time tracking on them)
+//   FAKE_JIRA_TYPES               issue type names (default Epic,Story,Task,Bug,Sub-task), e.g. 에픽,스토리,작업,하위 작업
+//   FAKE_JIRA_STATUSES            `Name=new|indeterminate|done`, in order; the first `done` is reached from a status in
+//                                 progress only, the others are cancels
+//   FAKE_JIRA_RESOLUTION=required the step to done needs a resolution
+//   FAKE_JIRA_REQUIRED=1          a create needs the field Team, which nobody told the recording run about
+// The Hub sends an Office only the preset's settings, so these belong to the image: a Dockerfile of
+//   FROM fake-tracker-mcp / ENV FAKE_TRACKER_USERS=... FAKE_TRACKER_STORE=http://host.docker.internal:<port>
+// (with the rest on the store process), or `image.env` for tests/fixtures/fake-docker-tracker.mjs.
+//
 // A container started with `--rm` and no volume loses its files. For that case one process keeps the state instead:
 //   node server.mjs serve          (FAKE_TRACKER_HOST default 127.0.0.1, FAKE_TRACKER_PORT default 0 = any free port;
 //                                   prints {"listening":<port>} on stdout; reads the settings above itself)
@@ -31,11 +51,13 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { FakeJira, JIRA_TOOLS, callJiraTool } from "./jira.mjs";
 
 const env = process.env;
 const list = (raw) => (raw ?? "").split(",").map((s) => s.trim()).filter(Boolean);
 const sha256 = (s) => createHash("sha256").update(s, "utf8").digest("hex");
 
+const JIRA = env.FAKE_TRACKER_MODE === "jira" || (!env.FAKE_TRACKER_MODE && list(env.ENABLED_TOOLS).some((n) => n.startsWith("jira_")));
 const PREFIX = (env.FAKE_TRACKER_PREFIX || "ABC").trim();
 const PROJECTS = new Set([PREFIX, ...list(env.FAKE_TRACKER_PROJECTS)]);
 const STATUSES = list(env.FAKE_TRACKER_STATUSES ?? "할 일,진행 중,완료");
@@ -73,6 +95,9 @@ function load() {
 }
 function save(state) {
   memory = state;
+  write(state);
+}
+function write(state) {
   if (!env.FAKE_TRACKER_STATE) return;
   const tmp = `${env.FAKE_TRACKER_STATE}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify(state, null, 2) + "\n");
@@ -290,6 +315,38 @@ function userOf(token) {
 const result = (value) => ({ content: [{ type: "text", text: JSON.stringify(value, null, 2) }] });
 const toolError = (message) => ({ content: [{ type: "text", text: message }], isError: true });
 
+// ---- Jira mode ----
+
+const jiraTools = JIRA_TOOLS.filter((t) => !env.ENABLED_TOOLS || list(env.ENABLED_TOOLS).includes(t.name));
+/** mcp-atlassian answers with the text, and the same text as structured content. */
+const jiraResult = ({ text, isError }) => ({ content: [{ type: "text", text }], ...(isError ? { isError } : { structuredContent: { result: text } }) });
+let jira = null;
+let jiraMemory = null;
+/** A tools/call in Jira mode; `server`: the JIRA_URL and JIRA_PROJECTS_FILTER of the server the call came to. */
+function callJira(tool, args, token, server) {
+  if (!JIRA_TOOLS.some((t) => t.name === tool)) return jiraResult({ text: `Unknown tool: ${tool}`, isError: true });
+  jira ??= new FakeJira({
+    env,
+    users: USERS,
+    load: () => (env.FAKE_TRACKER_STATE && existsSync(env.FAKE_TRACKER_STATE) ? JSON.parse(readFileSync(env.FAKE_TRACKER_STATE, "utf8")) : jiraMemory && structuredClone(jiraMemory)),
+    save: (state) => {
+      jiraMemory = state;
+      write(state);
+    },
+  });
+  if (server.url) jira.base = server.url.replace(/\/+$/, "");
+  const user = userOf(token);
+  const out = callJiraTool(jira, tool, args ?? {}, { who: user, down: unreachable(), filter: server.filter ?? "" });
+  log({ tool, arguments: args ?? {}, user, isError: out.isError, result: out.isError ? out.text : JSON.parse(out.text) }, token);
+  return jiraResult(out);
+}
+
+function log(entry, token) {
+  if (!env.FAKE_TRACKER_CALLS) return;
+  const line = JSON.stringify({ at: new Date().toISOString(), ...entry });
+  appendFileSync(env.FAKE_TRACKER_CALLS, (token ? line.split(token).join("[token]") : line) + "\n");
+}
+
 /** A tools/call as the tracker answers it, written to the calls file. Unknown tools give null (a protocol error). */
 function call(tool, args, token) {
   if (!TOOLS.some((t) => t.name === tool)) return null;
@@ -304,10 +361,7 @@ function call(tool, args, token) {
       if (!(e instanceof ToolError)) throw e;
       out = toolError(e.message);
     }
-  if (env.FAKE_TRACKER_CALLS) {
-    const line = JSON.stringify({ at: new Date().toISOString(), tool, arguments: args ?? {}, user, isError: !!out.isError, result: out.isError ? out.content[0].text : JSON.parse(out.content[0].text) });
-    appendFileSync(env.FAKE_TRACKER_CALLS, (token ? line.split(token).join("[token]") : line) + "\n");
-  }
+  log({ tool, arguments: args ?? {}, user, isError: !!out.isError, result: out.isError ? out.content[0].text : JSON.parse(out.content[0].text) }, token);
   return out;
 }
 
@@ -323,8 +377,8 @@ function serve() {
       try {
         if (req.method !== "POST" || req.url !== "/call") [status, out] = [404, { error: "not found" }];
         else {
-          const { tool, arguments: args, token } = JSON.parse(body);
-          out = call(tool, args, token) ?? (status = 404, { error: `unknown tool ${tool}` });
+          const { tool, arguments: args, token, jira: server } = JSON.parse(body);
+          out = server ? callJira(tool, args, token, server) : call(tool, args, token) ?? (status = 404, { error: `unknown tool ${tool}` });
         }
       } catch (e) {
         [status, out] = [500, { error: String(e?.message ?? e) }];
@@ -341,14 +395,14 @@ function serve() {
   process.on("SIGINT", stop);
 }
 
-async function callStore(tool, args, token) {
-  if (!TOOLS.some((t) => t.name === tool)) return null;
+async function callStore(tool, args, token, server) {
+  if (!server && !TOOLS.some((t) => t.name === tool)) return null;
   if (unreachable()) return toolError("Tracker unreachable: connect ETIMEDOUT (the tracker did not answer). Try again later.");
   try {
     const res = await fetch(new URL("/call", env.FAKE_TRACKER_STORE), {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ tool, arguments: args, token }),
+      body: JSON.stringify({ tool, arguments: args, token, jira: server }),
       signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) return toolError(`Tracker unreachable: HTTP ${res.status}. Try again later.`);
@@ -372,12 +426,14 @@ async function handle(m) {
     case "ping":
       return send({ id, result: {} });
     case "tools/list":
-      return send({ id, result: { tools: TOOLS } });
+      return send({ id, result: { tools: JIRA ? jiraTools : TOOLS } });
     case "tools/call": {
-      const token = env[env.FAKE_TRACKER_AUTH_VAR || "TRACKER_TOKEN"] ?? "";
+      const token = env[env.FAKE_TRACKER_AUTH_VAR || (JIRA ? "JIRA_PERSONAL_TOKEN" : "TRACKER_TOKEN")] ?? "";
       const name = params?.name;
       const args = params?.arguments ?? {};
-      const out = env.FAKE_TRACKER_STORE ? await callStore(name, args, token) : call(name, args, token);
+      const server = JIRA ? { url: env.JIRA_URL, filter: env.JIRA_PROJECTS_FILTER } : undefined;
+      if (JIRA && !jiraTools.some((t) => t.name === name)) return send({ id, result: jiraResult({ text: `Unknown tool: ${name}`, isError: true }) });
+      const out = env.FAKE_TRACKER_STORE ? await callStore(name, args, token, server) : JIRA ? callJira(name, args, token, server) : call(name, args, token);
       if (!out) return send({ id, error: { code: -32602, message: `Unknown tool: ${name}` } });
       return send({ id, result: out });
     }

@@ -4,7 +4,8 @@
 // the way docker would start its container: with only the variables `-e NAME` forwards from this client's environment,
 // `-e NAME=value` and the `--env-file` lines (and PATH). Settings of the double itself (from its environment):
 //   FAKE_DOCKER_DIR   a folder: `argv.jsonl` gets every invocation's arguments, `containers/` the running containers,
-//                     `images` the images present (one per line), `pulled` the images pulled
+//                     `images` the images present (one per line), `pulled` the images pulled,
+//                     `image.env` the variables built into the image (its ENV; `NAME=value` lines)
 //   FAKE_DOCKER_PULL_FAIL=1   `pull` fails
 //   FAKE_DOCKER_DAEMON        what `info` names (default colima-pazmo-office)
 import { spawn } from "node:child_process";
@@ -54,6 +55,10 @@ if (command === "info") {
   appendFileSync(join(dir, "removed"), rest.at(-1) + "\n");
 } else if (command === "run") {
   const env = { PATH: process.env.PATH ?? "/usr/bin:/bin" };
+  const envFile = (path) => {
+    for (const line of readFileSync(path, "utf8").split("\n").filter(Boolean)) env[line.slice(0, line.indexOf("="))] = line.slice(line.indexOf("=") + 1);
+  };
+  if (existsSync(join(dir, "image.env"))) envFile(join(dir, "image.env"));
   const labels = [];
   let name = `c${process.pid}`;
   let i = 0;
@@ -67,9 +72,8 @@ if (command === "info") {
       const at = v.indexOf("=");
       if (at >= 0) env[v.slice(0, at)] = v.slice(at + 1);
       else if (process.env[v] !== undefined) env[v] = process.env[v];
-    } else if (a === "--env-file") {
-      for (const line of readFileSync(v, "utf8").split("\n").filter(Boolean)) env[line.slice(0, line.indexOf("="))] = line.slice(line.indexOf("=") + 1);
-    } else if (a === "--label") labels.push(v);
+    } else if (a === "--env-file") envFile(v);
+    else if (a === "--label") labels.push(v);
     else if (a === "--name") name = v;
   }
   const image = rest[i];

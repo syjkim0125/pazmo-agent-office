@@ -68,6 +68,14 @@ export type TrackerTeam = {
   updatedAt: number | null;
   updatedBy: { id: string; name: string } | null;
 };
+/** What one record runs with (TrackerSettings.scope); `project` is null when no preset keeps it to one. */
+export type TrackerScope = {
+  project: string | null;
+  settings: TrackerSetting[];
+  guide: string | null;
+  /** The keys that are in another project than the record may name. */
+  outside(keys: string[]): string[];
+};
 export type TrackerGuide = { projectId: string; guide: string; updatedAt: number };
 /** A project's key in the picked tracker and its 덧붙일 규칙, with who saved them last (H2); `key` "" is none. */
 export type TrackerProject = { projectId: string; key: string; rules: string; updatedAt: number; updatedBy: { id: string; name: string } };
@@ -271,6 +279,27 @@ export class TrackerSettings {
   }
   guide(projectId: string): string | null {
     return this.guides().get(projectId)?.guide ?? null;
+  }
+  /**
+   * easy-tracker-setup E9: what one record of `projectId` runs with, and which issues its answer may name. With a preset
+   * the run is kept to the tracker project by the server's own setting, not by the guide alone: the project's key, or
+   * the one its Tasks (`taskKey`) are already in, since a key changed halfway must not leave them behind. `existing` is
+   * the plan's existing issue, given only when this record works on it: its project is reachable then too, and it is the
+   * one issue outside the key's project an answer may name. With 직접 입력 the guide is the admin's and nothing is kept.
+   */
+  scope(projectId: string, plan: { taskKey: string | null; existing: string | null }): TrackerScope {
+    const team = this.team();
+    const preset = presetOf(team.preset);
+    const saved = preset ? this.projectKeys().get(projectId) : undefined;
+    if (!preset || !saved?.key) return { project: null, settings: team.settings, guide: this.guide(projectId), outside: () => [] };
+    const project = (plan.taskKey && preset.projectOf(plan.taskKey)) || saved.key;
+    const other = plan.existing && preset.projectOf(plan.existing);
+    return {
+      project,
+      settings: [...team.settings, preset.within([...new Set([project, ...(other ? [other] : [])])])],
+      guide: preset.guide(project, saved.rules),
+      outside: (keys) => keys.filter((k) => preset.projectOf(k) !== project && k.toUpperCase() !== plan.existing?.toUpperCase()),
+    };
   }
   /** Every guide typed into 직접 입력, by project id, whichever tracker is picked. */
   directGuides(): Map<string, TrackerGuide> {
