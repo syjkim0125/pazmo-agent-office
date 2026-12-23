@@ -278,9 +278,9 @@ await c.runFixture(async () => {
   // The five fields, as an admin of the Hub from before fills them.
   S.typed = {
     server: `ghcr.io/example/tracker-mcp@sha256:${"a1".repeat(32)}`,
-    settings: "JIRA_URL=https://jira.before.example\nENABLED_TOOLS=jira_search,jira_create_issue",
+    settings: "JIRA_URL=https://jira-before.example.com\nENABLED_TOOLS=jira_search,jira_create_issue",
     tokenName: "JIRA_PERSONAL_TOKEN",
-    issueUrl: "https://jira.before.example/browse/{key}",
+    issueUrl: "https://jira-before.example.com/browse/{key}",
     guides: {
       "QA 쿠폰": "기획은 프로젝트 QA의 Story, 레포 몫은 그 Story의 Task로 만들어 주세요.\n시작일은 Target start 칸에 적습니다. \"급함\" & <보통>은 라벨입니다.",
       "QA 정산": "기획은 프로젝트 PAY의 Story로 만들어 주세요.",

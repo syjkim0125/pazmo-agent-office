@@ -786,10 +786,10 @@ const cases = {
     same(id, [m.asked(), m.moved(), await switchOf(m)], [[], NOTHING, "작업 기록 꺼짐"], "Claude Code's file is not even looked at, and the switch stays off");
   },
   async "E8 (another Jira)"(id) {
-    const m = new Mac(J, "moved", { url: "https://jira.other.example", token: TOKENS.other });
+    const m = new Mac(J, "moved", { url: "https://jira-other.example.com", token: TOKENS.other });
     const s = await m.install();
     await s.until(Q4);
-    check(id, !s.shown.includes("이미 연결돼"), `Claude Code's Jira is at https://jira.other.example: the question is E4's, "${Q4}"`, s.shown);
+    check(id, !s.shown.includes("이미 연결돼"), `Claude Code's Jira is at https://jira-other.example.com: the question is E4's, "${Q4}"`, s.shown);
     s.type("\n");
     await s.until(PROMPT);
     s.type(`${TOKENS.moved}\n`);
@@ -815,7 +815,7 @@ const cases = {
     await s.end();
     const ask = m.said("tracker", "on", "--check");
     same(id, [ask.code, ask.out], [0, ["next=ask", `say=${ASK}`, `run=~/.pazmo/bin/pazmo-office tracker on --from-claude ${JIRA}`]], `tracker on --check gives Claude the question of E3: "${ASK}"`);
-    const other = m.said("tracker", "on", "--from-claude", "https://jira.other.example");
+    const other = m.said("tracker", "on", "--from-claude", "https://jira-other.example.com");
     check(id, other.code !== 0 && other.refused.includes("TRACKER_ADDRESS_CHANGED"), "a yes to another address than the Hub's is refused", other);
     same(id, [m.asked().filter((l) => l.startsWith("token")), m.moved(), await switchOf(m)], [[], NOTHING, "작업 기록 꺼짐"], "after both no token was taken out, none is at the Office, Jira was not asked and the switch is off");
     const yes = m.said("tracker", "on", "--from-claude", JIRA);
@@ -865,10 +865,10 @@ const cases = {
     await move(JIRA);
     const on = m.trackerOn();
     await on.until(Q3);
-    await move("https://jira.moved.example");
+    await move("https://jira-moved.example.com");
     on.type("\n");
     const code = await on.end();
-    check("E9", code !== 0 && after(on, Q3).startsWith("허브의 트래커 주소가 바뀌어 토큰을 쓰지 않았습니다. 아무것도 바꾸지 않았습니다."), "the Hub's Jira moved to https://jira.moved.example while the question for jira.example.com stood: after the yes the token is not used and nothing changes", [code, after(on, Q3)]);
+    check("E9", code !== 0 && after(on, Q3).startsWith("허브의 트래커 주소가 바뀌어 토큰을 쓰지 않았습니다. 아무것도 바꾸지 않았습니다."), "the Hub's Jira moved to https://jira-moved.example.com while the question for jira.example.com stood: after the yes the token is not used and nothing changes", [code, after(on, Q3)]);
     same("E9", [m.moved().kept, m.moved().jira, await switchOf(m)], [false, 0, "작업 기록 꺼짐"], "the Jira at the new address got no token, none is kept and the switch is off");
     // What a claude's conversation gets (E5 itself: --talk): the question without a token, then the yes to it.
     await move(JIRA);
@@ -1170,13 +1170,13 @@ const typed = { "트래커 MCP 서버": S.typed.server, "서버 설정": S.typed
   same("E7", (await mac("/api/mac/tracker")).server, B.server, "an Office gets the same server, settings and token name");
   const now = await mac("/api/mac/tracker-records");
   same("E7", { projects: now.projects, recordsOn: now.recordsOn }, { projects: B.projects, recordsOn: true }, "an Office gets the same 기록 안내 글, and 작업 기록 is still on");
-  check("E7", (await http("admin", "GET", `/plans/${S.plans.recorded}`)).text.includes(B.storyLine) && B.storyLine.includes('href="https://jira.before.example/browse/QA-1"'), "the plan recorded before still links to its issue QA-1", B.storyLine);
+  check("E7", (await http("admin", "GET", `/plans/${S.plans.recorded}`)).text.includes(B.storyLine) && B.storyLine.includes('href="https://jira-before.example.com/browse/QA-1"'), "the plan recorded before still links to its issue QA-1", B.storyLine);
 
   // The records go on: the start that was still to be made, then the taken share of a plan already recorded.
   const lease = (await story("kit-record-next", { holder: S.holder })).lease;
   same("E7", [lease?.event.kind, lease?.event.planId, lease?.server, lease?.guide], ["plan_started", S.plans.pending, B.server, S.typed.guides[PAY]], "the record still to be made goes to the Office with the same server and 기록 안내 글");
   if (lease) await story("kit-record-result", { holder: S.holder, recordId: lease.recordId, leaseId: lease.leaseId, result: { kind: "done", story: "QA-3", tasks: lease.event.shares.map((s) => ({ shareId: s.shareId, key: "QA-4" })), issues: ["QA-3", "QA-4"], skipped: [] } });
-  check("E7", (await http("admin", "GET", `/plans/${S.plans.pending}`)).text.includes('트래커: <a href="https://jira.before.example/browse/QA-3"'), "once made, its plan shows QA-3 as a link");
+  check("E7", (await http("admin", "GET", `/plans/${S.plans.pending}`)).text.includes('트래커: <a href="https://jira-before.example.com/browse/QA-3"'), "once made, its plan shows QA-3 as a link");
   const share = (await story("kit-share-next", { holder: S.holder })).lease;
   const taken = (await story("kit-record-next", { holder: S.holder })).lease;
   same("E7", [taken?.event.kind, taken?.event.taskKey, taken?.guide], ["share_taken", share?.share.planId === S.plans.recorded ? "QA-2" : "QA-4", S.typed.guides[PAY]], "taking a share afterwards makes its record on the Task that is already there");
@@ -1266,7 +1266,7 @@ await e1("E1", admin);
   const before = (await mac("/api/mac/tracker")).server;
   for (const who of ["maker", "owner", "other"]) {
     const v = await (await Page.open(who)).see();
-    const sent = await http(who, "POST", "/tracker", { csrf: await csrf(who), preset: "jira", baseUrl: "https://jira.other.example" });
+    const sent = await http(who, "POST", "/tracker", { csrf: await csrf(who), preset: "jira", baseUrl: "https://jira-other.example.com" });
     same("Unchanged (admin only)", [v.text.includes(ONLY), v.editable, v.rows, sent.status, (await mac("/api/mac/tracker")).server], [true, 0, { 트래커: "Jira", "Jira 주소": ADDRESS }, 403, before], `${who}, not an admin: "${ONLY}", nothing to change there, and the form sent anyway is refused (403)`);
   }
 
@@ -1327,12 +1327,12 @@ await e1("E1", admin);
   const v = await admin.see();
   same("E7", [v.saved, v.tracker, v.fields], [[SAVED], "직접 입력", typed], "saved back to 직접 입력, they are all there");
   same("E7", [(await mac("/api/mac/tracker")).server, (await mac("/api/mac/tracker-records")).projects], [B.server, B.projects], "and an Office gets what it got before");
-  const notJira = { "트래커 MCP 서버": "https://mcp.tracker.example/mcp", "서버 설정": "WORKSPACE=team", "토큰을 넘길 이름": "", "이슈 주소": "https://tracker.example/issue/{key}", [`${COUPON} 기록 안내 글`]: "기획은 보드 '쿠폰'의 카드로 만들어 주세요.", [`${PAY} 기록 안내 글`]: typed[`${PAY} 기록 안내 글`] };
+  const notJira = { "트래커 MCP 서버": "https://mcp.tracker.example.com/mcp", "서버 설정": "WORKSPACE=team", "토큰을 넘길 이름": "", "이슈 주소": "https://tracker.example.com/issue/{key}", [`${COUPON} 기록 안내 글`]: "기획은 보드 '쿠폰'의 카드로 만들어 주세요.", [`${PAY} 기록 안내 글`]: typed[`${PAY} 기록 안내 글`] };
   for (const [label, value] of Object.entries(notJira)) await admin.type(null, label, value);
   await admin.save();
   const w = await admin.see();
   same("E7", [w.saved, w.tracker, w.fields], [[SAVED], "직접 입력", notJira], "a tracker that is not Jira is saved in 직접 입력");
-  same("E7", [(await mac("/api/mac/tracker")).server, await guideOf(COUPON)], [{ kind: "url", ref: "https://mcp.tracker.example/mcp", settings: [{ name: "WORKSPACE", value: "team" }], tokenName: null }, notJira[`${COUPON} 기록 안내 글`]], "and an Office gets that server and guide");
+  same("E7", [(await mac("/api/mac/tracker")).server, await guideOf(COUPON)], [{ kind: "url", ref: "https://mcp.tracker.example.com/mcp", settings: [{ name: "WORKSPACE", value: "team" }], tokenName: null }, notJira[`${COUPON} 기록 안내 글`]], "and an Office gets that server and guide");
 }
 
 // ---- [quality: events]: what the Hub kept of all that, oldest first.
