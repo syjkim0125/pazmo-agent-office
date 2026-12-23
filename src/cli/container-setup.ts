@@ -35,7 +35,7 @@ import type { ContainerFiles } from "../runtime/container.ts";
 import { TRACKER_MODEL } from "../team/tracker-lane.ts";
 import { trackerConnect, trackerLogin, type TrackerConnectDeps, type TrackerConnectResult, type TrackerLoginResult } from "../team/tracker-token.ts";
 import { readTrackerToken } from "../team/tracker-record.ts";
-import { trackerSwitch, type TrackerSwitchAction } from "../team/tracker-switch.ts";
+import { trackerKeys, trackerSwitch, type TrackerKeyAction, type TrackerSwitchAction } from "../team/tracker-switch.ts";
 
 /**
  * What the install line (src/hub/installer.ts) runs in the Office container (docs/stories/office-in-container.md, T4):
@@ -846,6 +846,15 @@ export async function containerTrackerSwitch(action: TrackerSwitchAction, o: { p
   // The Hub is called through the company certificate, as the Office calls it (D1).
   prepareContainerCa();
   return trackerSwitch(action, o, { link: () => readMacLink(root), client: (file) => macClient(file), tokenInPlace: () => readTrackerToken(CONTAINER_TRACKER_TOKEN) !== null });
+}
+
+/** `container tracker projects` and `container tracker key --project <name or id> --key <KEY>` (easy-tracker-setup T5, E10),
+ * what the Mac's `tracker projects|key` runs: the projects' keys, and one saved as this Mac's member (`trackerKeys`). */
+export async function containerTrackerKeys(action: TrackerKeyAction, o: { project?: string; key?: string }): Promise<string[]> {
+  assertOfficeContainer();
+  const root = dataRoot();
+  prepareContainerCa();
+  return trackerKeys(action, o, { link: () => readMacLink(root), client: (file) => macClient(file) });
 }
 
 /** `container ca|claude-login|gh-login|mac-link|git-identity|disconnect|uninstall` in the Office image. */

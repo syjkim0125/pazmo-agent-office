@@ -194,7 +194,14 @@ export function startHubServer(c: HubServerConfig, linkApi?: (base: () => string
     install: installLine,
     ...(kitBoard ? { beat: () => kitBoard.assignWaiting() } : {}),
     ...(c.board ? { tracker: c.board.tracker } : {}),
-    ...(c.board ? { projects: (member: Member) => c.board!.projects({ member }).map((p) => ({ id: p.id, name: p.name })) } : {}),
+    ...(c.board
+      ? {
+          projects: (member: Member) => {
+            const owners = new Map(c.store.repos(member.id).map((r) => [r.id, r.owners.map((x) => x.name)]));
+            return c.board!.projects({ member }).map((p) => ({ id: p.id, name: p.name, createdBy: p.createdBy.name, owners: [...new Set(p.repos.flatMap((r) => owners.get(r.id) ?? []))] }));
+          },
+        }
+      : {}),
     // my-turn-on-hub E2: the member's 확인할 것, from the same view the Story board builds for them (every project, not
     // only their own Stories, no cancelled ones).
     ...(c.board

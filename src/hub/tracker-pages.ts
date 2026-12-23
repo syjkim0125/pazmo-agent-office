@@ -110,7 +110,7 @@ const noteOf = (error: string | undefined, saved: boolean, id = "") =>
   error ? `<p class="alert" role="alert"${id ? ` id="${id}"` : ""}>${say(error)}</p>` : saved ? `<p class="saved" role="status"><b>${TRACKER_SAVED}</b></p>` : "";
 
 /** E11, word for word: what is known of the saved `key`. The name is the tracker's, escaped where it is shown. */
-const keyCheckText = (key: string, c: TrackerKeyCheck) =>
+export const keyCheckText = (key: string, c: TrackerKeyCheck) =>
   c.state === "found" ? `확인됨: ${c.name}` : c.state === "missing" ? `이 Jira에 ${key} 프로젝트가 없거나 볼 권한이 없습니다.` : "아직 확인하지 않았습니다.";
 
 /** E2: every project's key, a form for those who hold the project (H2) and read only for everyone else. */

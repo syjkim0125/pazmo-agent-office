@@ -140,4 +140,28 @@ D16. The user in `작업 기록 연결됨: <내 아이디>`, which the Hub store
 - To reverse: cheap
 - Kept true by: tests/tracker-record.test.mjs
 
+D17. Claude reads the projects' keys with `tracker projects` and saves one with `tracker key --project <이름 또는 id> --key <키>`, as this Mac's member. A refusal names the admin, the project's creator and, by name, the owners of its repos (which every member sees on 레포). From a Mac a key is not saved while the Hub has no Jira address or is on 직접 입력, and is not emptied; 덧붙일 규칙 stay   Status: proposed
+- Chosen: the page's own save behind a Mac command, narrower than the page where a save would connect nothing or stop records
+- Instead of: saving a key before the address is there, as the page does; emptying a key by a word in a chat
+- Because: E10, H2
+- You would notice it is wrong if: before the admin has put the Jira address in, "이 프로젝트 Jira는 ABC로 해 줘" is refused though the page takes the key
+- To reverse: cheap
+- Kept true by: tests/hub-mac-api.test.mjs, tests/tracker-switch.test.mjs, tests/hub-installer.test.mjs
+
+D18. Claude asks before it turns 작업 기록 on with Claude Code's token and before every key it saves, also when the request already named the project and the key or said not to ask; without a Jira in Claude Code the person runs `tracker on` in a terminal. The install prompt no longer turns 작업 기록 on: the install window asks, and the person answers there   Status: proposed
+- Chosen: the request is never the yes
+- Instead of: taking "쿠폰 개편 Jira는 ABC로 해 줘" as the yes; `tracker on` run by Claude during the install
+- Because: E5, E9, E10
+- You would notice it is wrong if: the second question feels like a nuisance, or Claude saves or turns on without one
+- To reverse: cheap (words only)
+- Kept true by: tests/tracker-switch.test.mjs, tests/hub-mac-pages.test.mjs (the words; what a claude does with them was tried by hand)
+
+D19. `tracker guide` says of a project without a guide "작업 기록 연동 페이지에서 Jira 프로젝트 키(직접 입력이면 기록 안내 글)를 넣어야 합니다." instead of sending the person to the admin, as D7 on the plan screen   Status: proposed
+- Chosen: the words of D7
+- Instead of: keeping "허브 관리자에게 … 넣어 달라고 하세요", which is no longer who does it
+- Because: E2, H2
+- You would notice it is wrong if: the line names a field the page does not show
+- To reverse: cheap
+- Kept true by: tests/tracker-switch.test.mjs
+
 ## Flags

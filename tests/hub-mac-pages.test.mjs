@@ -571,7 +571,7 @@ test("mac-page-one-way E5, E7: the prompt names the plugin as this repository pu
     assert.ok(prompt.includes(line), line);
   assert.ok(read("plugins/pazmo-office/scripts/office-install.sh").includes("office-install.sh status [--since <UTC time>]"));
   assert.match(prompt, /비밀번호, 로그인 코드, 토큰, 초대 링크는 채팅으로 묻거나 받지 마세요/);
-  assert.match(prompt, /tracker login은 직접 실행하지 마세요/);
+  assert.match(prompt, /tracker on, tracker login은 직접 실행하지 마세요/);
   assert.match(prompt, /기획 승인이나 수락은 대신 하지 마세요/);
   // The words it looks for are the ones the commands print.
   assert.ok(read("src/team/tracker-switch.ts").includes("트래커 MCP 서버가 비어 있어"));

@@ -353,6 +353,26 @@ function parseTrackerRecords(reply: unknown): TrackerRecordsView {
   );
   return { recordsOn: reply.recordsOn, server: reply.server, tracker, connection: parseConnection(reply.connection), projects };
 }
+/**
+ * easy-tracker-setup T5 (E10): the projects' keys as `/api/mac/tracker-keys` gives them: the key ("" for none), what is
+ * known of it (E11, the page's words), whether this Mac's member may change it, and else who may. `off` says why keys
+ * are not used now.
+ */
+export type TrackerKeysView = {
+  off: string | null;
+  projects: { id: string; name: string; key: string; check: string | null; may: boolean; editors: string | null }[];
+};
+function parseTrackerKeys(reply: unknown): TrackerKeysView {
+  if (!isObject(reply) || !Array.isArray(reply.projects)) return badResponse();
+  const line = (v: unknown) => (v === null ? null : isStr(v) ? printable(v) : badResponse());
+  const projects = reply.projects.map((p: unknown) =>
+    isObject(p) && isStr(p.id) && isStr(p.name) && isProjectKey(p.key, true) && typeof p.may === "boolean"
+      ? { id: p.id, name: printable(p.name), key: p.key, check: line(p.check), may: p.may, editors: line(p.editors) }
+      : badResponse(),
+  );
+  return { off: line(reply.off), projects };
+}
+const isProjectKey = (v: unknown, none = false): v is string => typeof v === "string" && ((none && v === "") || TRACKER_PROJECT_KEY.test(v));
 
 /** The Mac routes a connected Mac uses, under its Mac token. Hub errors pass through with their `status` and `code`. */
 export type MacClient = {
@@ -379,6 +399,10 @@ export type MacClient = {
   trackerRecords(): Promise<TrackerRecordsView>;
   /** tracker-records-kit-plans T9: turns the member's own 작업 기록 on or off; answers the view after it. */
   setTrackerRecords(on: boolean): Promise<TrackerRecordsView>;
+  /** easy-tracker-setup T5 (E10): the projects' keys. A Hub from before it answers 404. */
+  trackerKeys(): Promise<TrackerKeysView>;
+  /** easy-tracker-setup T5 (E10): saves a project's key as this Mac's member; answers the key as the Hub keeps it. */
+  saveTrackerKey(projectId: string, key: string): Promise<string>;
   /** my-turn-on-hub E2: what waits on the member, as their board's 확인할 것 lists it (`total`: how many the Hub listed,
    * `items`: the first of them, at most WAITING_MAX). A Hub from before it answers 404. */
   waiting(): Promise<{ items: MacWaiting[]; total: number }>;
@@ -487,6 +511,14 @@ export function macClient(file: MacLinkFile, call: MacCall = macCall): MacClient
       ok(reply);
       const view = parseTrackerRecords(reply);
       return view.recordsOn === on ? view : badResponse();
+    },
+    async trackerKeys() {
+      return parseTrackerKeys(await send("GET", "/api/mac/tracker-keys"));
+    },
+    async saveTrackerKey(projectId, key) {
+      const reply = await send("POST", "/api/mac/tracker-keys", { project: projectId, key });
+      ok(reply);
+      return isObject(reply) && isProjectKey(reply.key) ? reply.key : badResponse();
     },
   };
 }

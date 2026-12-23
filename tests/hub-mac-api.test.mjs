@@ -9,6 +9,8 @@ import { StoryBoard } from "../src/hub/story-store.ts";
 import { startHubServer } from "../src/hub/server.ts";
 import { linkApi } from "../src/hub/link-api.ts";
 import { createRateLimit } from "../src/hub/rate-limit.ts";
+import { macClient } from "../src/team/mac.ts";
+import { trackerKeys } from "../src/team/tracker-switch.ts";
 import { startTestHub } from "./hub-fixture.mjs";
 
 const SECRET = /^[A-Za-z0-9_-]{43}$/;
@@ -798,4 +800,68 @@ test("easy-tracker-setup T3 E11: a Mac token is given the keys its own member sa
   assert.equal("projectChecks" in (await read()), false, "answered");
   assert.equal((await report({ id: check.id, state: "missing" }, "x".repeat(43))).status, 401);
   assert.equal((await mac("GET", "/api/mac/tracker-project", { token: macToken })).status, 405);
+});
+
+test("easy-tracker-setup T5 E10: a Mac token lists the projects' keys as the page shows them and saves one as its own member, by the page's own rule and with its event, saver and look-up (E11); 덧붙일 규칙 stay", async (t) => {
+  const { mac, pair, board, store, admin, b, be, fe } = await seeded(t);
+  const { macToken } = await pair();
+  const c = store.acceptInvite(store.createInvite(admin, "C"), "c").member;
+  store.addOwner(admin, fe, c.id);
+  const tracker = board.tracker;
+  const list = async () => (await mac("GET", "/api/mac/tracker-keys", { token: macToken })).json;
+  const save = (body, token = macToken) => mac("POST", "/api/mac/tracker-keys", { token, body });
+  const coupons = board.createProject({ member: admin }, "쿠폰 개편", [{ repoId: be, baseBranch: "main" }]).projectId;
+  const pay = board.createProject({ member: admin }, "결제", [{ repoId: fe, baseBranch: "main" }]).projectId;
+
+  // Without an address, and on 직접 입력, no key is saved from a Mac and the answer says why.
+  const none = "허브에 아직 Jira 주소가 없어 작업 기록을 쓰지 않습니다. 허브 관리자가 작업 기록 연동 페이지에서 주소를 넣으면 프로젝트 키를 바꿀 수 있습니다.";
+  assert.equal((await list()).off, none);
+  let r = await save({ project: coupons, key: "ABC" });
+  assert.deepEqual([r.status, r.json.error, r.json.message], [409, "TRACKER_NO_KEYS", none]);
+  tracker.save(admin, { server: "", settings: "", tokenName: "", guides: {} });
+  const direct = "지금은 허브 관리자가 트래커를 직접 입력으로 연결해, 프로젝트 키를 쓰지 않습니다.";
+  assert.deepEqual(await list(), { off: direct, projects: [] });
+  r = await save({ project: coupons, key: "ABC" });
+  assert.deepEqual([r.status, r.json.error, r.json.message], [409, "TRACKER_NO_KEYS", direct]);
+
+  tracker.save(admin, { preset: "jira", baseUrl: "https://jira.example.com" });
+  tracker.saveProjectKey(admin, coupons, { key: "OLD", rules: "컴포넌트는 Backend로" });
+  const editors = `이 프로젝트의 키는 허브 관리자, 프로젝트를 만든 ${admin.name}, 이 프로젝트에 든 레포의 담당자(${[admin.name, "C"].sort().join(", ")})만 바꿀 수 있습니다.`;
+  assert.deepEqual(await list(), {
+    off: null,
+    projects: [
+      { id: pay, name: "결제", key: "", check: null, may: false, editors },
+      { id: coupons, name: "쿠폰 개편", key: "OLD", check: "아직 확인하지 않았습니다.", may: true, editors: null },
+    ],
+  });
+
+  // b owns the one repo of 쿠폰 개편: saved as b, the rules as they were, with the page's event, and looked up by b's Office.
+  tracker.setRecords(b, true);
+  tracker.setTokenState(b.id, "ok", "alice");
+  r = await save({ project: coupons, key: "abc", memberId: admin.id, rules: "x" });
+  assert.deepEqual([r.status, r.json], [200, { ok: true, key: "ABC" }]);
+  const saved = tracker.projectKeys().get(coupons);
+  assert.deepEqual([saved.key, saved.rules, saved.updatedBy.id], ["ABC", "컴포넌트는 Backend로", b.id]);
+  const event = tracker.events(b.id)[0];
+  assert.deepEqual([event.kind, JSON.parse(event.detail)], ["project_saved", { project: coupons, key: "ABC" }]);
+  const { projectChecks } = (await mac("GET", "/api/mac/tracker", { token: macToken })).json;
+  assert.deepEqual(projectChecks.map((x) => x.key), ["ABC"]);
+  await mac("POST", "/api/mac/tracker-project", { token: macToken, body: { id: projectChecks[0].id, state: "found", name: "쿠폰" } });
+  assert.equal((await list()).projects[1].check, "확인됨: 쿠폰");
+  // The Office's own command against this Hub.
+  const call = async (_target, method, path, body) => (await mac(method, path, { token: macToken, ...(body ? { body } : {}) })).json;
+  const office = { link: () => ({ hub: PUBLIC, macToken }), client: (f) => macClient(f, call) };
+  assert.deepEqual(await trackerKeys("key", { project: "쿠폰 개편", key: "ABC" }, office), ["저장했습니다: 쿠폰 개편 → ABC"]);
+  assert.deepEqual(JSON.parse((await trackerKeys("projects", {}, office))[0]), await list());
+  await assert.rejects(trackerKeys("key", { project: "결제", key: "ABC" }, office), { code: "FORBIDDEN", message: editors });
+
+  // Refused, and nothing changes: another's project, no such project, no key, an empty one, a wrong type, no Mac.
+  r = await save({ project: pay, key: "ABC" });
+  assert.deepEqual([r.status, r.json.error], [403, "FORBIDDEN"]);
+  assert.equal((await save({ project: "nope", key: "ABC" })).status, 404);
+  for (const key of ["abc 1", "", " ", 7, undefined]) assert.deepEqual([(await save({ project: coupons, key })).status, tracker.projectKeys().get(coupons).key], [400, "ABC"], String(key));
+  assert.equal((await save({ project: coupons, key: "XYZ" }, "x".repeat(43))).status, 401);
+  assert.equal(tracker.projectKeys().has(pay), false);
+  assert.equal(tracker.projectKeys().get(coupons).key, "ABC");
+  assert.equal((await mac("PUT", "/api/mac/tracker-keys", { token: macToken })).status, 405);
 });

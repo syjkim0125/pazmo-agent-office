@@ -17,7 +17,7 @@ export const installPrompt = (hub: string) => `이 Mac에 Pazmo 팀 Office를 �
 
 ## 지킬 것
 - 비밀번호, 로그인 코드, 토큰, 초대 링크는 채팅으로 묻거나 받지 마세요. 제가 실수로 붙여 넣으면 쓰지도 다시 말하지도 말고, 토큰이면 폐기하고 새로 만들라고 알려 주세요.
-- 로그인과 토큰 입력은 제가 터미널 창과 브라우저에서 합니다. 설치 한 줄(curl … | sh)과 tracker login은 직접 실행하지 마세요.
+- 로그인과 토큰 입력은 제가 터미널 창과 브라우저에서 합니다. 설치 한 줄(curl … | sh), tracker on, tracker login은 직접 실행하지 마세요.
 - 허브의 기획 승인이나 수락은 대신 하지 마세요.
 - 명령이 출력한 문장은 고치지 말고 그대로 보여 주세요. since= 줄만 빼세요.
 - 한 단계가 안 되면 다음으로 넘어가지 마세요. 멈춘 곳과 이유를 말하고, 다시 할지 물어보세요.
@@ -36,7 +36,7 @@ export const installPrompt = (hub: string) => `이 Mac에 Pazmo 팀 Office를 �
 ## 3. Office 설치
 - sh "<플러그인>/scripts/office-install.sh" launch '${hub}' 를 실행하세요. 새 터미널 창에서 설치가 시작됩니다. 마지막 줄의 since= 값은 기억해 두세요.
 - 창이 열리지 않으면 출력된 이유를 말하고 멈추세요.
-- 창이 열리면 Claude 로그인, 이 Mac 허용, GitHub 로그인을 그 창의 안내대로 하고 "끝났어"라고 말해 달라고 하세요.
+- 창이 열리면 Claude 로그인, 이 Mac 허용, GitHub 로그인을 그 창의 안내대로 하고, 마지막에 작업 기록을 켤지 물으면 그 창에서 답한 뒤 "끝났어"라고 말해 달라고 하세요.
 - 제가 끝났다고 하면 sh "<플러그인>/scripts/office-install.sh" status --since <기억한 값> 을 실행하세요. "다시 시작할까요?"가 나오면 제가 그렇다고 할 때만 이 단계를 다시 하세요.
 - 설치 확인 네 칸이 나오면, 다음 단계로 바로 이어 가더라도 이번 답에 네 칸의 결과를 꼭 넣으세요.
 
@@ -47,9 +47,9 @@ export const installPrompt = (hub: string) => `이 Mac에 Pazmo 팀 Office를 �
 
 ## 5. 작업 기록
 - ~/.pazmo/bin/pazmo-office tracker status 를 실행하세요. "트래커 MCP 서버가 비어 있어"가 나오면 관리자가 아직 트래커(Jira 등)를 연결하지 않은 것입니다. 그렇게 말하고, 작업 기록을 켜지 말고 6으로 가세요.
-- 연결돼 있으면 ~/.pazmo/bin/pazmo-office tracker on 을 실행하세요.
-- "작업 기록 연결됨: 아직"이면 트래커의 개인 토큰이 필요합니다. 트래커에서 토큰을 만들고(Jira라면 프로필의 Personal Access Tokens), 터미널에서 ~/.pazmo/bin/pazmo-office tracker login 을 실행해 직접 넣으라고 말하세요.
-- 제가 넣었다고 하면 tracker status 를 다시 실행하세요. "확인 중"이면 1분쯤 뒤 한 번 더 보세요. "작업 기록 연결됨: <내 아이디>"가 나오면 된 것입니다.
+- "작업 기록 연결됨: <내 아이디>"가 나오면 된 것입니다. "확인 중"이면 1분쯤 뒤 한 번 더 보세요.
+- "작업 기록 꺼짐"이나 "아직"이면 대신 켜지 마세요. 켜려면 제 터미널에서 ~/.pazmo/bin/pazmo-office tracker on 을 실행하면 되고, 그 명령이 한 번 묻는다고 말하세요. 설치 창에서 n이라고 답했다면 꺼 둔 채 6으로 가도 됩니다.
+- 제가 했다고 하면 tracker status 를 다시 실행하세요.
 
 ## 6. 마무리
 - 설치 확인 네 칸과 작업 기록이 어떻게 됐는지 짧게 정리해 주세요.

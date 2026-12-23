@@ -14,10 +14,16 @@ import type { MacClient, MacLinkFile, TrackerRecordsView } from "./mac.ts";
  *
  * easy-tracker-setup T4 (E3~E5, E8): `setup` is for the Mac's own command, not a person: what `tracker on` and the install
  * line need to know before they ask, as `name=value` lines (`setupLines`). It changes nothing.
+ *
+ * easy-tracker-setup T5 (E10, S1): `projects` and `key --project <name or id> --key <KEY>` are for the person's claude:
+ * the projects' keys, as JSON, and a [저장] of one of them as this Mac's member (`trackerKeys`). The Hub decides who may;
+ * asking the person first is the claude guide's rule.
  */
 
 export type TrackerSwitchAction = "on" | "off" | "status" | "guide" | "setup";
-export const TRACKER_SWITCH_ACTIONS: readonly string[] = ["on", "off", "status", "guide", "setup"];
+export type TrackerKeyAction = "projects" | "key";
+export const TRACKER_KEY_ACTIONS: readonly string[] = ["projects", "key"];
+export const TRACKER_SWITCH_ACTIONS: readonly string[] = ["on", "off", "status", "guide", "setup", ...TRACKER_KEY_ACTIONS];
 
 /** E2: what the person hears once the switch is on, and once it is off. */
 export const TRACKER_TURNED_ON = "작업 기록을 켰습니다.";
@@ -27,7 +33,7 @@ const ON_LABEL = "작업 기록 켜짐";
 const OFF_LABEL = "작업 기록 꺼짐";
 const NO_SERVER = "트래커 MCP 서버가 비어 있어 지금은 아무도 기록하지 않습니다. 허브 관리자가 작업 기록 연동 페이지에서 넣으면 기록합니다.";
 const OFF_WHAT = "이제 내 이름으로는 트래커에 아무것도 남지 않습니다.";
-const NO_GUIDE = "기록 안내 글이 없습니다. 이 프로젝트의 일은 기록하지 않습니다. 허브 관리자에게 작업 기록 연동 페이지에서 넣어 달라고 하세요.";
+const NO_GUIDE = "기록 안내 글이 없습니다. 이 프로젝트의 일은 기록하지 않습니다. 작업 기록 연동 페이지에서 Jira 프로젝트 키(직접 입력이면 기록 안내 글)를 넣어야 합니다.";
 
 export type TrackerSwitchDeps = {
   link: () => MacLinkFile | null;
@@ -39,8 +45,19 @@ export type TrackerSwitchDeps = {
 const statusOf = (error: unknown) =>
   typeof error === "object" && error !== null && typeof (error as { status?: unknown }).status === "number" ? (error as { status: number }).status : undefined;
 
+/** What a failure says of the request it ended: to a Hub that does not know it, and to one that gave no answer. */
+type Asked = { old: string; unreachable: string };
+const askedSwitch = (hub: string, changing: boolean): Asked => ({
+  old: changing
+    ? "허브가 아직 Mac에서 작업 기록 켜고 끄기를 모르는 버전입니다. 허브의 작업 기록 연동 페이지에서 바꾸세요."
+    : "허브가 아직 Mac에 작업 기록을 알려 주지 않는 버전입니다. 허브의 작업 기록 연동 페이지에서 보세요.",
+  unreachable: `허브(${hub})에 닿지 않아 ${changing ? "아무것도 바꾸지 않았습니다" : "작업 기록을 읽지 못했습니다"}. 네트워크와 VPN을 확인한 뒤 다시 실행하세요.`,
+});
+const KEYS_OLD =
+  "허브가 아직 Mac에서 프로젝트 키를 보고 바꾸는 일을 모르는 버전입니다. 허브의 작업 기록 연동 페이지에서 바꾸세요. 거기에 Jira 프로젝트 키 칸이 없으면 허브 관리자에게 알리세요.";
+
 /** Why the Hub did not answer, in one line that says what to do. */
-function hubFailure(error: unknown, hub: string, changing: boolean): OfficeError {
+function hubFailure(error: unknown, hub: string, asked: Asked): OfficeError {
   // hubCall names a body that is not JSON by its status (a page of a Hub that does not have the route).
   const page = error instanceof Error ? /^HUB_BAD_RESPONSE_(\d{3})$/.exec(error.message) : null;
   const status = statusOf(error) ?? (page?.[1] === "404" ? 404 : undefined);
@@ -50,21 +67,13 @@ function hubFailure(error: unknown, hub: string, changing: boolean): OfficeError
     return new OfficeError("MAC_REVOKED", "허브에서 이 Mac 연결이 해제됐습니다. 허브의 /mac에 있는 설치 명령을 Mac 터미널에서 다시 실행하세요.");
   // A Hub from before T9 has no such route (its bare 404), and a Hub without the Story board none of the tracker's.
   if (status === 404)
-    return new OfficeError(
-      "HUB_TOO_OLD",
-      changing
-        ? "허브가 아직 Mac에서 작업 기록 켜고 끄기를 모르는 버전입니다. 허브의 작업 기록 연동 페이지에서 바꾸세요."
-        : "허브가 아직 Mac에 작업 기록을 알려 주지 않는 버전입니다. 허브의 작업 기록 연동 페이지에서 보세요.",
-    );
+    return new OfficeError("HUB_TOO_OLD", asked.old);
   if (status !== undefined) {
     const message = error instanceof Error ? printable(error.message).trim() : "";
     const code = typeof (error as { code?: unknown }).code === "string" ? printable((error as { code: string }).code) : `HUB_${status}`;
     return new OfficeError(code, message && !/^HUB_/.test(message) ? message : `허브가 요청을 거절했습니다(${status}).`);
   }
-  return new OfficeError(
-    "HUB_UNREACHABLE",
-    `허브(${hub})에 닿지 않아 ${changing ? "아무것도 바꾸지 않았습니다" : "작업 기록을 읽지 못했습니다"}. 네트워크와 VPN을 확인한 뒤 다시 실행하세요.`,
-  );
+  return new OfficeError("HUB_UNREACHABLE", asked.unreachable);
 }
 
 /** The 작업 기록 연결됨 row as `mac status` says it (a pass is the row's own text, else `아직` and the command). */
@@ -104,22 +113,24 @@ function setupLines(view: TrackerRecordsView, tokenInPlace: boolean): string[] {
   return ["state=open", on, ...(c ? [`label=${c.label}`, `address=${c.address}`, `host=${c.address.replace(/^https:\/\//, "")}`, `page=${c.tokenPage}`] : [])];
 }
 
-/** The projects' 기록 안내 글, or the one `project` names (by id, then by its one exact name). */
+/** The one project `named` names: by id, then by its one exact name; else a refusal with those to pick from. */
+function projectNamed<P extends { id: string; name: string }>(projects: P[], named: string): P {
+  const byName = projects.filter((p) => p.name === named);
+  const one = projects.find((p) => p.id === named) ?? (byName.length === 1 ? byName[0] : null);
+  return (
+    one ??
+    fail(
+      "TRACKER_PROJECT",
+      byName.length > 1
+        ? `허브에 이름이 ${printable(named)}인 프로젝트가 여럿입니다(id: ${byName.map((p) => p.id).join(", ")}). --project에 프로젝트 id를 준 뒤 다시 실행하세요.`
+        : `허브에 프로젝트 ${printable(named)}가 없습니다(프로젝트: ${projects.map((p) => p.name).join(", ") || "없음"}). --project를 고친 뒤 다시 실행하세요.`,
+    )
+  );
+}
+
+/** The projects' 기록 안내 글, or the one `project` names. */
 function guideLines(view: TrackerRecordsView, project: string | undefined): string[] {
-  const names = view.projects.map((p) => p.name).join(", ");
-  let shown = view.projects;
-  if (project !== undefined) {
-    const byName = view.projects.filter((p) => p.name === project);
-    const one = view.projects.find((p) => p.id === project) ?? (byName.length === 1 ? byName[0] : null);
-    if (!one)
-      fail(
-        "TRACKER_PROJECT",
-        byName.length > 1
-          ? `허브에 이름이 ${printable(project)}인 프로젝트가 여럿입니다. --project에 프로젝트 id를 준 뒤 다시 실행하세요.`
-          : `허브에 프로젝트 ${printable(project)}가 없습니다(프로젝트: ${names || "없음"}). --project를 고친 뒤 다시 실행하세요.`,
-      );
-    shown = [one];
-  }
+  const shown = project === undefined ? view.projects : [projectNamed(view.projects, project)];
   if (!shown.length) return ["허브에 프로젝트가 없습니다."];
   const lines: string[] = [];
   for (const p of shown) {
@@ -131,6 +142,9 @@ function guideLines(view: TrackerRecordsView, project: string | undefined): stri
   return lines;
 }
 
+const linked = (d: { link: () => MacLinkFile | null }): MacLinkFile =>
+  d.link() ?? fail("MAC_NOT_CONNECTED", "이 Mac은 아직 허브에 연결되지 않았습니다. 허브의 /mac 화면에 있는 설치 명령을 Mac 터미널에서 실행하세요.");
+
 /**
  * `container tracker <action>` (T9): the lines the Mac's `tracker on|off|status|guide` prints. A refusal is an
  * OfficeError (`{"code","error"}` on the error stream): MAC_NOT_CONNECTED, MAC_REVOKED, HUB_TOO_OLD, HUB_UNREACHABLE,
@@ -138,18 +152,53 @@ function guideLines(view: TrackerRecordsView, project: string | undefined): stri
  */
 export async function trackerSwitch(action: TrackerSwitchAction, o: { project?: string }, d: TrackerSwitchDeps): Promise<string[]> {
   if (o.project !== undefined && action !== "guide") fail("ARGUMENT", "--project는 tracker guide에만 씁니다.");
-  const file = d.link();
-  if (!file)
-    fail("MAC_NOT_CONNECTED", "이 Mac은 아직 허브에 연결되지 않았습니다. 허브의 /mac 화면에 있는 설치 명령을 Mac 터미널에서 실행하세요.");
+  const file = linked(d);
   const client = d.client(file);
   const changing = action === "on" || action === "off";
   let view: TrackerRecordsView;
   try {
     view = changing ? await client.setTrackerRecords(action === "on") : await client.trackerRecords();
   } catch (error) {
-    throw hubFailure(error, file.hub, changing);
+    throw hubFailure(error, file.hub, askedSwitch(file.hub, changing));
   }
   if (action === "setup") return setupLines(view, d.tokenInPlace?.() ?? false);
   return action === "guide" ? guideLines(view, o.project) : switchLines(action, view);
 }
 
+export type TrackerKeysDeps = {
+  link: () => MacLinkFile | null;
+  client: (file: MacLinkFile) => Pick<MacClient, "trackerKeys" | "saveTrackerKey">;
+};
+
+/**
+ * `container tracker projects|key` (easy-tracker-setup T5, E10). `projects` prints one line of JSON: `off` (why keys are
+ * not used now, else null) and each project's id, name, key ("" for none), check, may and editors, as the 작업 기록 연동
+ * page shows them to this member. `key` saves one and prints E10's line. Its refusals, before anything is saved:
+ * TRACKER_NO_KEYS (직접 입력, or no address yet), TRACKER_PROJECT, FORBIDDEN (it names who can), the Hub's own INVALID.
+ */
+export async function trackerKeys(action: TrackerKeyAction, o: { project?: string; key?: string }, d: TrackerKeysDeps): Promise<string[]> {
+  if (action === "projects" ? o.project !== undefined || o.key !== undefined : !o.project || !o.key)
+    fail("ARGUMENT", action === "projects" ? "tracker projects takes no option." : "tracker key needs --project <name or id> and --key <project key>.");
+  const file = linked(d);
+  const client = d.client(file);
+  const asked = async <T>(run: Promise<T>, unreachable: string): Promise<T> => {
+    try {
+      return await run;
+    } catch (error) {
+      throw hubFailure(error, file.hub, { old: KEYS_OLD, unreachable });
+    }
+  };
+  const view = await asked(
+    client.trackerKeys(),
+    `허브(${file.hub})에 닿지 않아 ${action === "key" ? "아무것도 바꾸지 않았습니다" : "프로젝트 키를 읽지 못했습니다"}. 네트워크와 VPN을 확인한 뒤 다시 실행하세요.`,
+  );
+  if (action === "projects") return [JSON.stringify(view)];
+  if (view.off !== null) fail("TRACKER_NO_KEYS", view.off);
+  const project = projectNamed(view.projects, o.project!);
+  if (!project.may) fail("FORBIDDEN", project.editors ?? "이 프로젝트의 키를 바꿀 수 없습니다.");
+  const key = await asked(
+    client.saveTrackerKey(project.id, o.key!),
+    `허브(${file.hub})의 답을 받지 못했습니다. 저장됐는지는 ~/.pazmo/bin/pazmo-office tracker projects 로 보세요.`,
+  );
+  return [`저장했습니다: ${project.name} → ${key}`];
+}

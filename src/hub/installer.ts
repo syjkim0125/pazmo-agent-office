@@ -487,6 +487,10 @@ const MAC_COMMAND = `#!/bin/sh
 #   ~/.pazmo/bin/pazmo-office tracker on --check
 #   ~/.pazmo/bin/pazmo-office tracker on --from-claude <address>
 #     The same for a claude, which asks the person itself: what to ask, without a token, then the yes to it.
+#   ~/.pazmo/bin/pazmo-office tracker projects
+#   ~/.pazmo/bin/pazmo-office tracker key --project <name or id> --key <project key>
+#     For a claude too: the hub's projects with their Jira project keys and whether this Mac's member may change each, as
+#     JSON, then one key saved as that member, which the claude does only after the person's yes.
 BREW="\${PAZMO_BREW_PREFIX:-/opt/homebrew}"
 PROFILE=__NAME__
 CONTAINER=__NAME__
@@ -517,6 +521,7 @@ usage() {
   echo "        ~/.pazmo/bin/pazmo-office tracker login" >&2
   echo "        ~/.pazmo/bin/pazmo-office tracker on | off | status | guide [--project <프로젝트 이름 또는 id>]" >&2
   echo "        ~/.pazmo/bin/pazmo-office tracker on --check | tracker on --from-claude <트래커 주소>" >&2
+  echo "        ~/.pazmo/bin/pazmo-office tracker projects | tracker key --project <프로젝트 이름 또는 id> --key <Jira 프로젝트 키>" >&2
   exit 2
 }
 
@@ -771,6 +776,28 @@ tracker_switch() {
   else
     office_docker exec "$CONTAINER" pazmo-office container tracker "$ACTION"
   fi
+}
+
+# tracker projects, tracker key (easy-tracker-setup T5, E10): the projects' keys on the hub, and one saved as this Mac's
+# member. The Office asks the hub, which decides who may; the options go to it as they came, each once.
+tracker_key() {
+  ACTION="$1" PROJECT="" KEY=""
+  shift
+  while [ "$ACTION" = key ] && [ $# -ge 2 ] && [ -n "$2" ]; do
+    case "$1" in
+      --project) [ -z "$PROJECT" ] || usage; PROJECT="$2" ;;
+      --key) [ -z "$KEY" ] || usage; KEY="$2" ;;
+      *) usage ;;
+    esac
+    shift 2
+  done
+  [ $# -eq 0 ] || usage
+  if [ "$ACTION" = key ]; then
+    if [ -z "$PROJECT" ] || [ -z "$KEY" ]; then usage; fi
+    set -- --project "$PROJECT" --key "$KEY"
+  fi
+  office_on
+  office_docker exec "$CONTAINER" pazmo-office container tracker "$ACTION" "$@"
 }
 
 # The member's Jira connection of this Mac's Claude Code (easy-tracker-setup T4, E3, E9, H1), as Claude Code keeps it for
@@ -1148,6 +1175,10 @@ case "\${1:-}" in
       off | status | guide)
         shift
         tracker_switch "$@"
+        exit ;;
+      projects | key)
+        shift
+        tracker_key "$@"
         exit ;;
     esac ;;
 esac

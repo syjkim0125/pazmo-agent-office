@@ -122,9 +122,10 @@ const invalid = (message: string): never => {
 
 /** The preset of a stored or typed choice; null for 직접 입력 and anything unknown. */
 const presetOf = (choice: string) => (Object.hasOwn(TRACKER_PRESETS, choice) ? TRACKER_PRESETS[choice as keyof typeof TRACKER_PRESETS] : null);
-/** H2: who can set a project's key, as the page and a refusal say it. */
-export const projectKeyEditors = (creator: string) =>
-  `이 프로젝트의 키는 허브 관리자, 프로젝트를 만든 ${creator}, 이 프로젝트에 든 레포의 담당자만 바꿀 수 있습니다.`;
+/** H2: who can set a project's key, as the page and a refusal say it; `owners`, where given, are named (E10). */
+export const projectKeyEditors = (creator: string, owners: string[] = []) =>
+  `이 프로젝트의 키는 허브 관리자, 프로젝트를 만든 ${creator}, 이 프로젝트에 든 레포의 담당자${owners.length ? `(${owners.join(", ")})` : ""}만 바꿀 수 있습니다.`;
+const DIRECT_NO_KEYS = "지금은 허브 관리자가 트래커를 직접 입력으로 연결해, 프로젝트 키를 쓰지 않습니다.";
 
 /** The kind of a server value, or an INVALID refusal saying what the field takes. "" is no server. */
 export function serverKind(raw: string): TrackerServerKind | null {
@@ -336,6 +337,15 @@ export class TrackerSettings {
       ).map((p) => [p.project_id, { projectId: p.project_id, key: p.project_key, rules: p.rules, updatedAt: p.updated_at, updatedBy: { id: p.updated_by, name: p.name } }]),
     );
   }
+  /** E10: why a project's key set now would connect nothing, for a member's Mac; null when it would. */
+  keysOff(): string | null {
+    const team = this.team();
+    const preset = presetOf(team.preset);
+    if (!preset) return DIRECT_NO_KEYS;
+    return team.baseUrl === ""
+      ? `허브에 아직 ${preset.label} 주소가 없어 작업 기록을 쓰지 않습니다. 허브 관리자가 작업 기록 연동 페이지에서 주소를 넣으면 프로젝트 키를 바꿀 수 있습니다.`
+      : null;
+  }
   /** H2: who may set a project's key: an admin, the project's creator, an owner of a repo in it. */
   maySetProjectKey(member: Member, projectId: string): boolean {
     return (
@@ -347,17 +357,18 @@ export class TrackerSettings {
   /**
    * A project's [저장] (E2): its key and 덧붙일 규칙, checked before anything is written. "" takes the key away: the
    * project is not recorded. Every save is a `project_saved` event and moves 마지막 저장, also with the same values.
+   * Without `rules` (a save from the member's Mac, E10) the stored ones stay.
    */
-  saveProjectKey(member: Member, projectId: string, input: { key: string; rules: string }): TrackerProject {
+  saveProjectKey(member: Member, projectId: string, input: { key: string; rules?: string }): TrackerProject {
     return transaction(this.#db, () => {
       const project = this.#get<{ creator: string }>("SELECT m.name creator FROM hub_projects p JOIN hub_members m ON m.id=p.created_by WHERE p.id=?", projectId);
       if (!project) throw new HubError("NOT_FOUND", 404, "프로젝트를 찾을 수 없습니다.");
       if (!this.maySetProjectKey(member, projectId))
         throw new HubError("FORBIDDEN", 403, projectKeyEditors(project.creator));
       const preset = presetOf(this.team().preset);
-      if (!preset) throw new HubError("STATE", 409, "지금은 허브 관리자가 트래커를 직접 입력으로 연결해, 프로젝트 키를 쓰지 않습니다.");
+      if (!preset) throw new HubError("STATE", 409, DIRECT_NO_KEYS);
       const key = preset.projectKey(typeof input.key === "string" ? input.key : "");
-      const rules = (typeof input.rules === "string" ? input.rules : "").replace(/\r\n?/g, "\n").trim();
+      const rules = (typeof input.rules === "string" ? input.rules : (this.projectKeys().get(projectId)?.rules ?? "")).replace(/\r\n?/g, "\n").trim();
       if (rules.length > PRESET_LIMITS.rules) invalid(`덧붙일 규칙은 ${PRESET_LIMITS.rules}자 이하로 적어주세요.`);
       this.#run(
         `INSERT INTO hub_tracker_projects(project_id,project_key,rules,updated_by,updated_at) VALUES (?,?,?,?,?)

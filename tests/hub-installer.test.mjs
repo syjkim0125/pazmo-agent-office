@@ -3106,6 +3106,28 @@ test("tracker-records-kit-plans T9, S7, E2: tracker on, off, status and guide ha
   }
 });
 
+test("easy-tracker-setup T5 E10: tracker projects and tracker key hand the project and the key to the Office container as they came and print what it printed; anything else is the usage and touches nothing", async (t) => {
+  const w = await installed(t);
+  const INSPECT = "docker container inspect --format {{.State.Running}} pazmo-office";
+  const TRACKER = "docker exec pazmo-office pazmo-office container tracker";
+  const list = await command(w, ["tracker", "projects"], { ...ON, FAKE_EXEC_OUT: '{"off":null,"projects":[]}' });
+  assert.deepEqual([list.code, list.stdout, w.docker()], [0, '{"off":null,"projects":[]}\n', [INSPECT, `${TRACKER} projects`]]);
+  for (const args of [["--project", "쿠폰 $(x) 개편", "--key", "ABC"], ["--key", "ABC", "--project", "쿠폰 $(x) 개편"]]) {
+    const r = await command(w, ["tracker", "key", ...args], { ...ON, FAKE_EXEC_OUT: "저장했습니다: 쿠폰 $(x) 개편 → ABC" });
+    assert.deepEqual([r.code, r.stdout], [0, "저장했습니다: 쿠폰 $(x) 개편 → ABC\n"], r.text);
+    assert.deepEqual(w.docker(), [INSPECT, `${TRACKER} key --project 쿠폰 $(x) 개편 --key ABC`]);
+  }
+  const off = await command(w, ["tracker", "key", "--project", "x", "--key", "ABC"], { FAKE_STATES: "pazmo-office=false" });
+  assert.equal(JSON.parse(off.stderr.trim()).code, "OFFICE_OFF");
+  assert.deepEqual(w.docker(), [INSPECT]);
+  for (const args of [["projects", "x"], ["projects", "--project", "x"], ["key"], ["key", "--project", "x"], ["key", "--key", "ABC"], ["key", "--project", "x", "--key", ""], ["key", "--project", "x", "--key"], ["key", "--key", "A", "--key", "B", "--project", "x"], ["key", "--project", "x", "--key", "ABC", "--yes"], ["key", "x", "ABC"]]) {
+    const usage = await command(w, ["tracker", ...args], ON);
+    assert.equal(usage.code, 2, args.join(" "));
+    assert.match(usage.stderr, /tracker projects \| tracker key --project <프로젝트 이름 또는 id> --key <Jira 프로젝트 키>/);
+    assert.deepEqual(w.calls(), [], `${args.join(" ")} touches nothing`);
+  }
+});
+
 // ---- easy-tracker-setup T4 (E3, E4, E5, E8, E9): tracker on asks once, and the install line asks at its end ----
 
 const JIRA = "https://jira.example.com";

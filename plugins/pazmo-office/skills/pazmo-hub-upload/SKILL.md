@@ -1,6 +1,6 @@
 ---
 name: pazmo-hub-upload
-description: Use when the PL asks to put what this conversation worked out on the team Hub (for example "허브에 올려줘", "직접 수행으로 허브에 올려줘", "EEVEE-77에 붙여서 허브에 올려줘" or "put this on the Hub"), asks how the Hub's kit plans are going (for example "허브 기획 어떻게 됐어?"), answers a kit question, a plan or a final review you showed from the Hub (for example "승인", "수락" or "고쳐서 수락"), or when a team member asks about their 작업 기록 (for example "작업 기록 켜 줘", "작업 기록 켜졌어?", "작업 기록 안내 글 보여 줘" or "토큰 넣어 줘"). Follows the team Hub's own guide for this, which this Mac's Office prints with `~/.pazmo/bin/pazmo-office team upload --guide`, so that every step matches this Mac's Office and the Hub's version.
+description: Use when the PL asks to put what this conversation worked out on the team Hub (for example "허브에 올려줘", "직접 수행으로 허브에 올려줘", "EEVEE-77에 붙여서 허브에 올려줘" or "put this on the Hub"), asks how the Hub's kit plans are going (for example "허브 기획 어떻게 됐어?"), answers a kit question, a plan or a final review you showed from the Hub (for example "승인", "수락" or "고쳐서 수락"), or when a team member asks about their 작업 기록 (for example "작업 기록 켜 줘", "작업 기록 켜졌어?", "작업 기록 안내 글 보여 줘", "이 프로젝트 Jira는 ABC로 해 줘" or "토큰 넣어 줘"). Follows the team Hub's own guide for this, which this Mac's Office prints with `~/.pazmo/bin/pazmo-office team upload --guide`, so that every step matches this Mac's Office and the Hub's version.
 ---
 
 # Kit plans on the team Hub, from this conversation
@@ -33,5 +33,6 @@ how to read that guide (claude-plugin-installs-office D2). The folder this conve
   copy of the guide.
 - Install a plugin (the kit pazmo-story-to-dev included), or run the kit's `/story` on this Mac for a Hub plan.
 - Reach the Hub any other way than the commands the guide gives.
-- Ask for, accept or repeat a tracker token in this conversation, also when the guide cannot be read: a token goes in
-  only with `~/.pazmo/bin/pazmo-office tracker login`, which the person runs in their own terminal.
+- Ask for, accept or repeat a tracker token in this conversation, also when the guide cannot be read, or read one
+  from `~/.claude.json`: a token goes in only with `~/.pazmo/bin/pazmo-office tracker login` or `tracker on`, which the
+  person runs in their own terminal, or with the command the guide gives after the person's yes.

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { packageRoot } from "../src/cli/project.ts";
 import { macClient } from "../src/team/mac.ts";
-import { trackerSwitch, TRACKER_TURNED_OFF, TRACKER_TURNED_ON } from "../src/team/tracker-switch.ts";
+import { trackerKeys, trackerSwitch, TRACKER_TURNED_OFF, TRACKER_TURNED_ON } from "../src/team/tracker-switch.ts";
 import { TRACKER_CONNECT_EXIT } from "../src/team/tracker-token.ts";
 
 // tracker-records-kit-plans T9 (S7, E2, E9): the Mac's `tracker on|off|status|guide`, as the Office runs it, and the
@@ -84,7 +84,7 @@ test("tracker-records-kit-plans T9, E2: tracker guide prints every project's 기
   const view = { recordsOn: false, server: true, tracker: null, projects: PROJECTS };
   let { h, lines } = run("guide", view);
   const coupons = ["쿠폰 개편 기록 안내 글:", "기획은 프로젝트 ABC의 Story로", "상태: 할 일 → 진행 중 → 완료 "];
-  const none = "결제: 기록 안내 글이 없습니다. 이 프로젝트의 일은 기록하지 않습니다. 허브 관리자에게 작업 기록 연동 페이지에서 넣어 달라고 하세요.";
+  const none = "결제: 기록 안내 글이 없습니다. 이 프로젝트의 일은 기록하지 않습니다. 작업 기록 연동 페이지에서 Jira 프로젝트 키(직접 입력이면 기록 안내 글)를 넣어야 합니다.";
   assert.deepEqual(await lines, [none, "", ...coupons], "line ends kept, a control character made a space");
   assert.deepEqual(h.calls, [["GET", "/api/mac/tracker-records", undefined]]);
   assert.deepEqual(await run("guide", view, {}, "쿠폰 개편").lines, coupons);
@@ -100,7 +100,10 @@ test("tracker-records-kit-plans T9, E2: tracker guide prints every project's 기
     error: "허브에 프로젝트 배송가 없습니다(프로젝트: 결제, 쿠폰 개편). --project를 고친 뒤 다시 실행하세요.",
   });
   const twins = { ...view, projects: [{ id: "a", name: "결제", guide: null }, { id: "b", name: "결제", guide: null }] };
-  assert.equal((await refusal(run("guide", twins, {}, "결제").lines)).code, "TRACKER_PROJECT");
+  assert.deepEqual(await refusal(run("guide", twins, {}, "결제").lines), {
+    code: "TRACKER_PROJECT",
+    error: "허브에 이름이 결제인 프로젝트가 여럿입니다(id: a, b). --project에 프로젝트 id를 준 뒤 다시 실행하세요.",
+  });
   // --project is guide's alone, and nothing is asked of the Hub then.
   const h2 = hub(view);
   assert.equal((await refusal(trackerSwitch("on", { project: "결제" }, h2.deps))).code, "ARGUMENT");
@@ -160,14 +163,72 @@ test("tracker-records-kit-plans T9: a refusal says what to do: not connected, th
   assert.equal((await refusal(trackerSwitch("on", {}, stuck))).code, "HUB_BAD_RESPONSE");
 });
 
-test("tracker-records-kit-plans T9: container tracker takes only on, off, status, guide or setup, and --project only with guide; container tracker-login only --on, and --address with it (easy-tracker-setup T4)", () => {
+test("easy-tracker-setup T5 E10: tracker key saves one project's key as this Mac's member and says E10's line; tracker projects lists the keys; every refusal comes before a save", async () => {
+  const EDITORS = "이 프로젝트의 키는 허브 관리자, 프로젝트를 만든 A, 이 프로젝트에 든 레포의 담당자(C)만 바꿀 수 있습니다.";
+  const project = (id, name, more = {}) => ({ id, name, key: "", check: null, may: true, editors: null, ...more });
+  const view = { off: null, projects: [project("p-1", "결제", { may: false, editors: EDITORS }), project("p-2", "쿠폰 개편", { key: "OLD", check: "확인됨: 쿠폰" }), project("a", "배송"), project("b", "배송")] };
+  const go = (action, o = {}, answer = view, post = (body) => ({ ok: true, key: body.key.toUpperCase() })) => {
+    const calls = [];
+    const call = async (target, method, path, body) => {
+      calls.push([method, path, body]);
+      assert.deepEqual(target, { hub: HUB, token: file.macToken });
+      const reply = method === "GET" ? answer : post(body);
+      if (reply instanceof Error) throw reply;
+      return reply;
+    };
+    return { calls, lines: trackerKeys(action, o, { link: () => file, client: (f) => macClient(f, call) }) };
+  };
+  const GET = ["GET", "/api/mac/tracker-keys", undefined];
+  let r = go("projects");
+  assert.deepEqual((await r.lines).map((l) => JSON.parse(l)), [view]);
+  assert.deepEqual(r.calls, [GET]);
+  for (const named of ["쿠폰 개편", "p-2"]) {
+    r = go("key", { project: named, key: "abc" });
+    assert.deepEqual(await r.lines, ["저장했습니다: 쿠폰 개편 → ABC"]);
+    assert.deepEqual(r.calls, [GET, ["POST", "/api/mac/tracker-keys", { project: "p-2", key: "abc" }]]);
+  }
+
+  const refused = async (o, answer) => {
+    const x = go("key", o, answer);
+    const said = await refusal(x.lines);
+    assert.deepEqual(x.calls, [GET], "nothing is saved");
+    return said;
+  };
+  assert.deepEqual(await refused({ project: "결제", key: "ABC" }), { code: "FORBIDDEN", error: EDITORS });
+  assert.deepEqual(await refused({ project: "쿠폰", key: "ABC" }), { code: "TRACKER_PROJECT", error: "허브에 프로젝트 쿠폰가 없습니다(프로젝트: 결제, 쿠폰 개편, 배송, 배송). --project를 고친 뒤 다시 실행하세요." });
+  assert.match((await refused({ project: "배송", key: "ABC" })).error, /여럿입니다\(id: a, b\)/);
+  assert.deepEqual(await refused({ project: "결제", key: "ABC" }, { off: "직접 입력입니다.", projects: [] }), { code: "TRACKER_NO_KEYS", error: "직접 입력입니다." });
+  // An Office newer than its Hub, a Hub out of reach before and after the save, the Hub's own refusal, an odd answer.
+  const http = (status, code, message) => Object.assign(new Error(message), { status, code });
+  for (const old of [http(404, "NOT_FOUND", "찾을 수 없는 경로입니다."), new Error("HUB_BAD_RESPONSE_404")]) {
+    const said = await refused({ project: "결제", key: "ABC" }, old);
+    assert.equal(said.code, "HUB_TOO_OLD");
+    assert.match(said.error, /^허브가 아직 Mac에서 프로젝트 키를 보고 바꾸는 일을 모르는 버전입니다\./);
+  }
+  const lost = Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+  assert.match((await refused({ project: "결제", key: "ABC" }, lost)).error, /아무것도 바꾸지 않았습니다/);
+  const after = await refusal(go("key", { project: "p-2", key: "ABC" }, view, () => lost).lines);
+  assert.deepEqual([after.code, /저장됐는지는 .*tracker projects 로 보세요/.test(after.error)], ["HUB_UNREACHABLE", true]);
+  assert.deepEqual(await refusal(go("key", { project: "p-2", key: "a 1" }, view, () => http(400, "INVALID", "Jira 프로젝트 키는 …")).lines), { code: "INVALID", error: "Jira 프로젝트 키는 …" });
+  assert.equal((await refusal(go("projects", {}, { off: null, projects: [{ ...view.projects[0], key: "a b" }] }).lines)).code, "HUB_BAD_RESPONSE");
+  for (const [action, o] of [["key", {}], ["key", { project: "p-2" }], ["key", { key: "ABC" }], ["projects", { key: "ABC" }]]) {
+    const x = go(action, o);
+    assert.equal((await refusal(x.lines)).code, "ARGUMENT");
+    assert.deepEqual(x.calls, []);
+  }
+  assert.equal((await refusal(trackerKeys("projects", {}, { link: () => null }))).code, "MAC_NOT_CONNECTED");
+});
+
+test("tracker-records-kit-plans T9: container tracker takes only on, off, status, guide, setup, projects or key, and --project only with guide; container tracker-login only --on, and --address with it (easy-tracker-setup T4)", () => {
   const cli = join(packageRoot, "bin", "pazmo-office.mjs");
   for (const [args, said] of [
-    [["container", "tracker"], "container tracker needs an action: on, off, status, guide or setup."],
-    [["container", "tracker", "login"], "container tracker needs an action: on, off, status, guide or setup."],
+    [["container", "tracker"], "container tracker needs an action: on, off, status, guide, setup, projects or key."],
+    [["container", "tracker", "login"], "container tracker needs an action: on, off, status, guide, setup, projects or key."],
     [["container", "tracker", "on", "--project", "x"], "container tracker takes only --project, and only with guide."],
     [["container", "tracker", "guide", "--hub", "https://x"], "--hub is not supported by container tracker."],
     [["container", "tracker", "on", "--on"], "--on is not supported by container tracker."],
+    [["container", "tracker", "on", "--key", "ABC"], "container tracker takes only --project, and only with guide."],
+    [["container", "tracker-login", "--key", "ABC"], "--key is not supported by container tracker-login."],
     [["container", "tracker-login", "--address", "https://jira.example.com"], "container tracker-login takes only --on, and --address <url> with it."],
     [["container", "tracker-login", "--on", "--project", "x"], "container tracker-login takes only --on, and --address <url> with it."],
   ]) {
@@ -176,7 +237,7 @@ test("tracker-records-kit-plans T9: container tracker takes only on, off, status
     assert.deepEqual(JSON.parse(r.stderr.trim()), { code: "ARGUMENT", error: said }, args.join(" "));
   }
   // What the Mac's command sends gets past the options, to where only the Office image goes on.
-  for (const args of [["tracker", "setup"], ["tracker-login", "--on"], ["tracker-login", "--on", "--address", "https://jira.example.com"]]) {
+  for (const args of [["tracker", "setup"], ["tracker", "projects"], ["tracker", "key", "--project", "결제", "--key", "ABC"], ["tracker-login", "--on"], ["tracker-login", "--on", "--address", "https://jira.example.com"]]) {
     const r = spawnSync(process.execPath, [cli, "container", ...args], { encoding: "utf8", env: { ...process.env, PAZMO_OFFICE_CONTAINER: "" } });
     assert.equal(JSON.parse(r.stderr.trim()).code, "PLATFORM", args.join(" "));
   }
@@ -191,16 +252,37 @@ const wrapper = readFileSync(join(packageRoot, "plugins", "pazmo-office", "skill
 
 test("tracker-records-kit-plans T9, S7, E2: the hub upload guide answers 작업 기록 requests with the Mac's tracker commands, in E2's words", () => {
   const description = guide.split("\n")[2];
-  for (const ask of ["작업 기록 켜 줘", "작업 기록 켜졌어?", "작업 기록 안내 글 보여 줘", "토큰 넣어 줘", "EEVEE-77에 붙여서 허브에 올려줘"])
-    assert.ok(description.includes(`"${ask}"`), ask);
+  for (const ask of ["작업 기록 켜 줘", "작업 기록 켜졌어?", "작업 기록 안내 글 보여 줘", "이 프로젝트 Jira는 ABC로 해 줘", "토큰 넣어 줘", "EEVEE-77에 붙여서 허브에 올려줘"])
+    for (const text of [description, wrapper.split("\n")[2]]) assert.ok(text.includes(`"${ask}"`), ask);
   assert.ok(description.length <= 1024, "a skill's description fits");
   const part = flat(guide.slice(guide.indexOf("## 작업 기록"), guide.indexOf("## Never")));
-  for (const command of ["tracker on", "tracker off", "tracker status", "tracker guide [--project '<project name or id>']"])
+  for (const command of ["tracker on --check", "tracker off", "tracker status", "tracker guide [--project '<project name or id>']", "tracker projects", "tracker key --project '<project id>' --key '<key>'"])
     assert.ok(part.includes(`~/.pazmo/bin/pazmo-office ${command}`), command);
-  assert.ok(part.includes("\"작업 기록 켜 줘\": run `tracker on`. Its first line is `작업 기록을 켰습니다.`; begin your reply with it."));
   assert.ok(part.includes("\"작업 기록 켜졌어?\", or any other question about whether it is on or works: run `tracker status`"));
   assert.ok(part.includes("Show what it printed in full and unchanged"));
-  assert.ok(part.includes("never anyone else's"));
+  assert.ok(part.includes("act only as the member this Mac is connected as"));
+});
+
+test("easy-tracker-setup T5 E5, E9, E10, S1: the guide has claude ask before it uses Claude Code's token or saves a project's key, says every answer of --check, and leaves no one stuck on a Mac command older than it", () => {
+  const part = flat(guide.slice(guide.indexOf("## 작업 기록"), guide.indexOf("## Never")));
+  const never = flat(guide.slice(guide.indexOf("## Never"), guide.indexOf("## Errors")));
+  assert.ok(part.includes("Run `tracker on --check` first, never `tracker on`."));
+  // The four answers and the refusals are the ones the Mac's command gives.
+  const command = readFileSync(join(packageRoot, "src", "hub", "installer.ts"), "utf8");
+  for (const next of ["ask", "terminal", "on", "done"]) {
+    assert.ok(command.includes(`echo "next=${next}"`), next);
+    assert.ok(part.includes(`- \`next=${next}\`:`), next);
+  }
+  for (const code of ["TRACKER_ADDRESS_CHANGED", "TRACKER_CLAUDE_NONE", "TRACKER_TOKEN_REFUSED"]) assert.ok(command.includes(`refuse ${code} `) && part.includes(`\`${code}\``), code);
+  assert.ok(part.includes("ask the person the `say=` sentence, word for word, and end your turn there."));
+  assert.ok(part.includes("Only when the person says yes to that very project and key, run `tracker key`"));
+  for (const rule of [
+    "read one yourself from `~/.claude.json` or anywhere else.",
+    "Run `tracker on --from-claude` before the person said yes to the `next=ask` question",
+    "Save a project's key before the person said yes to that project and that key.",
+  ]) assert.ok(never.includes(rule), rule);
+  assert.ok(part.includes("A command that prints `사용법:`"));
+  assert.ok(command.includes('echo "사용법: '));
 });
 
 test("tracker-records-kit-plans T9, E9: no token in the chat: the guide sends the person to their own terminal, and never records in a tracker beside the Offices", () => {
