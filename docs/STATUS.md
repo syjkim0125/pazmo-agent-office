@@ -1,4 +1,4 @@
-# 2026-12-23 작업 기록을 팀원은 질문 하나로 켜고, 팀은 Jira 주소와 프로젝트 키만으로 연결합니다 ([Story](stories/easy-tracker-setup.md), [결정](stories/easy-tracker-setup.decisions.md))
+# 2026-12-23 작업 기록을 팀원은 질문 하나로 켜고, 팀은 Jira 주소와 프로젝트 키만으로 연결합니다 ([Story](stories/easy-tracker-setup.md), [최종 리뷰](stories/easy-tracker-setup.review.md), [결정](stories/easy-tracker-setup.decisions.md))
 
 - 관리자는 `작업 기록 연동`에서 **트래커**로 `Jira`를 고르고 주소만 넣습니다. 이미 다섯 칸을 채운 허브는 `직접 입력`으로 그대로 이어지고, 다른 트래커도 `직접 입력`으로 연결합니다.
 - 프로젝트마다 **Jira 프로젝트 키**를 관리자, 프로젝트를 만든 사람, 그 프로젝트에 든 레포의 담당자가 넣습니다. 기록 안내 글은 키로 만들어지고, 다르게 할 일만 **덧붙일 규칙**에 적습니다. 저장한 사람의 Office가 키를 Jira에서 찾아보고 `확인됨: <Jira 프로젝트 이름>`을 보입니다.
@@ -7,7 +7,9 @@
 - Mac의 Claude Code에 "작업 기록 켜 줘", "이 프로젝트 Jira는 ABC로 해 줘"라고 합니다. Claude는 묻고 "응"을 들은 뒤에만 켜거나 저장합니다(`tracker on --check`, `tracker projects`, `tracker key`).
 - 받으려면 허브를 재배포합니다. Office와 Mac 명령은 지금처럼 따라갑니다. 2026-12-12 이전에 설치한 Mac은 설치 한 줄을 한 번 다시 실행합니다.
 - story-to-dev `/story`(큰 작업, Epic)로 만들었습니다.
-- **남은 것:** 최종 리뷰, 실제 Jira에 기록하기, 실제 Mac의 설치 한 줄과 Claude Code 연결, 화면 낭독기는 사람이 확인합니다.
+- **확인:** E1~E14 모두 통과(시험 허브와 가짜 Jira, 223/223). 전체 시험 2721/2722(Node 24, 건너뜀 1), 실패 0. 타입 검사 오류 0. 보안과 리뷰 지적은 고치거나 사용자가 정했습니다.
+- **남은 것:** 실제 Jira에 기록하기, 실제 Mac의 설치 한 줄과 Claude Code 연결, 화면 낭독기는 머지·재배포 뒤 사람이 확인합니다.
+- **승인:** 사용자가 최종 리뷰에 2026-12-23 "1·2·4 고쳐서 수락", 고친 뒤 2026-12-24 "그대로 수락"을 골랐습니다.
 
 # 2026-12-22 허브의 내 Mac 화면이 지금 할 일만 보여 주고, 프롬프트 하나로 Claude Code에서 팀 Office를 설치합니다 ([Story](stories/mac-page-one-way.md), [최종 리뷰](stories/mac-page-one-way.review.md), [결정](stories/mac-page-one-way.decisions.md))
 
