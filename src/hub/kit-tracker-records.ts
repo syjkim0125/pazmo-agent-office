@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { transaction } from "../core/approvals.ts";
 import { HUB_TIME_ZONE } from "./pages.ts";
 import { HubError } from "./store.ts";
-import type { TrackerSettings } from "./tracker-store.ts";
+import { outsideLimit, type TrackerScope, type TrackerSettings } from "./tracker-store.ts";
 import {
   KIT_RECORD_LIMITS as L,
   TRACKER_KEY,
@@ -51,6 +51,8 @@ type RecordRow = {
   next_at: number | null;
   lease_id: string | null;
   leased_at: number | null;
+  /** easy-tracker-setup E9: the limit the open lease was given (TrackerScope.limit; "" for none), null without a lease and for one from before the column. */
+  leased_limit: string | null;
   holder: string | null;
   done_at: number | null;
 };
@@ -116,6 +118,9 @@ export class KitTrackerRecords {
     this.#tracker = tracker;
     this.#now = now;
     db.exec(SCHEMA);
+    // easy-tracker-setup E9: the limit came after the table; a lease open since before it is held to today's key.
+    const columns = new Set(db.prepare("PRAGMA table_info(hub_kit_records)").all().map((c) => (c as { name: string }).name));
+    if (!columns.has("leased_limit")) db.exec("ALTER TABLE hub_kit_records ADD COLUMN leased_limit TEXT");
   }
   #get<T>(sql: string, ...args: Arg[]) {
     const row = this.#db.prepare(sql).get(...args);
@@ -136,7 +141,11 @@ export class KitTrackerRecords {
   #record(planId: string, subject: string, kind: KitRecordKind): RecordRow | undefined {
     return this.#get<RecordRow>("SELECT * FROM hub_kit_records WHERE plan_id=? AND subject=? AND kind=?", planId, subject, kind);
   }
-  /** H4: why `memberId`'s record is not made, or null. An unknown token is not "no token" (T5 reports it). */
+  /**
+   * H4: why `memberId`'s record is not made, or null. An unknown token is not "no token" (T5 reports it), nor is one whose
+   * member has not answered for the Hub's changed address (`moved`): that record waits as a failed one does (H5), so the
+   * answer resumes it.
+   */
   #skipWhy(memberId: string): KitRecordSkip | null {
     if (!this.#tracker.recordsOn(memberId)) return "records_off";
     const token = this.#tracker.tokenState(memberId);
@@ -144,7 +153,7 @@ export class KitTrackerRecords {
   }
   #skip(r: RecordRow, why: KitRecordSkip) {
     this.#run(
-      "UPDATE hub_kit_records SET state='skipped',code=?,reason=NULL,next_at=NULL,lease_id=NULL,leased_at=NULL,holder=NULL,updated_at=? WHERE id=?",
+      "UPDATE hub_kit_records SET state='skipped',code=?,reason=NULL,next_at=NULL,lease_id=NULL,leased_at=NULL,leased_limit=NULL,holder=NULL,updated_at=? WHERE id=?",
       why, this.#now(), r.id,
     );
     this.#event(r, "tracker_skipped", { record: r.kind, reason: why });
@@ -194,7 +203,7 @@ export class KitTrackerRecords {
     if (!was) return this.#insert(planId, shareId, "share_taken", memberId, at);
     this.#run(
       `UPDATE hub_kit_records SET member_id=?,state='pending',at=?,code=NULL,reason=NULL,keys=NULL,attempts=0,first_failed_at=NULL,next_at=NULL,
-         lease_id=NULL,leased_at=NULL,holder=NULL,done_at=NULL,updated_at=? WHERE id=?`,
+         lease_id=NULL,leased_at=NULL,leased_limit=NULL,holder=NULL,done_at=NULL,updated_at=? WHERE id=?`,
       memberId, at, this.#now(), was.id,
     );
     this.#settleNew(this.#record(planId, shareId, "share_taken")!);
@@ -219,27 +228,33 @@ export class KitTrackerRecords {
    * The next record `memberId`'s Office instance `holder` makes: one it holds already (asking again), else the oldest
    * due one. On the way, a record whose member no longer records (H4) or whose plan has no Story is skipped; a share's
    * record waits for its plan's start record. Nothing while the Hub has no tracker server (the plan's roll back).
+   * A lease keeps the tracker project it was given until it ends, also when it is asked for again: a key saved meanwhile
+   * is the next lease's (easy-tracker-setup E9), so that what a run has already made is not refused and made twice.
    */
   next(memberId: string, holder: string): KitRecordLease | null {
     return transaction(this.#db, () => {
       const team = this.#tracker.team();
       if (team.kind === null) return null;
-      const server = { kind: team.kind, ref: team.server, settings: team.settings, tokenName: team.tokenName === "" ? null : team.tokenName };
+      const server = { kind: team.kind, ref: team.server, tokenName: team.tokenName === "" ? null : team.tokenName };
       const now = this.#now();
       const expired = now - L.leaseMs;
       const held = this.#get<RecordRow>(
         "SELECT * FROM hub_kit_records WHERE member_id=? AND holder=? AND lease_id IS NOT NULL AND leased_at>? AND state IN ('pending','failed') ORDER BY leased_at LIMIT 1",
         memberId, holder, expired,
       );
-      const lease = (r: RecordRow, leaseId: string): KitRecordLease | null => {
+      const lease = (r: RecordRow, leaseId: string, leased: string | null): { out: KitRecordLease; limit: string } | null => {
         const event = this.#eventOf(r);
         if (!event) return null;
-        const projectId = this.#get<{ project_id: string }>("SELECT project_id FROM hub_kit_plans WHERE id=?", r.plan_id)!.project_id;
-        return { leaseId, recordId: r.id, projectId, event, server, guide: this.#tracker.guide(projectId) };
+        const { projectId, scope } = this.#scopeOf(r, leased);
+        return { out: { leaseId, recordId: r.id, projectId, event, server: { ...server, settings: scope.settings }, guide: scope.guide }, limit: scope.limit };
       };
       if (held) {
-        const again = lease(held, held.lease_id!);
-        if (again) return again;
+        const again = lease(held, held.lease_id!, held.leased_limit);
+        if (again) {
+          // The run starts over on the tracker picked now: one that had no limit is held to Jira's project from here on.
+          if (again.limit !== held.leased_limit) this.#run("UPDATE hub_kit_records SET leased_limit=? WHERE id=?", again.limit, held.id);
+          return again.out;
+        }
       }
       const due = this.#all<RecordRow>(
         `SELECT * FROM hub_kit_records WHERE member_id=? AND state IN ('pending','failed') AND (next_at IS NULL OR next_at<=?)
@@ -265,16 +280,27 @@ export class KitTrackerRecords {
           if (start.state !== "done") continue;
         }
         const leaseId = randomUUID();
-        const out = lease(r, leaseId);
-        if (!out) {
+        const given = lease(r, leaseId, null);
+        if (!given) {
           this.#skip(r, "no_story");
           continue;
         }
-        this.#run("UPDATE hub_kit_records SET lease_id=?,leased_at=?,holder=?,updated_at=? WHERE id=?", leaseId, now, holder, now, r.id);
-        return out;
+        this.#run("UPDATE hub_kit_records SET lease_id=?,leased_at=?,leased_limit=?,holder=?,updated_at=? WHERE id=?", leaseId, now, given.limit, holder, now, r.id);
+        return given.out;
       }
       return null;
     });
+  }
+  /**
+   * E9: what this record runs with and the tracker project it is kept to, that of its open lease (`leased`) if it has one;
+   * only the plan's start and end work on its existing issue.
+   */
+  #scopeOf(r: RecordRow, leased: string | null): { projectId: string; existing: string | null; scope: TrackerScope } {
+    const plan = this.#get<{ project_id: string; tracker_issue: string | null }>("SELECT project_id,tracker_issue FROM hub_kit_plans WHERE id=?", r.plan_id)!;
+    const tasks = r.kind === "plan_started" ? undefined : parsed<Keys>(this.#record(r.plan_id, "", "plan_started")?.keys ?? null)?.tasks;
+    const taskKey = tasks ? ((r.share_id ? tasks[r.share_id] : undefined) ?? Object.values(tasks)[0] ?? null) : null;
+    const existing = r.share_id ? null : plan.tracker_issue;
+    return { projectId: plan.project_id, existing, scope: this.#tracker.scope(plan.project_id, { taskKey, existing, leased }) };
   }
   /** The event a record makes, with the values the Hub has now (T6–T8's included), or null when its Task is unknown. */
   #eventOf(r: RecordRow): TrackerRecordEvent | null {
@@ -326,7 +352,8 @@ export class KitTrackerRecords {
   /**
    * What the Office made of its lease. `done` keeps the keys (the start record: the Story's and every share's Task's);
    * `failed` keeps the reason and is retried later (H5), except a share's record whose Office has no token, which is
-   * H4's (E7). The lease ends with it; a lease that is no longer this Office's is NOT_YOURS, one that ended KIT_GONE.
+   * H4's (E7). A `done` that names an issue outside the project its lease was given is a failure (easy-tracker-setup E9):
+   * checked here, so an Office of any version is held to it. The lease ends with it; a lease that is no longer this Office's is NOT_YOURS, one that ended KIT_GONE.
    */
   result(memberId: string, holder: string, recordId: unknown, leaseId: unknown, result: unknown): { ok: true; state: KitRecordState } {
     return transaction(this.#db, () => {
@@ -339,8 +366,16 @@ export class KitTrackerRecords {
       const now = this.#now();
       if (res && typeof res === "object" && res.kind === "done") {
         const keys = this.#keysOf(r, res);
+        const { scope, existing } = this.#scopeOf(r, r.leased_limit);
+        const named = [...new Set([...keys.issues, ...(keys.story ? [keys.story] : []), ...Object.values(keys.tasks ?? {})])];
+        const held = outsideLimit(r.leased_limit ?? scope.limit, named, existing);
+        if (held?.outside.length) {
+          const { project, outside } = held;
+          const some = outside.slice(0, 3).join(", ") + (outside.length > 3 ? ` 외 ${outside.length - 3}개` : "");
+          return this.#failed(r, "OUTSIDE_PROJECT", line(`프로젝트 ${project} 밖의 이슈(${some})에 남겨 기록한 것으로 치지 않습니다. 그 이슈는 트래커에서 확인해주세요`, L.reasonMax));
+        }
         this.#run(
-          "UPDATE hub_kit_records SET state='done',code=NULL,reason=NULL,keys=?,next_at=NULL,done_at=?,lease_id=NULL,leased_at=NULL,holder=NULL,updated_at=? WHERE id=?",
+          "UPDATE hub_kit_records SET state='done',code=NULL,reason=NULL,keys=?,next_at=NULL,done_at=?,lease_id=NULL,leased_at=NULL,leased_limit=NULL,holder=NULL,updated_at=? WHERE id=?",
           JSON.stringify(keys), now, now, r.id,
         );
         this.#event(r, "tracker_recorded", { record: r.kind, issues: keys.issues, ...(keys.skipped.length ? { skipped: keys.skipped } : {}) });
@@ -353,17 +388,25 @@ export class KitTrackerRecords {
         this.#skip(r, "no_token");
         return { ok: true as const, state: "skipped" as const };
       }
-      const attempts = r.attempts + 1;
-      this.#run(
-        `UPDATE hub_kit_records SET state='failed',code=?,reason=?,attempts=?,first_failed_at=COALESCE(first_failed_at,?),next_at=?,
-           lease_id=NULL,leased_at=NULL,holder=NULL,updated_at=? WHERE id=?`,
-        code, reason, attempts, now, now + kitRecordRetryAfter(attempts), now, r.id,
-      );
-      this.#event(r, "tracker_failed", { record: r.kind, code, reason, attempts });
-      return { ok: true as const, state: "failed" as const };
+      return this.#failed(r, code, reason);
     });
   }
-  /** A done result's keys, checked: the start record names the Story and one distinct Task per share of the plan. */
+  /** A record that was not made: its reason, and when the Office tries again (H5). */
+  #failed(r: RecordRow, code: string, reason: string) {
+    const now = this.#now();
+    const attempts = r.attempts + 1;
+    this.#run(
+      `UPDATE hub_kit_records SET state='failed',code=?,reason=?,attempts=?,first_failed_at=COALESCE(first_failed_at,?),next_at=?,
+         lease_id=NULL,leased_at=NULL,leased_limit=NULL,holder=NULL,updated_at=? WHERE id=?`,
+      code, reason, attempts, now, now + kitRecordRetryAfter(attempts), now, r.id,
+    );
+    this.#event(r, "tracker_failed", { record: r.kind, code, reason, attempts });
+    return { ok: true as const, state: "failed" as const };
+  }
+  /**
+   * A done result's keys, checked: the start record names the Story and one distinct Task per share of the plan, none of
+   * them the plan's existing issue, which a share's record would then change (easy-tracker-setup E9).
+   */
   #keysOf(r: RecordRow, res: Extract<KitRecordResult, { kind: "done" }>): Keys {
     const issues = res.issues;
     if (!Array.isArray(issues) || issues.length > L.issuesMax || !issues.every(key)) invalid("issues는 이슈 키의 배열이어야 합니다.");
@@ -373,11 +416,13 @@ export class KitTrackerRecords {
     if (r.kind !== "plan_started") return keys;
     if (!key(res.story)) invalid("story는 이슈 키여야 합니다.");
     const shares = this.#all<{ id: string }>("SELECT id FROM hub_kit_shares WHERE plan_id=?", r.plan_id).map((s) => s.id);
+    const existing = this.#get<{ tracker_issue: string | null }>("SELECT tracker_issue FROM hub_kit_plans WHERE id=?", r.plan_id)!.tracker_issue?.toUpperCase();
     const tasks: Record<string, string> = {};
     if (!Array.isArray(res.tasks)) invalid("tasks는 레포 몫마다 하나여야 합니다.");
     for (const t of res.tasks!) {
       if (!t || typeof t !== "object" || !shares.includes(t.shareId) || Object.hasOwn(tasks, t.shareId) || !key(t.key) || t.key === res.story)
         invalid("tasks는 레포 몫마다 하나여야 합니다.");
+      if (t.key.toUpperCase() === existing) invalid("tasks에 기획을 붙인 기존 이슈를 넣을 수 없습니다.");
       tasks[t.shareId] = t.key;
     }
     if (Object.keys(tasks).length !== shares.length || new Set(Object.values(tasks)).size !== shares.length)

@@ -4,6 +4,7 @@ import { setup } from "./hub-story-fixture.mjs";
 import { startTestHub } from "./hub-fixture.mjs";
 import { KitPlanBoard } from "../src/hub/kit-plan-store.ts";
 import { trackerDay } from "../src/hub/kit-tracker-records.ts";
+import { TOKEN_MOVED, TOKEN_MOVED_REASON } from "../src/team/tracker-record.ts";
 import { KIT_PLAN_LIMITS } from "../src/hub/kit-plan-protocol.ts";
 const KIT_PLAN_LIMITS_ESTIMATE = KIT_PLAN_LIMITS.estimateMinutesMax;
 import { KIT_RECORD_LIMITS, kitEun, kitRecordFailedText, kitRecordOffText, kitWorkTime } from "../src/hub/tracker-protocol.ts";
@@ -234,6 +235,21 @@ test("H4, E7: a share's executor with 작업 기록 off or no working token is s
   assert.equal(kitEun("박준"), "은");
 });
 
+test("easy-tracker-setup E12: the records of a member whose token waits for an answer are not skipped: they fail with what to do, and are made once the answer is there", () => {
+  const w = world({ on: ["pl", "b"] });
+  w.tracker.setTokenState(w.pl.id, "moved", null);
+  const id = w.running();
+  const lease = w.kitPlans.recordNext(w.links.plBe, H);
+  assert.equal(lease.event.kind, "plan_started", "not skipped as one without a token");
+  assert.deepEqual(w.kitPlans.recordResult(w.links.plBe, H, lease.recordId, lease.leaseId, { kind: "failed", code: TOKEN_MOVED, reason: TOKEN_MOVED_REASON }), { ok: true, state: "failed" });
+  const { started } = w.view(id).tracker;
+  assert.deepEqual([started.state, started.reason, started.retrying], ["failed", TOKEN_MOVED_REASON, true]);
+  w.tracker.setTokenState(w.pl.id, "ok", "alice");
+  w.tick(KIT_RECORD_LIMITS.retryMs[0]);
+  w.recordStart(id);
+  assert.equal(w.view(id).tracker.started.state, "done");
+});
+
 test("H5, E8: a failed record is retried later, the work going on, and no longer after KIT_RECORD_LIMITS.retryForMs", () => {
   const w = world({ on: ["pl", "b"] });
   const id = w.running();
@@ -417,4 +433,186 @@ test("T6: a form that did not ask keeps the AI's estimate, a proposal stored wit
   const bare = world({ server: false, on: ["pl"] });
   const id = bare.kitPlans.createPlan(bare.pl, { projectId: bare.projectId, title: "쿠폰 발급", intent: "쿠폰", direct: false }).planId;
   assert.equal(bare.view(id).asksEstimate, false);
+});
+
+test("easy-tracker-setup T1, E6, D1: with Jira and a key alone a record is leased in the same shape, with the server and the guide made from them", () => {
+  const w = world({ on: ["pl"] });
+  const id = w.running();
+  w.tracker.save(w.admin, { preset: "jira", baseUrl: "https://jira.example.com" });
+  w.tracker.saveProjectKey(w.pl, w.projectId, { key: "ABC", rules: "" });
+  const lease = w.kitPlans.recordNext(w.links.plBe, H);
+  assert.deepEqual(Object.keys(lease).sort(), ["event", "guide", "leaseId", "projectId", "recordId", "server"]);
+  assert.deepEqual([lease.event.kind, lease.event.planId], ["plan_started", id]);
+  assert.deepEqual(Object.keys(lease.server).sort(), ["kind", "ref", "settings", "tokenName"]);
+  assert.deepEqual([lease.server.kind, lease.server.tokenName, lease.server.settings[0]], ["image", "JIRA_PERSONAL_TOKEN", { name: "JIRA_URL", value: "https://jira.example.com" }]);
+  assert.match(lease.guide, /Jira 프로젝트 ABC에 기록/);
+});
+
+/** A plan on Jira with `key` (and an existing issue), its shares, and what the Offices are leased and answer. */
+function jira({ key = "ABC", existing } = {}) {
+  const w = world({ on: ["pl", "b"] });
+  w.tracker.save(w.admin, { preset: "jira", baseUrl: "https://jira.example.com" });
+  const setKey = (k, rules = "") => w.tracker.saveProjectKey(w.pl, w.projectId, { key: k, rules });
+  setKey(key);
+  const id = w.running();
+  if (existing) w.db.prepare("UPDATE hub_kit_plans SET tracker_issue=? WHERE id=?").run(existing, id);
+  const shares = w.view(id).shares;
+  const next = (link = w.links.plBe) => {
+    const lease = w.kitPlans.recordNext(link, H);
+    const answer = (r) => w.kitPlans.recordResult(link, H, lease.recordId, lease.leaseId, { kind: "done", skipped: [], ...r });
+    return { lease, answer, filter: lease.server.settings.find((s) => s.name === "JIRA_PROJECTS_FILTER")?.value };
+  };
+  const start = (story, ...tasks) => ({ story, tasks: tasks.map((k, i) => ({ shareId: shares[i].id, key: k })), issues: [story, ...tasks] });
+  return { ...w, id, shares, setKey, next, start };
+}
+
+test("easy-tracker-setup T2, E9: an answer that names an issue outside the key's project is a failed record with its reason, and is tried again", () => {
+  const w = jira();
+  const { answer, filter } = w.next();
+  assert.equal(filter, "ABC", "the tracker's server is kept to the project too");
+  assert.deepEqual(answer(w.start("ABC-1", "ABC-2", "XYZ-3")), { ok: true, state: "failed" });
+  const t = w.view(w.id).tracker;
+  assert.deepEqual([t.story, t.started.state, t.started.code, t.started.retrying], [null, "failed", "OUTSIDE_PROJECT", true]);
+  assert.equal(
+    kitRecordFailedText(t.started.reason, true),
+    "기록하지 못했습니다: 프로젝트 ABC 밖의 이슈(XYZ-3)에 남겨 기록한 것으로 치지 않습니다. 그 이슈는 트래커에서 확인해주세요. Office가 다시 시도합니다.",
+  );
+  assert.deepEqual(w.events(w.id).at(-1), { kind: "tracker_failed", record: "plan_started", code: "OUTSIDE_PROJECT", reason: t.started.reason, attempts: 1 });
+  // Any issue named counts, a longer key that only starts like the project's too, and one that is no Jira key.
+  for (const issues of [["ABC-1", "XYZ-9"], ["ABC-1", "ABCD-9"], ["ABC-1", "9"]]) {
+    w.tick(60 * 60_000);
+    assert.equal(w.next().answer({ ...w.start("ABC-1", "ABC-2", "ABC-3"), issues }).state, "failed", issues.join());
+  }
+  w.tick(60 * 60_000);
+  assert.equal(w.next().answer(w.start("ABC-1", "ABC-2", "ABC-3")).state, "done", "the next try is in the project");
+  assert.equal(w.view(w.id).tracker.story, "ABC-1");
+});
+
+test("easy-tracker-setup T2, E9: the plan's existing issue in another project is the one exception, and only where a record works on it", () => {
+  const w = jira({ existing: "xyz-7" });
+  const first = w.next();
+  assert.equal(first.filter, "ABC,XYZ");
+  assert.equal(first.answer(w.start("XYZ-7", "ABC-1", "XYZ-8")).state, "failed", "a Task beside the existing issue is not");
+  w.tick(60 * 60_000);
+  assert.equal(w.next().answer(w.start("XYZ-7", "ABC-1", "ABC-2")).state, "done");
+  w.kitPlans.shareNext(w.links.bFe, H);
+  const taken = w.next(w.links.bFe);
+  assert.deepEqual([taken.lease.event.taskKey, taken.filter], ["ABC-1", "ABC"], "a member's own record never reaches it");
+  assert.equal(taken.answer({ issues: ["ABC-1", "XYZ-7"] }).state, "failed");
+});
+
+test("easy-tracker-setup T2: a plan's records stay in the project its Tasks were made in when the key changes; a start tried again takes the new key", () => {
+  const w = jira({ key: "NOPE" });
+  w.next().answer({ kind: "failed", code: "TRACKER", reason: "NOPE 프로젝트가 없습니다." });
+  w.setKey("ABC");
+  w.tick(60 * 60_000);
+  const start = w.next();
+  assert.deepEqual([start.filter, /Jira 프로젝트 ABC에 기록/.test(start.lease.guide)], ["ABC", true]);
+  start.answer(w.start("ABC-1", "ABC-2", "ABC-3"));
+  w.setKey("NEW", "완료 상태는 Closed");
+  w.kitPlans.shareNext(w.links.bFe, H);
+  const taken = w.next(w.links.bFe);
+  assert.deepEqual([taken.filter, /Jira 프로젝트 ABC에 기록/.test(taken.lease.guide), /> 완료 상태는 Closed/.test(taken.lease.guide)], ["ABC", true, true]);
+  assert.equal(taken.answer({ issues: ["ABC-2"] }).state, "done");
+  // Emptied, the project is not recorded, wherever its Tasks are.
+  w.setKey("");
+  w.db.prepare("UPDATE hub_kit_records SET state='pending' WHERE kind='share_taken'").run();
+  const none = w.next(w.links.bFe);
+  assert.deepEqual([none.lease.guide, none.filter], [null, undefined]);
+});
+
+test("easy-tracker-setup E9, D10: a key saved while a record is being made does not refuse what was made under the one before; the lease stays in its project until it ends", () => {
+  const w = jira();
+  const first = w.next();
+  w.setKey("XYZ", "완료 상태는 Closed");
+  const again = w.next();
+  assert.deepEqual([again.lease.leaseId, again.filter], [first.lease.leaseId, "ABC"], "asked for again, the same lease has the same limit");
+  assert.match(again.lease.guide, /Jira 프로젝트 ABC에 기록/);
+  assert.equal(first.answer(w.start("ABC-1", "ABC-10", "ABC-11")).state, "done");
+  assert.equal(w.view(w.id).tracker.story, "ABC-1");
+
+  // It is held to that limit, not freed by the new key; the next try is in the new key's project.
+  const x = jira();
+  const lease = x.next();
+  x.setKey("XYZ");
+  assert.equal(lease.answer(x.start("XYZ-1", "XYZ-2", "XYZ-3")).state, "failed");
+  assert.match(x.view(x.id).tracker.started.reason, /^프로젝트 ABC 밖의 이슈\(XYZ-1, XYZ-2, XYZ-3\)/);
+  x.tick(60 * 60_000);
+  const retry = x.next();
+  assert.equal(retry.filter, "XYZ");
+  assert.equal(retry.answer(x.start("XYZ-1", "XYZ-2", "XYZ-3")).state, "done");
+
+  // A lease nobody answered ends with its time: the next one has the new key.
+  const y = jira();
+  y.next();
+  y.setKey("XYZ");
+  y.tick(KIT_RECORD_LIMITS.leaseMs);
+  assert.equal(y.next().filter, "XYZ");
+});
+
+test("easy-tracker-setup E9: with the key emptied, or 직접 입력 picked, while a record is being made, its answer is still held to the project it was given; asked for again, an emptied key gives no guide", () => {
+  const direct = (w) => w.tracker.save(w.admin, { server: IMAGE, settings: "", tokenName: "JIRA_PERSONAL_TOKEN", guides: {} });
+  for (const change of [(w) => w.setKey(""), direct]) {
+    const inside = jira();
+    const a = inside.next();
+    change(inside);
+    assert.equal(a.answer(inside.start("ABC-1", "ABC-2", "ABC-3")).state, "done");
+    const outside = jira();
+    const b = outside.next();
+    change(outside);
+    assert.equal(b.answer(outside.start("ABC-1", "ABC-2", "XYZ-3")).state, "failed");
+  }
+  const w = jira();
+  w.next();
+  w.setKey("");
+  const again = w.next();
+  assert.deepEqual([again.lease.guide, again.filter], [null, "ABC"]);
+});
+
+test("easy-tracker-setup E9: a lease given without a limit (직접 입력) is not refused once Jira is picked; asked for again it runs on Jira, held to the key", () => {
+  const picked = () => {
+    const w = world({ on: ["pl"] });
+    const id = w.running();
+    const next = () => w.kitPlans.recordNext(w.links.plBe, H);
+    const lease = next();
+    w.tracker.save(w.admin, { preset: "jira", baseUrl: "https://jira.example.com" });
+    w.tracker.saveProjectKey(w.pl, w.projectId, { key: "ABC", rules: "" });
+    const tasks = w.view(id).shares.map((s, i) => ({ shareId: s.id, key: `EEVEE-${i + 2}` }));
+    const answer = () => w.kitPlans.recordResult(w.links.plBe, H, lease.recordId, lease.leaseId, { kind: "done", story: "EEVEE-1", tasks, issues: ["EEVEE-1"], skipped: [] }).state;
+    return { next, answer };
+  };
+  assert.equal(picked().answer(), "done");
+  const w = picked();
+  assert.deepEqual(w.next().server.settings.at(-1), { name: "JIRA_PROJECTS_FILTER", value: "ABC" });
+  assert.equal(w.answer(), "failed");
+});
+
+test("easy-tracker-setup E9: a Hub from before the leased limit opens with its records, and a lease open since then is held to today's key as before", () => {
+  const w = jira();
+  const { lease } = w.next();
+  w.db.exec("ALTER TABLE hub_kit_records DROP COLUMN leased_limit");
+  const kitPlans = new KitPlanBoard(w.db, w.board, { current: () => K1 }, () => w.tick(0));
+  w.setKey("XYZ");
+  const report = (r) => kitPlans.recordResult(w.links.plBe, H, lease.recordId, lease.leaseId, { kind: "done", skipped: [], ...r });
+  assert.equal(report(w.start("ABC-1", "ABC-2", "ABC-3")).state, "failed");
+  w.tick(60 * 60_000);
+  assert.equal(kitPlans.recordNext(w.links.plBe, H).server.settings.at(-1).value, "XYZ");
+});
+
+test("easy-tracker-setup E9: a start record that names the plan's existing issue as a share's Task is refused, whatever its case, as one that names the Story", () => {
+  const w = jira({ existing: "ABC-7" });
+  const { answer } = w.next();
+  for (const task of ["ABC-7", "abc-7"]) assert.throws(() => answer(w.start("ABC-1", "ABC-2", task)), code("INVALID"), task);
+  assert.throws(() => answer(w.start("ABC-1", "ABC-2", "ABC-1")), code("INVALID"));
+  assert.equal(w.view(w.id).tracker.started.state, "pending", "a refused answer changes nothing");
+  assert.equal(answer(w.start("ABC-7", "ABC-2", "ABC-3")).state, "done", "as the Story it is the plan's own");
+});
+
+test("easy-tracker-setup T2, E7: with 직접 입력 the guide is the admin's: no project setting is added and any key is taken", () => {
+  const w = world({ on: ["pl"] });
+  const id = w.running();
+  const lease = w.kitPlans.recordNext(w.links.plBe, H);
+  assert.deepEqual(lease.server.settings, []);
+  const tasks = w.view(id).shares.map((s, i) => ({ shareId: s.id, key: ["XYZ-2", "ENG-3"][i] }));
+  assert.equal(w.kitPlans.recordResult(w.links.plBe, H, lease.recordId, lease.leaseId, { kind: "done", story: "EEVEE-1", tasks, issues: ["EEVEE-1"], skipped: [] }).state, "done");
 });

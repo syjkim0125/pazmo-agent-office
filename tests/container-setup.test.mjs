@@ -380,6 +380,10 @@ test("forgetContainerLogins removes the claude token, gh's login and the tracker
   writeFileSync(files.claudeToken, `${TOKEN}\n`, { mode: 0o600 });
   const trackerToken = join(files.claudeToken, "..", "tracker-token");
   writeFileSync(trackerToken, "tracker-test-only-token\n", { mode: 0o600 });
+  const halfway = join(files.claudeToken, "..", ".tracker-token.0b2f9c1e.new");
+  writeFileSync(halfway, "tracker-test-only-token-2\n", { mode: 0o600 });
+  const agreed = join(files.claudeToken, "..", ".tracker-token.address");
+  writeFileSync(agreed, "{}\n", { mode: 0o600 });
   writeFileSync(ghHosts, "github.example.com:\n    oauth_token: test-only\n");
   const config = join(root, ".config", "gh", "config.yml");
   writeFileSync(config, "git_protocol: https\n");
@@ -389,6 +393,8 @@ test("forgetContainerLogins removes the claude token, gh's login and the tracker
   assert.equal(existsSync(files.claudeToken), false);
   assert.equal(existsSync(ghHosts), false);
   assert.equal(existsSync(trackerToken), false);
+  assert.equal(existsSync(halfway), false, "nor one a cut-off tracker on was still checking (easy-tracker-setup T4)");
+  assert.equal(existsSync(agreed), false, "nor the address it was given for (easy-tracker-setup E12)");
   assert.ok(existsSync(config), "gh's settings stay");
   assert.ok(existsSync(files.companyCa), "the company certificate stays");
   assert.equal(existsSync(join(root, ".gitconfig")), false, "no git settings made where there were none");

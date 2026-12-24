@@ -5,6 +5,7 @@ import { hashStory } from "../core/story-hash.ts";
 import { HubError, type Link, type Member } from "./store.ts";
 import { OLD_STORY_MESSAGE, OLD_WAY } from "./old-way.ts";
 import { taskColumn, type BoardColumn } from "./board.ts";
+import type { TrackerPresetImages } from "./tracker-presets.ts";
 import { TrackerSettings } from "./tracker-store.ts";
 import {
   HELD_AFTER_MS,
@@ -553,12 +554,12 @@ export class StoryBoard {
   clock(): number {
     return this.#now();
   }
-  constructor(db: DatabaseSync, now: () => number = Date.now) {
+  constructor(db: DatabaseSync, now: () => number = Date.now, o: { trackerImages?: TrackerPresetImages } = {}) {
     this.#db = db;
     this.#now = now;
     db.exec(SCHEMA);
     this.#migrate();
-    this.tracker = new TrackerSettings(db, now);
+    this.tracker = new TrackerSettings(db, now, o.trackerImages);
   }
   /**
    * Board column columns for hubs made before them; idempotent. A Task that already exists gets the time it was

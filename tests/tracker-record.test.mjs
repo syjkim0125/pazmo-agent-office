@@ -18,6 +18,8 @@ import {
   checkAnswer,
   notThisShare,
 } from "../src/team/tracker-record.ts";
+import { agreeTo } from "../src/team/tracker-address.ts";
+import { TRACKER_PRESETS } from "../src/hub/tracker-presets.ts";
 import { tempRoot } from "./runner-fixture.mjs";
 
 // tracker-records-kit-plans T3: the recording run, with a fake claude that drives the MCP server as claude does
@@ -69,8 +71,11 @@ function setup({ mode = "ok", image = true, users, settings = [], tokenMode = 0o
     ],
   };
   const docker = { run, client: { command: process.execPath, args: [fakeDocker] }, daemon: "colima-pazmo-office" };
-  const record = (event, { mode: m = mode, ...o } = {}) =>
-    recordTrackerEvent({
+  // easy-tracker-setup E12: the person agreed to the server each record goes to, unless a test says otherwise.
+  const record = (event, { mode: m = mode, agree = true, ...o } = {}) => {
+    const to = o.server ?? server;
+    if (agree) agreeTo(o.tokenFile ?? tokenFile, token, to);
+    return recordTrackerEvent({
       server,
       guide: GUIDE,
       tokenFile,
@@ -80,6 +85,7 @@ function setup({ mode = "ok", image = true, users, settings = [], tokenMode = 0o
       timeoutMs: 20000,
       ...o,
     });
+  };
   const read = (f) => (existsSync(join(root, f)) ? readFileSync(join(root, f), "utf8") : "");
   const state = () => JSON.parse(read("state.json") || '{"issues":{}}').issues;
   const everywhere = () =>
@@ -320,7 +326,7 @@ test("a server that cannot start, no token, no server or no guide fails before c
   assert.deepEqual(await fx.record(started(), { guide: "  " }), {
     kind: "failed",
     code: "NO_GUIDE",
-    reason: "이 프로젝트에 기록 안내 글이 없습니다. 허브 관리자에게 작업 기록 연동 페이지에서 넣어 달라고 하세요.",
+    reason: "이 프로젝트에 기록 안내 글이 없습니다. 작업 기록 연동 페이지에서 Jira 프로젝트 키(직접 입력이면 기록 안내 글)를 넣어야 합니다.",
   });
   assert.equal((await fx.record({ ...started(), shares: [] })).code, "INVALID_EVENT");
   assert.equal(existsSync(join(fx.dir, "claude-argv.jsonl")), false);
@@ -388,6 +394,9 @@ test("the init check takes only the tracker server's tools on a subscription log
 test("the prompt carries the guide, the event as data and the markers; durations read as trackers take them", () => {
   const prompt = trackerPrompt(started(), GUIDE);
   assert.ok(prompt.includes(GUIDE));
+  // easy-tracker-setup: others than the admin write a part of it.
+  assert.ok(prompt.includes("The team's recording guide (기록 안내 글), as the team's Hub gives it. Follow it for the project,"));
+  assert.doesNotMatch(prompt, /admin/i);
   assert.ok(prompt.includes(`pazmo:${PLAN}/s2`));
   assert.ok(prompt.includes("original estimate 1h 30m"));
   // E9: the Story is looked for by its marker before it is made; a Task among its parent's children.
@@ -494,4 +503,85 @@ test("tracker-records-kit-plans T10, H10, D37: a copy left by a run the Office w
   assert.deepEqual(readdirSync(dir).sort(), ["0b2f9c1e-1111-4a2b-8c3d-000000000002", "not-a-run"]);
   // No folder yet: nothing to do.
   sweepTrackerCa(join(fx.root, "none"), 1);
+});
+
+// ---- easy-tracker-setup T3 (E11): a saved project key looked up, on the fake tracker's Jira mode ----
+
+/** The look-up as the Hub's Jira preset asks for it; `image`: what the fake Jira is like. */
+async function lookUp(image = {}, { mode, accepts = true, key = "ABC" } = {}) {
+  const fx = setup({ mode });
+  const { settings, guide } = TRACKER_PRESETS.jira.lookUp("https://jira.example.com", key);
+  const env = { FAKE_TRACKER_USERS: `alice=sha256:${accepts ? sha(fx.token) : "c".repeat(64)}`, FAKE_TRACKER_PREFIX: "XYZ", FAKE_TRACKER_CALLS: join(fx.root, "calls.jsonl"), ...image };
+  writeFileSync(join(fx.dir, "image.env"), Object.entries(env).map(([k, v]) => `${k}=${v}\n`).join(""));
+  const result = await fx.record({ kind: "project_check", projectKey: key }, { server: { ...fx.server, settings }, guide });
+  const calls = existsSync(join(fx.root, "calls.jsonl")) ? readFileSync(join(fx.root, "calls.jsonl"), "utf8").trim().split("\n").map(JSON.parse) : [];
+  return { result, calls, fx };
+}
+
+test("easy-tracker-setup T3 E11: a look-up gives the project's name as the tracker has it, or that the tracker has none; it only reads and the token stays out of everything", async () => {
+  const there = await lookUp({ FAKE_TRACKER_PROJECTS: "ABC=쿠폰 개편,ABCD=Other" });
+  assert.deepEqual(there.result, { kind: "done", issues: [], projectName: "쿠폰 개편", skipped: [] });
+  assert.equal(there.fx.everywhere().includes(there.fx.token), false);
+  const none = await lookUp({ FAKE_TRACKER_PROJECTS: "ABCD=Other" });
+  assert.deepEqual([none.result.kind, none.result.code], ["failed", "PROJECT_MISSING"]);
+  for (const c of [...there.calls, ...none.calls]) assert.match(c.tool, /^jira_(?:get|search)/);
+});
+
+test("easy-tracker-setup T3 E11: a Jira that is down, a refused token or an empty list alone is never 'there is no such project'", async () => {
+  assert.equal((await lookUp({ FAKE_TRACKER_UNREACHABLE: "1" })).result.code, "TRACKER");
+  assert.equal((await lookUp({}, { accepts: false })).result.code, "TOKEN_REFUSED");
+  const hasty = await lookUp({}, { mode: "hasty" });
+  assert.deepEqual([hasty.calls.at(-1).tool, hasty.result.code], ["jira_search_projects", "ANSWER_INVALID"]);
+});
+
+test("easy-tracker-setup T3 E11: what the tracker returned decides a look-up, not what claude says of it", () => {
+  const event = { kind: "project_check", projectKey: "ABC" };
+  const check = (answer, results = [], errors = []) => {
+    try {
+      return checkAnswer(event, { results, errors, calls: results.length + errors.length, answer: JSON.stringify(answer), refusal: null, completed: true }, "secret-token");
+    } catch (e) {
+      return e; // an answer that is not trusted
+    }
+  };
+  const yes = { ok: true, found: true }, no = { ok: true, found: false };
+  const list = JSON.stringify([{ id: "1", key: "ABC", name: "쿠폰" }]);
+  assert.equal(check(no, [list]).projectName, "쿠폰");
+  assert.equal(check(yes, [JSON.stringify({ result: list })]).projectName, "쿠폰", "a structured answer");
+  assert.equal(check(yes, [JSON.stringify({ issues: [{ key: "ABC-1", project: { key: "ABC", name: "쿠폰" } }] })]).projectName, "쿠폰");
+  // Another key, or a project written inside a text, is not it.
+  for (const r of [[{ key: "ABCD", name: "Other" }], { issues: [{ key: "ABC-1", summary: list }] }, []]) assert.equal(check(yes, [JSON.stringify(r)]).code, "ANSWER_INVALID", JSON.stringify(r));
+  assert.equal(check(yes, [JSON.stringify([{ key: "ABC", name: " \u202e " }])]).code, "ANSWER_INVALID");
+  assert.equal(check(yes, [JSON.stringify([{ key: "ABC", name: "a secret-token" }])]).projectName, "a [토큰]");
+  // Jira's refusal, in English and Korean; never a gateway's page, a lost connection or an error about something else.
+  for (const e of ["The value 'ABC' does not exist for the field 'project'.", "'project' 필드에 대한 'ABC' 값이 존재하지 않습니다."]) assert.equal(check(no, ["[]"], [e]).code, "PROJECT_MISSING", e);
+  for (const e of [
+    "502 Bad Gateway",
+    "Max retries exceeded with url: /rest/api/2/search?jql=project+%3D+%22ABC%22",
+    "The value 'ABCD' does not exist for the field 'project'.",
+    "An issue with key 'ABC' does not exist for field 'key'.",
+    "Jira project 'ABC' is outside the configured JIRA_PROJECTS_FILTER or could not be verified.",
+  ])
+    assert.equal(check(no, ["[]"], [e]).code, "ANSWER_INVALID", e);
+  assert.equal(eventProblem(event), null);
+  assert.equal(eventProblem({ kind: "project_check", projectKey: "A B" }), "projectKey");
+});
+
+test("easy-tracker-setup T4 E3: a token check gives Jira's login name, not its inner key, whichever of the two claude names; any other tracker's id stays as it is", () => {
+  const check = (user, result) => {
+    try {
+      return checkAnswer({ kind: "whoami" }, { results: [JSON.stringify(result)], errors: [], calls: 1, answer: JSON.stringify({ ok: true, user }), refusal: null, completed: true }, "secret-token").user;
+    } catch (e) {
+      return e.code;
+    }
+  };
+  const jira = { success: true, user: { account_id: null, display_name: "큐에이 관리자", name: "qa-admin", email: "qa@example.com", avatar_url: null, key: "JIRAUSER10100" } };
+  for (const named of ["JIRAUSER10100", "qa-admin", "qa@example.com", "큐에이 관리자"]) assert.equal(check(named, jira), "qa-admin", named);
+  assert.equal(check("JIRAUSER10101", jira), "ANSWER_INVALID", "another user than the tracker's");
+  assert.equal(check("5b10a2844c20165700ede21g", { user: { account_id: "5b10a2844c20165700ede21g", display_name: "A", name: null, key: null } }), "5b10a2844c20165700ede21g");
+  assert.equal(check("u-1", { id: "u-1", name: "Alice Kim", displayName: "alice" }), "u-1");
+  assert.equal(check("alice", { accountId: "alice" }), "alice");
+  assert.equal(check("K1", { key: "K1", name: "Alice" }), "K1", "no display name beside it: not a Jira user");
+  assert.equal(check("K1", { key: "K1", name: "two words", display_name: "x" }), "K1");
+  assert.equal(check("K1", { key: "K1", name: "a-secret-token", display_name: "x" }), "ANSWER_INVALID");
+  assert.match(trackerPrompt({ kind: "whoami" }, null), /in Jira the profile's "name", not its "key"/);
 });

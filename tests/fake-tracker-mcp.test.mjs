@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { IMAGE } from "../src/runners/container-verifier.ts";
+import { TRACKER_PRESETS } from "../src/hub/tracker-presets.ts";
 
 const DIR = fileURLToPath(new URL("./fixtures/fake-tracker-mcp/", import.meta.url));
 const SERVER = join(DIR, "server.mjs");
@@ -220,5 +221,126 @@ test("T2: the image is built from the task sandbox's pinned node base and runs t
   const from = dockerfile.match(/^FROM (\S+)$/m)[1];
   assert.equal(from.replace(/^node:[^@]+@/, "node@"), IMAGE);
   assert.match(dockerfile, /^COPY server\.mjs \/app\/server\.mjs$/m);
+  assert.match(dockerfile, /^COPY jira\.mjs jira-tools\.json \/app\/$/m);
   assert.match(dockerfile, /^ENTRYPOINT \["node", "\/app\/server\.mjs"\]$/m);
+});
+
+// ---- Jira mode (easy-tracker-setup T2): mcp-atlassian 0.24.10 on a Jira, as the Hub's Jira preset starts it ----
+
+const PLAN = "11111111-2222-4333-8444-555555555555";
+const SHARE = "99999999-2222-4333-8444-555555555555";
+/** What the Hub's preset gives the server, with the token as the Office passes it; the FAKE_* settings are the image's. */
+const jiraEnv = (s, extra = {}) => ({
+  ...Object.fromEntries(TRACKER_PRESETS.jira.settings("https://jira.example.com").map((x) => [x.name, x.value])),
+  JIRA_PERSONAL_TOKEN: TOKEN_A,
+  FAKE_TRACKER_USERS: users,
+  FAKE_TRACKER_CALLS: s.calls,
+  FAKE_TRACKER_STATE: s.state,
+  FAKE_TRACKER_PROJECTS: "XYZ=Other",
+  FAKE_TRACKER_SEED: "XYZ-7=Story",
+  ...extra,
+});
+const phrase = (marker) => `project = "ABC" AND description ~ "\\"${marker}\\""`;
+
+test("easy-tracker-setup T2: with the preset's settings it is mcp-atlassian: exactly the tools the preset names, text and structured answers", async (t) => {
+  const s = scratch(t);
+  const c = await client(t, jiraEnv(s));
+  const { result } = await c.request("tools/list", {});
+  assert.deepEqual(result.tools.map((x) => x.name).sort(), jiraEnv(s).ENABLED_TOOLS.split(",").sort());
+  const me = await c.request("tools/call", { name: "jira_get_user_profile", arguments: { user_identifier: "me" } });
+  assert.deepEqual(me.result.structuredContent, { result: me.result.content[0].text });
+  assert.equal(JSON.parse(me.result.content[0].text).user.name, "user-a");
+  assert.deepEqual(await c.call("jira_delete_issue", { issue_key: "XYZ-7" }), { isError: true, text: "Unknown tool: jira_delete_issue" });
+  assert.match((await c.call("jira_get_issue", { key: "XYZ-7" })).text, /^2 validation errors for call\[get_issue\]/);
+  // Fewer tools named, fewer there.
+  const few = await client(t, jiraEnv(s, { ENABLED_TOOLS: "jira_get_issue" }));
+  assert.equal((await few.request("tools/list", {})).result.tools.length, 1);
+  assert.match((await few.call("jira_search", { jql: "project = ABC" })).text, /^Unknown tool/);
+});
+
+test("easy-tracker-setup T2: a Story and a linked Task: the marker survives the markup, links show only when asked for, each side its own way", async (t) => {
+  const s = scratch(t);
+  const c = await client(t, jiraEnv(s));
+  const story = await c.call("jira_create_issue", { project_key: "ABC", issue_type: "Story", summary: "로그인", description: `**왜** 실패했는지\n\n- a\n\npazmo:${PLAN}` });
+  assert.equal(story.message, "Issue created successfully");
+  assert.match(story.issue.description, /^\*왜\* 실패했는지\n\* a\n\npazmo:/, "a create answers with Jira's own markup");
+  await c.call("jira_create_issue", { project_key: "ABC", issue_type: "Task", summary: "로그인 · web", description: `pazmo:${PLAN}/${SHARE}`, additional_fields: '{"timetracking":{"originalEstimate":"4h"}}' });
+  const read = await c.call("jira_get_issue", { issue_key: "ABC-1" });
+  assert.match(read.description, new RegExp(`^\\*\\*왜\\*\\* 실패했는지\\n- a\\n\\npazmo:${PLAN}$`));
+  // Jira's text search goes by words: the plan's marker finds its Tasks as well, a Task's marker only that Task.
+  assert.deepEqual((await c.call("jira_search", { jql: phrase(`pazmo:${PLAN}`) })).issues.map((i) => i.key).sort(), ["ABC-1", "ABC-2"]);
+  assert.deepEqual((await c.call("jira_search", { jql: phrase(`pazmo:${PLAN}/${SHARE}`) })).issues.map((i) => i.key), ["ABC-2"]);
+  assert.equal((await c.call("jira_search", { jql: phrase("pazmo:22222222-2222-4333-8444-555555555555") })).total, 0);
+
+  await c.call("jira_create_issue_link", { link_type: "Issue split", inward_issue_key: "ABC-1", outward_issue_key: "ABC-2" });
+  assert.equal((await c.call("jira_get_issue", { issue_key: "ABC-1" })).issuelinks, undefined, "not among the default fields");
+  const [down] = (await c.call("jira_get_issue", { issue_key: "ABC-1", fields: "issuelinks" })).issuelinks;
+  const [up] = (await c.call("jira_get_issue", { issue_key: "ABC-2", fields: "issuelinks" })).issuelinks;
+  assert.deepEqual([down.type.outward, down.outward_issue.key, down.inward_issue], ["split to", "ABC-2", undefined]);
+  assert.deepEqual([up.type.inward, up.inward_issue.key, up.outward_issue], ["split from", "ABC-1", undefined]);
+});
+
+test("easy-tracker-setup T2: writes answer as mcp-atlassian does: a refused field is no error, Done is reached through a status in progress, work needs a full time", async (t) => {
+  const s = scratch(t);
+  const c = await client(t, jiraEnv(s, { FAKE_JIRA_WITHOUT: "issue-split,dates-screen", FAKE_JIRA_RESOLUTION: "required" }));
+  await c.call("jira_create_issue", { project_key: "ABC", issue_type: "Task", summary: "t" });
+  assert.ok(!(await c.call("jira_get_link_types")).some((l) => l.name === "Issue split"));
+  assert.ok((await c.call("jira_search_fields", { keyword: "Target start" })).some((f) => f.id === "customfield_10301"), "the field exists");
+  const refused = await c.call("jira_update_issue", { issue_key: "ABC-1", fields: '{"customfield_10301":"2026-12-23"}', return_fields: "summary" });
+  assert.deepEqual([refused.message, refused.operations_performed], ["Issue update failed", []]);
+  assert.match(refused.operations_failed[0], /customfield_10301' cannot be set\. It is not on the appropriate screen/);
+  assert.equal((await c.call("jira_assign_issue", { issue_key: "ABC-1", assignee: "user-a" })).issue.assignee.name, "user-a");
+  assert.match((await c.call("jira_transition_issue", { issue_key: "ABC-1", transition_id: "Resolve Issue" })).text, /Transition 'Resolve Issue' not found\. Available options: Start Progress \(21\), Cancel Issue \(51\)/);
+  await c.call("jira_transition_issue", { issue_key: "ABC-1", transition_id: "21" });
+  assert.match((await c.call("jira_transition_issue", { issue_key: "ABC-1", transition_id: "41" })).text, /Resolution is required/);
+  assert.equal((await c.call("jira_transition_issue", { issue_key: "ABC-1", transition_id: "41", fields: '{"resolution":{"name":"Done"}}' })).issue.status.name, "Done");
+  assert.match((await c.call("jira_add_worklog", { issue_key: "ABC-1", time_spent: "1h", started: "2026-12-23" })).text, /Error adding worklog: Can not deserialize/);
+  await c.call("jira_add_worklog", { issue_key: "ABC-1", time_spent: "1h 5m", started: "2026-12-23T09:00:00.000+0900", comment: `pazmo:${PLAN}/${SHARE}` });
+  assert.deepEqual((await c.call("jira_get_worklog", { issue_key: "ABC-1" })).worklogs.map((w) => [w.time_spent, w.started, w.comment, w.author]), [["1h 5m", "2026-12-23 09:00:00+09:00", `pazmo:${PLAN}/${SHARE}`, "user-a"]]);
+  const none = await client(t, jiraEnv(scratch(t), { FAKE_JIRA_WITHOUT: "dates" }));
+  assert.ok(!(await none.call("jira_search_fields", { keyword: "Target start" })).some((f) => /^Target/.test(f.name)));
+  assert.deepEqual(await none.call("jira_get_project_issue_types", { project_key: "NOPE" }), [], "a project that is not there is an empty list, as in the real one");
+});
+
+test("easy-tracker-setup T2, E9: JIRA_PROJECTS_FILTER, as the Hub sets it, keeps reads and writes in the named projects", async (t) => {
+  const s = scratch(t);
+  const within = (...projects) => ({ JIRA_PROJECTS_FILTER: TRACKER_PRESETS.jira.within(projects).value });
+  const c = await client(t, jiraEnv(s, within("ABC")));
+  const no = /is outside the configured JIRA_PROJECTS_FILTER/;
+  assert.match((await c.call("jira_create_issue", { project_key: "XYZ", issue_type: "Task", summary: "x" })).text, no);
+  await c.call("jira_create_issue", { project_key: "ABC", issue_type: "Task", summary: "x" });
+  for (const [tool, args] of [
+    ["jira_get_issue", {}], ["jira_update_issue", { fields: '{"summary":"x"}' }], ["jira_assign_issue", { assignee: "user-a" }],
+    ["jira_transition_issue", { transition_id: "21" }], ["jira_add_worklog", { time_spent: "1h" }],
+  ])
+    assert.match((await c.call(tool, { issue_key: "XYZ-7", ...args })).text, no, tool);
+  const link = { link_type: "Relates", inward_issue_key: "XYZ-7", outward_issue_key: "ABC-1" };
+  assert.match((await c.call("jira_create_issue_link", link)).text, no);
+  assert.equal((await c.call("jira_search", { jql: "project = XYZ" })).total, 0);
+  // With the existing issue's project named as well, the plan can be linked to it.
+  const both = await client(t, jiraEnv(s, within("ABC", "XYZ")));
+  assert.equal((await both.call("jira_create_issue_link", link)).success, true);
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(s.state, "utf8")).issues).sort(), ["ABC-1", "XYZ-7"]);
+});
+
+test("easy-tracker-setup T2: a refused token and a Jira that is down, and the store mode with each server's own settings", async (t) => {
+  const s = scratch(t);
+  const bad = await client(t, jiraEnv(s, { JIRA_PERSONAL_TOKEN: "not-the-token" }));
+  const who = await bad.call("jira_get_user_profile", { user_identifier: "me" });
+  assert.deepEqual([who.success, /^Authentication failed for Jira API \(401\)/.test(who.error)], [false, true], "the profile tool says so without an error");
+  assert.deepEqual(await bad.call("jira_create_issue", { project_key: "ABC", issue_type: "Task", summary: "x" }), { isError: true, text: "Error calling tool 'create_issue': Unauthorized (401)" });
+  assert.equal(readFileSync(s.calls, "utf8").includes("not-the-token"), false);
+  const down = await client(t, jiraEnv(s, { FAKE_TRACKER_UNREACHABLE: "1" }));
+  assert.match((await down.call("jira_search", { jql: "project = ABC" })).text, /timed out/);
+
+  const at = scratch(t);
+  const { ENABLED_TOOLS: _tools, JIRA_PERSONAL_TOKEN: _token, ...storeEnv } = jiraEnv(at);
+  const store = spawn(process.execPath, [SERVER, "serve"], { env: { PATH: process.env.PATH, ...storeEnv }, stdio: ["ignore", "pipe", "pipe"] });
+  t.after(() => store.kill());
+  const port = await new Promise((resolve) => store.stdout.once("data", (d) => resolve(JSON.parse(String(d)).listening)));
+  const settings = Object.fromEntries(TRACKER_PRESETS.jira.settings("https://jira.example.com").map((x) => [x.name, x.value]));
+  const viaStore = (extra = {}) => client(t, { ...settings, JIRA_PERSONAL_TOKEN: TOKEN_B, FAKE_TRACKER_STORE: `http://127.0.0.1:${port}`, ...extra });
+  assert.equal((await (await viaStore()).call("jira_create_issue", { project_key: "ABC", issue_type: "Task", summary: "x" })).issue.key, "ABC-1");
+  assert.match((await (await viaStore({ JIRA_PROJECTS_FILTER: "XYZ" })).call("jira_get_issue", { issue_key: "ABC-1" })).text, /outside the configured/);
+  assert.deepEqual(callsOf(at).map((l) => [l.tool, l.user, l.isError]), [["jira_create_issue", "user-b", false], ["jira_get_issue", "user-b", true]]);
 });

@@ -12,7 +12,8 @@ version of the container Office on this Mac in five steps (필요한 프로그�
 로그인, 내 Mac 연결). Three of them are the person's own: a Claude login code, a GitHub one-time code and the address
 that allows this Mac. They read a terminal, and they must never pass through this conversation. So the launcher opens a
 new Terminal window that runs exactly that line, the person follows it there, and afterwards you read only the install's
-own record and the hub's setup checks, through the launcher.
+own record and the hub's setup checks, through the launcher. Once the install is done, the window may ask whether to
+turn 작업 기록 on: the person answers it there, never here.
 
 The launcher is `sh "${CLAUDE_PLUGIN_ROOT}/scripts/office-install.sh"`. Run it as written here; the folder this
 conversation runs in does not matter.

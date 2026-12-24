@@ -97,7 +97,7 @@ const allow = async (who, name) => {
   return { to: `${res.status} ${res.headers.location}`, deviceCode: started.json.deviceCode };
 };
 const link = (who) => c.macCall(t, S.mac[who].macToken, "POST", "/api/mac/link", { repoId: S.repoId });
-const trackerForm = (server) => ({ server, settings: server ? "JIRA_URL=https://jira.example.com" : "", tokenName: server ? "JIRA_PERSONAL_TOKEN" : "", issueUrl: server ? "https://jira.example.com/browse/{key}" : "" });
+const trackerForm = (server) => ({ preset: "direct", server, settings: server ? "JIRA_URL=https://jira.example.com" : "", tokenName: server ? "JIRA_PERSONAL_TOKEN" : "", issueUrl: server ? "https://jira.example.com/browse/{key}" : "" });
 // Moves a time of that member's Mac back in the test hub's database: `heard` (its last heartbeat) or `paired`.
 const age = (who, what, seconds, data) => {
   const column = { heard: "last_seen", paired: "created_at" }[what] ?? c.refuse(`no time ${what}`);
@@ -164,7 +164,11 @@ const steps = {
     if (args[2] === "tracker") await c.macCall(t, S.mac[args[0]].macToken, "POST", "/api/mac/tracker-token", { state: "missing" });
   },
   async link() { await link(args[0]); },
-  async token() { await c.macCall(t, S.mac[args[0]].macToken, "POST", "/api/mac/tracker-token", { state: "ok", user: "qa.member" }); },
+  // What `tracker on` in the person's terminal does: the token works, and their 작업 기록 is on.
+  async token() {
+    await c.macCall(t, S.mac[args[0]].macToken, "POST", "/api/mac/tracker-token", { state: "ok", user: "qa.member" });
+    await form(args[0], "/me/tracker-records", { csrf: csrfOf(await page(args[0], "/tracker")), on: "1" });
+  },
 };
 await c.runFixture(async () => {
   await (steps[command] ?? c.refuse(`unknown step ${command}`))();

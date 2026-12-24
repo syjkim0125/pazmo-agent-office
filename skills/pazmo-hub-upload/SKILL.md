@@ -1,6 +1,6 @@
 ---
 name: pazmo-hub-upload
-description: Use when the PL asks to put what this conversation worked out on the team Hub (for example "허브에 올려줘", "직접 수행으로 허브에 올려줘", "EEVEE-77에 붙여서 허브에 올려줘" or "put this on the Hub"), asks how the Hub's kit plans are going (for example "허브 기획 어떻게 됐어?"), answers a kit question, a plan or a final review you showed from the Hub (for example "승인", "수락" or "고쳐서 수락"), or when a team member asks about their 작업 기록 (for example "작업 기록 켜 줘", "작업 기록 켜졌어?", "작업 기록 안내 글 보여 줘" or "토큰 넣어 줘"). Starts a kit plan on the Hub at once from a summary of the conversation with `~/.pazmo/bin/pazmo-office team plan start`, shows the PL's plans with `team plan status`, sends only the PL's own answer, 계획 승인 or final review call with `team plan answer`, `approve` or `review`, and turns 작업 기록 on or off or shows it with `tracker on|off|status|guide`.
+description: Use when the PL asks to put what this conversation worked out on the team Hub (for example "허브에 올려줘", "직접 수행으로 허브에 올려줘", "EEVEE-77에 붙여서 허브에 올려줘" or "put this on the Hub"), asks how the Hub's kit plans are going (for example "허브 기획 어떻게 됐어?"), answers a kit question, a plan or a final review you showed from the Hub (for example "승인", "수락" or "고쳐서 수락"), or when a team member asks about their 작업 기록 (for example "작업 기록 켜 줘", "작업 기록 켜졌어?", "작업 기록 안내 글 보여 줘", "이 프로젝트 Jira는 ABC로 해 줘" or "토큰 넣어 줘"). Starts a kit plan on the Hub at once from a summary of the conversation with `~/.pazmo/bin/pazmo-office team plan start`, shows the PL's plans with `team plan status`, sends only the PL's own answer, 계획 승인 or final review call with `team plan answer`, `approve` or `review`, and handles 작업 기록 with `tracker`.
 ---
 
 # Kit plans on the team Hub, from this conversation
@@ -15,9 +15,9 @@ wants the team Hub to plan and build it, or wants to follow and answer the plans
   `team upload` and never writes its Task file (the last section is about that command).
 - "허브 기획 어떻게 됐어?", or any other question about the PL's plans on the Hub: **show the PL's plans**.
 - The PL's word to a kit question, a plan or a final review you showed from the Hub: **send it**.
-- "작업 기록 켜 줘", "작업 기록 꺼 줘", "작업 기록 켜졌어?", "작업 기록 안내 글 보여 줘", "토큰 넣어 줘", or any other
-  question about the person's own 작업 기록 (the Office's records in the team's tracker): **작업 기록** (below). This
-  one is for every team member, not only the PL.
+- "작업 기록 켜 줘", "작업 기록 꺼 줘", "작업 기록 켜졌어?", "작업 기록 안내 글 보여 줘", "이 프로젝트 Jira는 ABC로
+  해 줘", "토큰 넣어 줘", or any other question about 작업 기록 (the Office's records in the team's tracker): **작업
+  기록** (below). This one is for every team member, not only the PL.
 
 Use this only on the person's own Mac, the one the Hub's install line (`curl -fsSL https://<hub>/install.sh | sh`, on
 the Hub's /mac page) connected. The folder this conversation runs in does not matter.
@@ -247,28 +247,80 @@ when nothing in that plan waits for the kind of word the PL said (a "수락" whi
 
 ## 작업 기록
 
-작업 기록 is each team member's own switch on the Hub (the Hub's 작업 기록 연동 page, 내 설정): while it is on, that
-member's Office records in the team's tracker, under the member's name, the plans they start and the repo shares
-their Office takes, as the project's 기록 안내 글 says. These commands change or read only the switch of the member
-this Mac is connected as, never anyone else's. They print lines for the person, not JSON:
+While a member's 작업 기록 is on, their Office records in the team's tracker (Jira, say), under the member's name, the
+plans they start and the repo shares their Office takes. Each member has their own switch; each project has a Jira
+project key, which says where its records go. These commands act only as the member this Mac is connected as:
 
 ```sh
-~/.pazmo/bin/pazmo-office tracker on
+~/.pazmo/bin/pazmo-office tracker on --check
 ~/.pazmo/bin/pazmo-office tracker off
 ~/.pazmo/bin/pazmo-office tracker status
 ~/.pazmo/bin/pazmo-office tracker guide [--project '<project name or id>']
+~/.pazmo/bin/pazmo-office tracker projects
+~/.pazmo/bin/pazmo-office tracker key --project '<project id>' --key '<key>'
 ```
 
-- "작업 기록 켜 줘": run `tracker on`. Its first line is `작업 기록을 켰습니다.`; begin your reply with it. Say every
-  other line it printed too, as it is (a hub without a tracker MCP server, or a `작업 기록 연결됨: 아직: …` line with
-  the token command under it).
-- "작업 기록 꺼 줘": run `tracker off` and say what it printed, beginning with `작업 기록을 껐습니다.`.
+What they print for the person is said word for word.
+
+### "작업 기록 켜 줘"
+
+Run `tracker on --check` first, never `tracker on`. It changes nothing and says in `next=` what to do:
+
+- `next=ask`: ask the person the `say=` sentence, word for word, and end your turn there. The answer lets the Office
+  use the Jira token of this Mac's Claude Code, so "작업 기록 켜 줘" is not that answer, however it was said. Only when the
+  person then says yes ("응"), run the `run=` command exactly as printed, with the Bash tool's timeout at 300000 ms (it
+  takes 1 to 2 minutes), and say what it printed. On a no, run nothing and say `나중에 켜려면
+  ~/.pazmo/bin/pazmo-office tracker on 을 실행하세요.`
+- `next=terminal`: do not run it. Say:
+
+  ```text
+  Mac 터미널에서 아래 명령을 실행하세요. 물으면 Enter를 누르고 토큰을 붙여 넣습니다(화면에 보이지 않습니다).
+  ~/.pazmo/bin/pazmo-office tracker on
+  ```
+- `next=on`: there is nothing to ask. Run the `run=` command and say what it printed.
+- `next=done`: it is on already; run nothing. Say the `say=` line, or without one `작업 기록이 켜져 있습니다. 토큰은
+  Office가 확인하는 중입니다.`
+
+When the `run=` command is refused: `TRACKER_ADDRESS_CHANGED`: say the sentence, run `--check` again and ask anew.
+`TRACKER_CLAUDE_NONE`, `TRACKER_TOKEN_REFUSED`: say the sentence; the person runs the command in it. When it broke off
+without an answer: `tracker status`.
+
+The Office copies that token once, and it stays in this Mac's Office. Someone who changes the token in Claude Code later
+puts the new one in with `tracker login` in their terminal, or with `tracker on` once Jira refuses the old one.
+
+The yes is to one address. When the Hub's admin changes it, the token stays where it is, the person's records stop, and
+`tracker status` says `허브의 트래커 주소가 바뀌었습니다. …`: say that sentence. They go on once the person answers for the
+new address: when they ask to turn 작업 기록 on or to go on recording, run `--check` as above, which asks again. An
+earlier yes does not count, and neither does your own guess that the new address is fine.
+
+### "이 프로젝트 Jira는 ABC로 해 줘"
+
+1. Run `tracker projects`. It prints
+   `{"off":null,"projects":[{"id":"…","name":"쿠폰 개편","key":"OLD","check":"확인됨: 쿠폰","may":true,"editors":null}]}`:
+   each project's key now (`""` for none), what is known of it, and whether this member may change it. When `off` is a
+   sentence, say it and stop.
+2. Pick the project: the one the person or this conversation names, or the only one. Else ask which, with the names.
+   Never guess it, not from the folder's name either.
+3. `may` is false: say its `editors` sentence and stop. Do not ask for a yes and do not try to save.
+4. Ask `<project name>의 Jira 프로젝트 키를 ABC로 저장할까요?`, with `지금은 OLD입니다.` when it has a key, and end your
+   turn there. Always, also when the request already named both: the key decides where every member's records of that
+   project go, and the request is not the yes.
+5. Only when the person says yes to that very project and key, run `tracker key` with the project's `id` and the key,
+   and say what it printed (`저장했습니다: 쿠폰 개편 → ABC`). On a no, run nothing and say `저장하지 않았습니다.` Another
+   project or key in the answer is a new request: ask again.
+
+Whether Jira has that key shows as `check` a few minutes later, when the person's own 작업 기록 is connected. 덧붙일 규칙
+stay as they are; they, and an emptied key, are changed on the Hub's 작업 기록 연동 page.
+
+### The rest
+
+- "작업 기록 꺼 줘": run `tracker off` and say what it printed.
 - "작업 기록 켜졌어?", or any other question about whether it is on or works: run `tracker status` and say what it
-  printed, as it is: `작업 기록 켜짐` or `작업 기록 꺼짐` first, then the hub's lines (작업 기록 연결됨, or a hub
-  without a server). Only say; turn it on or off only when the person asks for that.
+  printed. Turn it on or off only when the person asks for that.
 - "작업 기록 안내 글 보여 줘": run `tracker guide`, with `--project '<name>'` when the person named a project or the
-  conversation is about one (as in step 2 of the start). Show what it printed in full and unchanged: no summary, no
-  translation. The 기록 안내 글 is read only here: only the Hub's admin changes it, on the 작업 기록 연동 page.
+  conversation is about one. Show what it printed in full and unchanged: no summary, no translation. With Jira the Hub
+  makes that text from the project's key and its 덧붙일 규칙; with 직접 입력 the Hub's admin writes it on the 작업 기록
+  연동 page.
 - "토큰 넣어 줘", or a tracker token in any other way: never ask for, accept, repeat, store or use a token in this
   conversation, and never run `tracker login` yourself. Say:
 
@@ -280,10 +332,14 @@ this Mac is connected as, never anyone else's. They print lines for the person, 
   When the person already pasted a token here, do not say it back or use it; add that it is now in this conversation,
   so it is safer to make a new token in the tracker and put that one in with the command.
 
-The Hub shows the switch and 작업 기록 연결됨 on its 작업 기록 연동 and /mac pages too. A refusal prints
-`{"code":"…","error":"…"}`: pass the `error` sentence on as it is (`OFFICE_OFF` as in Errors; `HUB_TOO_OLD` when the
-Hub cannot do this from a Mac yet, and the person uses the 작업 기록 연동 page; `TRACKER_PROJECT` when `--project` names
-no project: run `tracker guide` without it).
+A refusal prints `{"code":"…","error":"…"}`: say the `error` sentence as it is. Two have more to do: `OFFICE_OFF` as in
+Errors, and `TRACKER_PROJECT` (`--project` names no project, or several): run it without `--project`, or `tracker
+projects`, and pick from those.
+
+A command that prints `사용법:`, or `ARGUMENT` with `container tracker needs an action`, is older than this guide (it
+follows the Office by itself, within minutes while the person is logged in). Do not try others. For "작업 기록 켜 줘" say
+the block of `next=terminal`: that command works in every version. For a project's key say `이 Mac의 Office 명령이 아직
+프로젝트 키를 바꾸지 못하는 버전입니다. 허브의 작업 기록 연동 페이지에서 바꾸세요.`
 
 ## Never
 
@@ -297,7 +353,10 @@ no project: run `tracker guide` without it).
 - Create, change, comment on or log work on a tracker issue (Jira, Notion, Linear, …) for a Hub plan or its repo
   shares yourself, also when this conversation has a tracker tool: the Offices record them (작업 기록), and a record of
   yours would be a second one.
-- Ask for, accept or repeat a tracker token, or turn anyone's 작업 기록 on or off unasked.
+- Ask for, accept or repeat a tracker token, or read one yourself from `~/.claude.json` or anywhere else.
+- Run `tracker on --from-claude` before the person said yes to the `next=ask` question, or put another address in it.
+- Save a project's key before the person said yes to that project and that key.
+- Turn 작업 기록 on or off unasked.
 
 ## Errors
 

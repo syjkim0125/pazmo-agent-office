@@ -8,6 +8,8 @@
 //   refused (the API refuses the turn) | no-call (answers ok without calling the tracker)
 //   cut-story | cut-task (stops without an answer right after making the Story, or the first Task: an Office that
 //   stopped mid-record) | false-reuse (says it reused the seeded EEVEE-77, which carries no marker, as the Story)
+//   hasty (a look-up of a project key that takes an empty list for "there is no such project")
+// The look-up of a project key (easy-tracker-setup T3) goes the way the Hub's Jira guide says, on the Jira mode's tools.
 import { spawn } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -120,6 +122,16 @@ const hm = (min) => [Math.floor(min / 60) ? `${Math.floor(min / 60)}h` : "", min
 const marker = (share) => `pazmo:${event.planId}${share ? `/${share}` : ""}`;
 if (mode === "no-call") finish({ ok: true, user: "alice", issues: [] });
 try {
+  const lookUp = /whether the tracker has the project (\S+) for this token/.exec(prompt)?.[1];
+  if (lookUp) {
+    const own = (list) => list.some((p) => p.key === lookUp);
+    const me = await call("jira_get_user_profile", { user_identifier: "me" });
+    if (!me.success) finish({ ok: false, reason: me.error, ...(/401/.test(me.error) ? { token: "refused" } : {}) });
+    if (own(await call("jira_search_projects", { query: lookUp, max_results: 50 }))) finish({ ok: true, found: true });
+    if (mode === "hasty") finish({ ok: true, found: false });
+    const seen = await call("jira_search", { jql: `project = "${lookUp}"`, fields: "project", limit: 1 }).catch((e) => finish(/does not exist/.test(e.message) ? { ok: true, found: false } : { ok: false, reason: e.message }));
+    finish({ ok: true, found: seen.issues.length > 0 || own(await call("jira_get_all_projects", {})) });
+  }
   if (event.kind === "whoami") {
     const me = await call("whoami", {});
     finish(mode === "lie" ? { ok: true, user: "mallory" } : { ok: true, user: me.accountId });

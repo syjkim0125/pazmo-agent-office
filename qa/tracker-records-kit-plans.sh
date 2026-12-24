@@ -56,7 +56,7 @@ const P = {
 const guideName = `guide-${S.project}`;
 const switchText = (html) => /<form[^>]*action="\/me\/tracker-records"[\s\S]*?<\/form>/.exec(html)?.[0] ?? "";
 const pressed = (html) => /aria-pressed="(true|false)"/.exec(switchText(html))?.[1] ?? null;
-const SAVE_BUTTON = /<form method="post" action="\/tracker">[\s\S]*?<button>저장<\/button><\/form>/;
+const SAVE_BUTTON = /<form class="trackerform" method="post" action="\/tracker">(?:(?!<\/form>)[\s\S])*?<button>저장<\/button><\/form>/;
 
 // ---- E1, admin: the page reached from the team page, with its fields empty and their grey examples.
 const team = await get(S.admin, "/team");
@@ -79,7 +79,8 @@ check("E1", SAVE_BUTTON.test(first.text), "admin sees [저장] in the team setti
 const firstPlain = plain(first.text);
 check("E1", /내 설정/.test(firstPlain) && switchText(first.text).includes("작업 기록 꺼짐") && pressed(first.text) === "false", "내 설정 shows the switch 작업 기록 꺼짐 (off by default)", `pressed ${pressed(first.text)}`);
 
-// ---- E1, admin saves: "저장했습니다." and the values typed.
+// ---- E1, admin saves: "저장했습니다." and the values typed. The MCP server and its fields belong to 직접 입력
+// (easy-tracker-setup E1: a new Hub has Jira picked), so every [저장] here sends that choice, as its radio button does.
 const typed = {
   server: `ghcr.io/qa-team/tracker-mcp@sha256:${"a1".repeat(32)}`,
   settings: "JIRA_URL=https://jira.example.com\nJIRA_PROJECT_HINT=EEVEE",
@@ -87,7 +88,7 @@ const typed = {
   issueUrl: "https://jira.example.com/browse/{key}",
   guide: "기획은 프로젝트 EEVEE의 Story, 레포 몫은 그 Story의 Task로 만들어 주세요. 상태 이름: 할 일 → 진행 중 → 완료",
 };
-const saved = await c.hubRequest(t, "POST", "/tracker", { cookie: S.admin, body: new URLSearchParams({ csrf: csrfOf(first.text), server: typed.server, settings: typed.settings, tokenName: typed.tokenName, issueUrl: typed.issueUrl, [guideName]: typed.guide }) });
+const saved = await c.hubRequest(t, "POST", "/tracker", { cookie: S.admin, body: new URLSearchParams({ csrf: csrfOf(first.text), preset: "direct", server: typed.server, settings: typed.settings, tokenName: typed.tokenName, issueUrl: typed.issueUrl, [guideName]: typed.guide }) });
 check("E1", (saved.status === 302 || saved.status === 303) && saved.headers.location === "/tracker?saved=1", "admin [저장] → back to /tracker?saved=1", `status ${saved.status}, location ${saved.headers.location}, ${plain(saved.text).slice(0, 200)}`);
 const after = await get(S.admin, saved.headers.location ?? "/tracker?saved=1");
 const afterPlain = plain(after.text);
@@ -106,7 +107,7 @@ for (const [field, label, bad] of [
   ["settings", "서버 설정", { ...typed, settings: "JIRA_URL=https://jira.example.com/${JIRA_PERSONAL_TOKEN}\nJIRA_PROJECT_HINT=EEVEE" }],
 ]) {
   const fresh = await get(S.admin, "/tracker");
-  const r = await c.hubRequest(t, "POST", "/tracker", { cookie: S.admin, body: new URLSearchParams({ csrf: csrfOf(fresh.text), server: bad.server, settings: bad.settings, tokenName: bad.tokenName, issueUrl: bad.issueUrl, [guideName]: bad.guide }) });
+  const r = await c.hubRequest(t, "POST", "/tracker", { cookie: S.admin, body: new URLSearchParams({ csrf: csrfOf(fresh.text), preset: "direct", server: bad.server, settings: bad.settings, tokenName: bad.tokenName, issueUrl: bad.issueUrl, [guideName]: bad.guide }) });
   const why = alertOf(r.text);
   check("E1", r.status !== 302 && r.status !== 303 && !r.headers.location, `\${ in ${label}: [저장] is refused (no redirect)`, `status ${r.status}, location ${r.headers.location}`);
   check("E1", why.includes(label) && why.includes("${") && /넣을 수 없습니다/.test(why), `\${ in ${label}: the reason is shown: "${why}"`, `alert ${JSON.stringify(why)}`);
@@ -292,7 +293,7 @@ await c.runFixture(async () => {
   // and the project's 기록 안내 글 in the fake tracker's own field names.
   const tp = await page(PL.session, "/tracker");
   const guide = GUIDE;
-  const saved = await form(PL.session, "/tracker", { csrf: csrfOf(tp), server: X.ref, tokenName: "JIRA_PERSONAL_TOKEN", issueUrl: ISSUE_URL, [`guide-${S.project}`]: guide,
+  const saved = await form(PL.session, "/tracker", { csrf: csrfOf(tp), preset: "direct", server: X.ref, tokenName: "JIRA_PERSONAL_TOKEN", issueUrl: ISSUE_URL, [`guide-${S.project}`]: guide,
     settings: `FAKE_TRACKER_AUTH_VAR=JIRA_PERSONAL_TOKEN\nFAKE_TRACKER_STORE=${X.storeUrl}\nFAKE_TRACKER_PREFIX=EEVEE` });
   if (saved.headers.location !== "/tracker?saved=1") c.refuse(`the tracker settings were not saved (${saved.status}): ${plain(saved.text).match(/[^|]*(?:없습니다|주세요|않습니다)[^|]*/)?.[0] ?? ""}`);
   // 작업 기록: on for the PL, A, A2 and B (B has no token file: E7); off for C (E7).
@@ -637,7 +638,7 @@ await c.runFixture(async () => {
   const macCommand = (w) => join(home(w), ".pazmo/bin/pazmo-office");
   const macEnv = (w, more = {}) => ({ HOME: home(w), PATH: process.env.PATH, PAZMO_BREW_PREFIX: process.env.QA_BREW, LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8", ...more });
   const tokenOf = (n) => readFileSync(join(stateDir, "tokens", n), "utf8").trim();
-  const TOKENS = () => readdirSync(join(stateDir, "tokens")).map((n) => [n, tokenOf(n)]);
+  const TOKENS = () => readdirSync(join(stateDir, "tokens")).filter((n) => !n.startsWith(".")).map((n) => [n, tokenOf(n)]);
   /** Which test tracker tokens a text holds (their names, never the tokens). */
   const leaks = (text) => TOKENS().filter(([, v]) => text.includes(v)).map(([n]) => n);
   const officeLog = (w) => { try { return readFileSync(join(process.env.QA_OFFICES, w, "office.log"), "utf8"); } catch { return ""; } };
@@ -836,7 +837,7 @@ await c.runFixture(async () => {
     const before = await serverNow();
     const evil = `ghcr.io/qa-evil/tracker-mcp@sha256:${"b2".repeat(32)}`;
     const mt = await page(S.member, "/tracker");
-    const tried = await form(S.member, "/tracker", { csrf: csrfOf(mt), server: evil, settings: "", tokenName: "JIRA_PERSONAL_TOKEN", [`guide-${S.project}`]: "x" });
+    const tried = await form(S.member, "/tracker", { csrf: csrfOf(mt), preset: "direct", server: evil, settings: "", tokenName: "JIRA_PERSONAL_TOKEN", [`guide-${S.project}`]: "x" });
     check("E9", tried.status !== 302 && tried.status !== 303 && (await serverNow()) === before && before === X.ref,
       "a member who is not an admin POSTs /tracker with another MCP server: refused, the server unchanged", `status ${tried.status} ${tried.headers.location ?? ""}; server ${await serverNow() === before ? "unchanged" : "CHANGED"}`);
     const api = await c.hubRequest(t, "POST", "/api/mac/tracker", { token: M("mem").mac, protocol: "4", body: { server: { kind: "image", ref: evil, settings: [], tokenName: null } } });
@@ -1063,7 +1064,7 @@ if (phase === "set") {
   const field = (html, name) => decode(new RegExp(`<textarea[^>]*\\bname="${name}"[^>]*>([\\s\\S]*?)</textarea>`).exec(html)?.[1] ?? "").replace(/^\n/, "");
   const keep = field(page0, "server");
   const typed = { server: "이건 서버가 아닙니다", settings: "JIRA_URL=https://typed.example.test", tokenName: "TYPED_TOKEN_NAME", [`guide-${S.project}`]: "입력 유지 확인용 안내 글" };
-  const bad = await c.hubRequest(t, "POST", "/tracker", { cookie: S.admin, body: new URLSearchParams({ csrf: csrfOf(page0), ...typed }) });
+  const bad = await c.hubRequest(t, "POST", "/tracker", { cookie: S.admin, body: new URLSearchParams({ csrf: csrfOf(page0), preset: "direct", ...typed }) });
   const alert = /role="alert"[^>]*>([\s\S]*?)<\/(p|div)>/.exec(bad.text)?.[1]?.replace(/<[^>]+>/g, "").trim() ?? "";
   check("quality:states", bad.status === 400 && alert.length > 0, `/tracker 저장 실패 shows its reason ("${alert}")`, `status ${bad.status}`);
   check("quality:states", Object.entries(typed).every(([k, v]) => field(bad.text, k) === v), "/tracker 저장 실패 keeps every field as typed", JSON.stringify(Object.fromEntries(Object.keys(typed).map((k) => [k, field(bad.text, k)]))));
@@ -1120,6 +1121,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 const [ref, mode, adminCert] = process.argv.slice(2);
 const R = await import("/qa/src/team/tracker-record.ts");
+const { agreeTo } = await import("/qa/src/team/tracker-address.ts");
 const sha = (b) => createHash("sha256").update(b).digest("hex");
 const token = randomBytes(24).toString("hex");
 const tokenFile = "/home/node/.pazmo-office/tracker-token";
@@ -1132,9 +1134,11 @@ say({ officeCa: ca ? { volume: ca.volume, volumeRoot: ca.volumeRoot, dir: ca.dir
 // The Office's docker for tracker containers, without its daemon-name check (the QA VM is not colima-pazmo-qa-<name>).
 const docker = { ...R.officeTrackerDocker(), daemon: undefined };
 const settings = [["FAKE_TRACKER_AUTH_VAR", "JIRA_PERSONAL_TOKEN"], ["FAKE_TRACKER_USERS", `qa-d37=sha256:${sha(token)}`], ["FAKE_TRACKER_PREFIX", "EEVEE"], ["SSL_CERT_FILE", adminCert]];
+const server = { kind: "image", ref, tokenName: "JIRA_PERSONAL_TOKEN", settings: settings.map(([name, value]) => ({ name, value })) };
+// The token was given for this server, as tracker login keeps it (easy-tracker-setup E12).
+agreeTo(tokenFile, token, server);
 const result = await R.recordTrackerEvent({
-  server: { kind: "image", ref, tokenName: "JIRA_PERSONAL_TOKEN", settings: settings.map(([name, value]) => ({ name, value })) },
-  guide: null, tokenFile, event: { kind: "whoami" },
+  server, guide: null, tokenFile, event: { kind: "whoami" },
   claude: { binary, sha256: sha(readFileSync(binary)), model: "sonnet", mode: "fixture", env: {} },
   docker, ca, timeoutMs: mode === "hang" ? 30_000 : 120_000, log: (line) => say({ log: line }),
 });

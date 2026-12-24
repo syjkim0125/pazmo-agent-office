@@ -9,6 +9,8 @@ import { StoryBoard } from "../src/hub/story-store.ts";
 import { startHubServer } from "../src/hub/server.ts";
 import { linkApi } from "../src/hub/link-api.ts";
 import { createRateLimit } from "../src/hub/rate-limit.ts";
+import { macClient } from "../src/team/mac.ts";
+import { trackerKeys } from "../src/team/tracker-switch.ts";
 import { startTestHub } from "./hub-fixture.mjs";
 
 const SECRET = /^[A-Za-z0-9_-]{43}$/;
@@ -687,6 +689,23 @@ test("tracker-records-kit-plans T5, E2, H4: a Mac token reads the Hub's tracker 
     assert.equal(res.json.error, "INVALID");
   }
   assert.equal(tracker.tokenState(b.id), "refused", "a refused report changes nothing");
+  // easy-tracker-setup T4: a new token took the refused one's place and nobody could check it yet. What was held is
+  // forgotten, so that it neither skips records nor has tracker on ask again.
+  for (const was of ["refused", "missing"]) {
+    await report({ state: was, user: null });
+    assert.deepEqual((await report({ state: "unchecked", user: null })).json, { ok: true });
+    assert.equal(tracker.tokenState(b.id), "unknown", was);
+    assert.equal("command" in (await setup()).tracker, false, "no word to put a token in");
+  }
+  // E12: the address changed and the token waits for its member's answer; the row says E12's sentence, and one answer ends it.
+  assert.deepEqual((await report({ state: "moved" })).json, { ok: true });
+  assert.equal(tracker.tokenState(b.id), "moved");
+  assert.deepEqual((await setup()).tracker, {
+    key: "tracker", label: "작업 기록 연결됨", state: "wait",
+    text: "허브의 트래커 주소가 바뀌었습니다. 이어서 기록하려면 터미널에서 ~/.pazmo/bin/pazmo-office tracker on 을 실행하세요.",
+  });
+  await report({ state: "ok", user: "alice" });
+  assert.equal((await setup()).tracker.state, "pass");
   for (const [method, path] of [["POST", "/api/mac/tracker"], ["GET", "/api/mac/tracker-token"]]) assert.equal((await mac(method, path, { token: macToken })).status, 405);
   assert.equal((await mac("GET", "/api/mac/tracker", { token: "x".repeat(43) })).status, 401);
 
@@ -708,7 +727,7 @@ test("tracker-records-kit-plans T9, S7, E2, E9: a Mac token reads and turns its 
   // Off by default, no server, no guide yet: the projects are listed with none.
   let r = await records("GET");
   assert.equal(r.status, 200);
-  assert.deepEqual(r.json, { recordsOn: false, server: false, projects: [{ id: pay, name: "결제", guide: null }, { id: coupons, name: "쿠폰 개편", guide: null }] });
+  assert.deepEqual(r.json, { recordsOn: false, server: false, emptyAddress: "jira", projects: [{ id: pay, name: "결제", guide: null }, { id: coupons, name: "쿠폰 개편", guide: null }] });
 
   // On: the member's own switch, with the page's 작업 기록 켜짐 event; the admin's stays off.
   r = await records("POST", { on: true });
@@ -754,4 +773,116 @@ test("tracker-records-kit-plans T9, S7, E2, E9: a Mac token reads and turns its 
   assert.equal((await mac("POST", "/api/mac/tracker-records", { token: "x".repeat(43), body: { on: false } })).status, 401);
   assert.equal(tracker.recordsOn(b.id), true);
   assert.equal((await mac("PUT", "/api/mac/tracker-records", { token: macToken })).status, 405);
+
+  // easy-tracker-setup T4 (E3, E4): a tracker picked by name comes with its address and the page that makes a token.
+  tracker.save(admin, { preset: "jira", baseUrl: "https://Jira.example.com/" });
+  const jira = "https://jira.example.com";
+  assert.deepEqual((await records("GET")).json.connection, {
+    label: "Jira",
+    address: jira,
+    tokenPage: `${jira}/secure/ViewProfile.jspa?selectedTab=com.atlassian.pats.pats-plugin:jira-user-personal-access-tokens`,
+  });
+  tracker.save(admin, { preset: "jira", baseUrl: "" });
+  assert.equal("connection" in (await records("GET")).json, false);
+  // E14: which one is empty, for the Mac's own sentence; 직접 입력 names none.
+  assert.equal((await records("GET")).json.emptyAddress, "jira");
+  tracker.save(admin, { server: "", settings: "", tokenName: "JIRA_PERSONAL_TOKEN", guides: {} });
+  assert.deepEqual([(await records("GET")).json.server, "emptyAddress" in (await records("GET")).json], [false, false]);
+});
+
+test("easy-tracker-setup T3 E11: a Mac token is given the keys its own member saved, only while their 작업 기록 is on and their token works, and tells what was found; another member's Mac neither sees nor answers them", async (t) => {
+  const { mac, pair, board, admin, b, be } = await seeded(t);
+  const { macToken } = await pair();
+  const { macToken: adminMac } = await pair(admin, "관리자 Mac");
+  const tracker = board.tracker;
+  const id = board.createProject({ member: admin }, "쿠폰 개편", [{ repoId: be, baseBranch: "main" }]).projectId;
+  const read = async (token = macToken) => (await mac("GET", "/api/mac/tracker", { token })).json;
+  const report = (body, token = macToken) => mac("POST", "/api/mac/tracker-project", { token, body });
+  tracker.save(admin, { preset: "jira", baseUrl: "https://jira.example.com" });
+  tracker.saveProjectKey(b, id, { key: "ABC", rules: "" });
+  assert.equal("projectChecks" in (await read()), false, "작업 기록 is off");
+  tracker.setRecords(b, true);
+  assert.equal("projectChecks" in (await read()), false, "no Office has said the token works");
+  tracker.setTokenState(b.id, "ok", "alice");
+  const { server, projectChecks: [check] } = await read();
+  assert.deepEqual([server.kind, check.key], ["image", "ABC"]);
+  tracker.setRecords(admin, true);
+  tracker.setTokenState(admin.id, "ok", "root");
+  assert.equal("projectChecks" in (await read(adminMac)), false, "not the admin's save");
+  assert.deepEqual((await report({ id: check.id, state: "missing" }, adminMac)).json, { ok: true, kept: false });
+  assert.deepEqual(tracker.keyChecks().get(id), { state: "unchecked" });
+
+  for (const body of [{}, { id: check.id }, { id: check.id, state: "unchecked" }, { id: check.id, state: "found" }, { id: check.id, state: "found", name: 7 }, { id: check.id, state: "found", name: " \u0000 " }, { id: 1, state: "missing" }]) {
+    const res = await report(body);
+    assert.deepEqual([res.status, res.json.error], [400, "INVALID"], JSON.stringify(body));
+  }
+  assert.deepEqual((await report({ id: check.id, state: "found", name: "쿠폰 개편" })).json, { ok: true, kept: true });
+  assert.deepEqual(tracker.keyChecks().get(id), { state: "found", name: "쿠폰 개편" });
+  assert.equal("projectChecks" in (await read()), false, "answered");
+  assert.equal((await report({ id: check.id, state: "missing" }, "x".repeat(43))).status, 401);
+  assert.equal((await mac("GET", "/api/mac/tracker-project", { token: macToken })).status, 405);
+});
+
+test("easy-tracker-setup T5 E10: a Mac token lists the projects' keys as the page shows them and saves one as its own member, by the page's own rule and with its event, saver and look-up (E11); 덧붙일 규칙 stay", async (t) => {
+  const { mac, pair, board, store, admin, b, be, fe } = await seeded(t);
+  const { macToken } = await pair();
+  const c = store.acceptInvite(store.createInvite(admin, "C"), "c").member;
+  store.addOwner(admin, fe, c.id);
+  const tracker = board.tracker;
+  const list = async () => (await mac("GET", "/api/mac/tracker-keys", { token: macToken })).json;
+  const save = (body, token = macToken) => mac("POST", "/api/mac/tracker-keys", { token, body });
+  const coupons = board.createProject({ member: admin }, "쿠폰 개편", [{ repoId: be, baseBranch: "main" }]).projectId;
+  const pay = board.createProject({ member: admin }, "결제", [{ repoId: fe, baseBranch: "main" }]).projectId;
+
+  // Without an address, and on 직접 입력, no key is saved from a Mac and the answer says why.
+  const none = "허브에 아직 Jira 주소가 없어 작업 기록을 쓰지 않습니다. 허브 관리자가 작업 기록 연동 페이지에서 주소를 넣으면 프로젝트 키를 바꿀 수 있습니다.";
+  assert.equal((await list()).off, none);
+  let r = await save({ project: coupons, key: "ABC" });
+  assert.deepEqual([r.status, r.json.error, r.json.message], [409, "TRACKER_NO_KEYS", none]);
+  tracker.save(admin, { server: "", settings: "", tokenName: "", guides: {} });
+  const direct = "지금은 허브 관리자가 트래커를 직접 입력으로 연결해, 프로젝트 키를 쓰지 않습니다.";
+  assert.deepEqual(await list(), { off: direct, projects: [] });
+  r = await save({ project: coupons, key: "ABC" });
+  assert.deepEqual([r.status, r.json.error, r.json.message], [409, "TRACKER_NO_KEYS", direct]);
+
+  tracker.save(admin, { preset: "jira", baseUrl: "https://jira.example.com" });
+  tracker.saveProjectKey(admin, coupons, { key: "OLD", rules: "컴포넌트는 Backend로" });
+  const editors = `이 프로젝트의 키는 허브 관리자, 프로젝트를 만든 ${admin.name}, 이 프로젝트에 든 레포의 담당자(${[admin.name, "C"].sort().join(", ")})만 바꿀 수 있습니다.`;
+  assert.deepEqual(await list(), {
+    off: null,
+    projects: [
+      { id: pay, name: "결제", key: "", check: null, may: false, editors },
+      { id: coupons, name: "쿠폰 개편", key: "OLD", check: "아직 확인하지 않았습니다.", may: true, editors: null },
+    ],
+  });
+
+  // b owns the one repo of 쿠폰 개편: saved as b, the rules as they were, with the page's event, and looked up by b's Office.
+  tracker.setRecords(b, true);
+  tracker.setTokenState(b.id, "ok", "alice");
+  r = await save({ project: coupons, key: "abc", memberId: admin.id, rules: "x" });
+  assert.deepEqual([r.status, r.json], [200, { ok: true, key: "ABC" }]);
+  const saved = tracker.projectKeys().get(coupons);
+  assert.deepEqual([saved.key, saved.rules, saved.updatedBy.id], ["ABC", "컴포넌트는 Backend로", b.id]);
+  const event = tracker.events(b.id)[0];
+  assert.deepEqual([event.kind, JSON.parse(event.detail)], ["project_saved", { project: coupons, key: "ABC" }]);
+  const { projectChecks } = (await mac("GET", "/api/mac/tracker", { token: macToken })).json;
+  assert.deepEqual(projectChecks.map((x) => x.key), ["ABC"]);
+  await mac("POST", "/api/mac/tracker-project", { token: macToken, body: { id: projectChecks[0].id, state: "found", name: "쿠폰" } });
+  assert.equal((await list()).projects[1].check, "확인됨: 쿠폰");
+  // The Office's own command against this Hub.
+  const call = async (_target, method, path, body) => (await mac(method, path, { token: macToken, ...(body ? { body } : {}) })).json;
+  const office = { link: () => ({ hub: PUBLIC, macToken }), client: (f) => macClient(f, call) };
+  assert.deepEqual(await trackerKeys("key", { project: "쿠폰 개편", key: "ABC" }, office), ["저장했습니다: 쿠폰 개편 → ABC"]);
+  assert.deepEqual(JSON.parse((await trackerKeys("projects", {}, office))[0]), await list());
+  await assert.rejects(trackerKeys("key", { project: "결제", key: "ABC" }, office), { code: "FORBIDDEN", message: editors });
+
+  // Refused, and nothing changes: another's project, no such project, no key, an empty one, a wrong type, no Mac.
+  r = await save({ project: pay, key: "ABC" });
+  assert.deepEqual([r.status, r.json.error], [403, "FORBIDDEN"]);
+  assert.equal((await save({ project: "nope", key: "ABC" })).status, 404);
+  for (const key of ["abc 1", "", " ", 7, undefined]) assert.deepEqual([(await save({ project: coupons, key })).status, tracker.projectKeys().get(coupons).key], [400, "ABC"], String(key));
+  assert.equal((await save({ project: coupons, key: "XYZ" }, "x".repeat(43))).status, 401);
+  assert.equal(tracker.projectKeys().has(pay), false);
+  assert.equal(tracker.projectKeys().get(coupons).key, "ABC");
+  assert.equal((await mac("PUT", "/api/mac/tracker-keys", { token: macToken })).status, 405);
 });

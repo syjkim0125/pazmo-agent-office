@@ -1,0 +1,158 @@
+{
+  "story": "docs/stories/easy-tracker-setup.md",
+  "base": "6be5e62ae63246d38013ff184ca0c4bb9b977ccc",
+  "examples": {
+    "E1": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E2": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E3": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E4": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E5": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E6": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E7": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E8": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E9": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E10": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E11": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E12": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E13": {
+      "status": "passed",
+      "rounds": 0
+    },
+    "E14": {
+      "status": "passed",
+      "rounds": 0
+    }
+  },
+  "tasks": [
+    {
+      "id": "T1",
+      "title": "Hub: the Jira preset, each project's key and extra rules, the 작업 기록 연동 page",
+      "serves": [
+        "E1",
+        "E2",
+        "E7",
+        "Unchanged"
+      ],
+      "design": "New src/hub/tracker-presets.ts holds what the product knows of Jira as data (image ghcr.io/sooperset/mcp-atlassian@sha256:e8e3f1be949fca69f41727fda254fe6ec62ff0793987b0a31af93be00a255e23 = 0.24.10, token name JIRA_PERSONAL_TOKEN, JIRA_URL, ENABLED_TOOLS without any delete tool but with the read tools that find issue types, create fields, link types, transitions and projects, issue address <base>/browse/{key}, token page address, the composed guide). The Hub stores preset and base address and derives server, settings, tokenName and issueUrl from them, and composes the guide from key + 덧붙일 규칙, so the shapes an Office receives (TrackerOfficeSettings, KitRecordLease) do not change and an older Office records as it does now. A Hub from before opens as 직접 입력 with every value kept; the raw guides stay stored when the preset changes. Who may change a key: admin, project creator, owner of a repo in the project, checked in the store, not only the page. The page has no script today: keep that (radio + CSS :has). A QA-only environment variable on the Hub may replace the preset's image, so that QA can put the fake tracker behind it. Composed guide: Story and Task, linked with Issue split (inward_issue_key = the Story, outward_issue_key = the Task) or Relates when Jira has no such link; children of the Story = issues linked that way; field and status names looked up in that Jira; missing date fields skipped; nothing outside the key's project except the existing issue a plan is attached to; marker line last.",
+      "status": "passed",
+      "commits": [
+        "f304ec2",
+        "b9dd341"
+      ],
+      "note": null
+    },
+    {
+      "id": "T2",
+      "title": "Fake tracker in a Jira shape, and records made from a key alone",
+      "serves": [
+        "E6",
+        "E9"
+      ],
+      "design": "The fake tracker MCP server (tests/fixtures/fake-tracker-mcp) gets a Jira mode with the preset's tool names (issue types, create fields, link types, issue links, transitions, worklog, assign, get_user_profile me, search by JQL text), with settings to leave out Issue split or the date fields. Prove the composed guide with it; where a model run is needed use the test token docs/qa.md names, on local docker other than the pazmo-office profile. A record whose answer names an issue outside the key's project (and not the plan's existing issue) must not count as done.",
+      "status": "passed",
+      "commits": [
+        "56a44ac",
+        "b9dd341"
+      ],
+      "note": null
+    },
+    {
+      "id": "T3",
+      "title": "The saved key is checked by the saver's Office",
+      "serves": [
+        "E11"
+      ],
+      "design": "The Hub hands the check to an Office of the member who saved the key, with the existing token watch's way of asking (/api/mac/tracker and a report route); an Office from before ignores it. The recording run (T3 of tracker-records-kit-plans) does the look-up with a new event kind, only reading. A changed key is checked again and an old answer never lands on a new key.",
+      "status": "passed",
+      "commits": [
+        "3a608db"
+      ],
+      "note": null
+    },
+    {
+      "id": "T4",
+      "title": "Mac: tracker on asks once, and the install line asks at its end",
+      "serves": [
+        "E3",
+        "E4",
+        "E8",
+        "E9"
+      ],
+      "design": "src/hub/installer.ts (MAC_COMMAND and the install line). One function serves both: in a terminal, tracker on looks whether Claude Code's user settings (~/.claude.json mcpServers) hold a Jira at the hub's address (read as plugin_guide reads Claude's files, no node on the Mac), asks, then uses the token on stdin to container tracker-login. Before the yes only the address and whether there is a token are taken out of the file. A ${...} value counts as no token. Without a terminal tracker on stays as it is; an explicit option (for E5, after the person said yes in Claude) uses the Claude Code connection. The install's record (install-status) says done before the question, and an answer, a refusal or Ctrl-C at the question never makes the install a failure. Token page: <base>/secure/ViewProfile.jspa?selectedTab=com.atlassian.pats.pats-plugin:jira-user-personal-access-tokens. 직접 입력 trackers get the question with 트래커 in place of Jira and no page opened.",
+      "status": "passed",
+      "commits": [
+        "32c305c",
+        "b9dd341"
+      ],
+      "note": null
+    },
+    {
+      "id": "T5",
+      "title": "Claude's words: 작업 기록 켜 줘, 이 프로젝트 Jira는 ABC로, the install prompt and the docs",
+      "serves": [
+        "E5",
+        "E10",
+        "Unchanged"
+      ],
+      "design": "A Mac command and /api/mac route that save a project's key as this Mac's member (same store rule as the page), skills/pazmo-hub-upload/SKILL.md, the plugin's skill text, src/hub/install-prompt.ts with docs/INSTALL-WITH-CLAUDE.md (same words, compared by a test), docs/STATUS.md. No real company name or address anywhere.",
+      "status": "passed",
+      "commits": [
+        "fd36076"
+      ],
+      "note": null
+    },
+    {
+      "id": "T6",
+      "title": "Final review changes: a changed Jira address asks again, tracker login while Jira is down, one sentence for an empty address",
+      "serves": [
+        "E12",
+        "E13",
+        "E14",
+        "Unchanged"
+      ],
+      "design": "The Office keeps with the stored token the tracker address the person agreed to and never starts a tracker server with the token at another address: checked at the one place every use goes through (records, token check, key look-up). The address is what the token would be sent to, not the image: a new pinned image, a change of ENABLED_TOOLS or a switch between Jira and 직접 입력 at the same address asks nothing. A token from before this version: its present address is taken over only when its last check was there and did not refuse it; otherwise ask. tracker on, tracker on --check, --from-claude, tracker login and the install line store the address with the token. The Hub learns the state so that /mac, the setup check, tracker status and records say what to do.",
+      "status": "passed",
+      "commits": [
+        "53d87bb",
+        "7a86311"
+      ],
+      "note": null
+    }
+  ]
+}
