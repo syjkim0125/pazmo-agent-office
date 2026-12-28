@@ -162,6 +162,13 @@ running ones. The QA Hub of office-in-container (below) is a separate QA-only de
       For this, QA may delete the leftover branches `feature/story-7/base` and `feature/story-10/base` of
       `syjkim0125/pazmo-story-test-be`, and the result approval may merge into that repo's `main` (a personal test
       repo; the person's allowance, 2026-12-02).
+    - Without the QA Hub (office-commits-per-github-account): the real install line also runs against a router-mode Hub of
+      this checkout. The test VM is started first with `--dns-host hub.example.test=192.168.5.2` (this Mac's 127.0.0.1 as
+      the VM sees it; never a `.com` test name, or the VM answers no other `.com` name), a NAT rule in the VM sends port
+      443 there to a local TLS server in front of the Hub, and a `security` on the install line's PATH adds that server's
+      throwaway certificate to the ones it reads. The same server can stand in for a company GitHub
+      (`github.example.test`: the API answers gh asks for, and `git http-backend`), so pushes stay on this Mac. All of it
+      is in `qa/office-commits-per-github-account.run.sh`. Building the two images takes about 10 GB of disk for a while.
 - External services:
   - GitHub test repos `syjkim0125/pazmo-story-test-be` and `syjkim0125/pazmo-story-test-fe` through the person's `gh`
     login. Writing to them (merging into `main`, making or merging into `dev`) needs the person's allowance each time;
