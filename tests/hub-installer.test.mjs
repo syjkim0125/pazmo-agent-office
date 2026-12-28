@@ -54,6 +54,11 @@ const FAKE = `#!/bin/sh
 name=\${0##*/}
 echo "$name $*" >> "$FAKE_LOG"
 if [ -c /dev/stdin ]; then kind=char; elif [ -f /dev/stdin ]; then kind=file; cat > "$FAKE_LOG.in.$name"; elif [ -p /dev/stdin ]; then kind=pipe; cat > "$FAKE_LOG.in.$name"; else kind=other; fi
+# office-commits-per-github-account: the authors the install line gives have a file of their own, beside the last input.
+case "$name $*" in
+  *" container git-authors") mv "$FAKE_LOG.in.$name" "$FAKE_LOG.authors"; if [ -f "$FAKE_LOG.kept.$name" ]; then mv "$FAKE_LOG.kept.$name" "$FAKE_LOG.in.$name"; fi ;;
+  *) if [ "$kind" != char ] && [ -f "$FAKE_LOG.in.$name" ]; then cp "$FAKE_LOG.in.$name" "$FAKE_LOG.kept.$name"; fi ;;
+esac
 echo "$name $kind" >> "$FAKE_LOG.stdin"
 # FAKE_STATUS_SEEN: each call notes the install line's record (~/.pazmo/install-status) as it is then
 # (claude-plugin-installs-office T2).
@@ -249,6 +254,8 @@ case "$name" in
           *" container tracker setup") if [ -n "\${FAKE_SETUP:-}" ]; then echo "$FAKE_SETUP"; else echo '{"code":"ARGUMENT","error":"container tracker needs an action"}' >&2; exit 1; fi ;;
           # tracker-records-kit-plans T9: the Office's lines for tracker on|off|status|guide.
           *" container tracker "*) if [ -n "\${FAKE_EXEC_OUT:-}" ]; then echo "$FAKE_EXEC_OUT"; fi ;;
+          # office-commits-per-github-account: the GitHub addresses of the member's repos ("<address> ...").
+          *" container git-addresses") for a in \${FAKE_ADDRESSES:-}; do echo "$a"; done ;;
           # my-turn-on-hub: the Office's lines for mac waiting.
           *" container mac-waiting") if [ -n "\${FAKE_EXEC_OUT:-}" ]; then echo "$FAKE_EXEC_OUT"; fi ;;
         esac ;;
@@ -373,6 +380,9 @@ const READY = { FAKE_HAVE: "colima docker", FAKE_IMAGE: "1", FAKE_LABEL: COMMIT 
 const CERT = "-----BEGIN CERTIFICATE-----\nMIIBfake\n-----END CERTIFICATE-----";
 const exec = (rest) => `docker exec -i pazmo-office pazmo-office ${rest}`;
 const GIT_IDENTITY = "docker exec pazmo-office pazmo-office container git-identity";
+// office-commits-per-github-account: what this Mac's git is asked about, and its answers (standard input), last.
+const GIT_ADDRESSES = "docker exec pazmo-office pazmo-office container git-addresses";
+const GIT_AUTHORS = "docker exec -i pazmo-office pazmo-office container git-authors";
 
 test("install.sh is served in OpenShift mode as text/plain with this hub's origin and commit, no repo or Git host, and is 404 in self-CA mode", async (t) => {
   const { hub, call, store } = await proxyHub(t, INSTALLER);
@@ -530,14 +540,16 @@ test("the steps come in the planned order, and every login and mac connect runs 
   const steps = r.stdout.split("\n").filter((l) => l.startsWith("==> "));
   assert.deepEqual(steps, ["==> 필요한 프로그램 설치", "==> Office 준비", "==> Claude 로그인", "==> GitHub 로그인", "==> 내 Mac 연결"]);
   const docker = w.docker();
-  const last = docker.slice(-6);
+  const last = docker.slice(-8);
   assert.deepEqual(last, [
     exec("container claude-login"),
     // D25: the Git hosts of this member's repos, which the Office asks the hub for (none before the Mac is connected).
     exec(`container gh-login --hub ${PUBLIC}`),
     exec(`mac connect --hub ${PUBLIC} --name Team-MacBook-Pro`),
+    GIT_ADDRESSES,
     // D29: this Mac's git has no author here, so the Office takes the gh account's.
     GIT_IDENTITY,
+    GIT_AUTHORS,
     // The claude guides for the PL's hub upload and result approval, from the image (T9).
     "docker exec pazmo-office pazmo-office team upload --guide",
     "docker exec pazmo-office pazmo-office team finish --guide",
@@ -758,6 +770,73 @@ test("D29: a Mac whose git has no name or email, only one of them, or no usable 
   assert.equal(stop.code, 1);
   assert.match(stop.stderr, /\[내 Mac 연결\] 단계에서 멈췄습니다/);
   assert.equal(refused.docker().some((c) => c.endsWith(" --guide")), false);
+});
+
+// ---- office-commits-per-github-account: the commit author per GitHub address ----
+
+const PERSONAL = "[user]\n\tname = Home Person\n\temail = home@example.net\n";
+/** What the install line told the Office: [address, name, email] each (a trailing space is the Office's to trim). */
+const authorsOf = (w) => {
+  const lines = readFileSync(`${w.log}.authors`, "utf8").split("\n").slice(0, -1);
+  return Array.from({ length: lines.length / 3 }, (_, i) => lines.slice(i * 3, i * 3 + 3).map((l) => l.trim()));
+};
+
+test("E1, E2, E5: this Mac's git is asked who commits at each GitHub address, its conditional settings for an https or ssh origin included; nothing on the Mac changes and no value is printed", async (t) => {
+  if (!existsSync("/usr/bin/git")) return t.skip("no /usr/bin/git on this machine");
+  const w = world(t, { macGit: false });
+  const config = `${PERSONAL}[includeIf "hasconfig:remote.*.url:https://github.example.com/**"]\n\tpath = ~/.gitconfig-work\n[includeIf "hasconfig:remote.*.url:git@ssh.example.com:*/**"]\n\tpath = ~/.gitconfig-work\n[includeIf "hasconfig:remote.*.url:https://github.com/Acme/**"]\n\tpath = ~/.gitconfig-acme\n`;
+  writeFileSync(join(w.home, ".gitconfig"), config);
+  writeFileSync(join(w.home, ".gitconfig-work"), `[user]\n\tname = Work "Q" $(touch ${w.root}/pwned)\n\temail = work@example.com\n`);
+  writeFileSync(join(w.home, ".gitconfig-acme"), "[user]\n\temail = me@acme.example\n");
+  const env = { ...READY, GIT_CONFIG_NOSYSTEM: "1", TMPDIR: join(w.root, "tmp"), FAKE_ADDRESSES: "github.example.com ssh.example.com github.com github.example.com/Team github.com/Acme github.com/me" };
+  mkdirSync(env.TMPDIR);
+  const r = await w.run(script(), { env });
+  assert.equal(r.code, 0, r.text);
+  const work = [`Work Q $(touch ${w.root}/pwned)`, "work@example.com"];
+  assert.deepEqual(authorsOf(w), [
+    ["github.example.com", ...work],
+    ["ssh.example.com", ...work],
+    ["github.com", "Home Person", "home@example.net"],
+    ["github.example.com/Team", ...work],
+    ["github.com/Acme", "Home Person", "me@acme.example"],
+    ["github.com/me", "Home Person", "home@example.net"],
+  ]);
+  assert.deepEqual(w.containerGit(), [containerConfig("user.name", "Home Person"), containerConfig("user.email", "home@example.net")]);
+  assert.ok(r.stdout.includes(AUTHOR_COPIED), r.stdout);
+  assert.doesNotMatch(r.text, /work@|home@|me@acme|Home Person/);
+  assert.doesNotMatch(w.calls().join("\n").replaceAll(/git config --global.*/g, ""), /work@example|me@acme/, "nor in a command's arguments");
+  assert.equal(existsSync(join(w.root, "pwned")), false);
+  assert.equal(readFileSync(join(w.home, ".gitconfig"), "utf8"), config);
+  assert.deepEqual(readdirSync(env.TMPDIR), [], "no folder is left");
+  const docker = w.docker();
+  assert.ok(docker.indexOf(GIT_AUTHORS) > docker.findLastIndex((c) => c.startsWith("docker exec pazmo-office git config")), "last");
+});
+
+test("a Mac whose git has an author only per GitHub address lacks nothing: the gh account is not used; one address without one, and it is", async (t) => {
+  if (!existsSync("/usr/bin/git")) return t.skip("no /usr/bin/git on this machine");
+  for (const [addresses, falls] of [["github.example.com", false], ["github.example.com github.com", true], ["", true]]) {
+    const w = world(t, { macGit: false });
+    writeFileSync(join(w.home, ".gitconfig"), '[includeIf "hasconfig:remote.*.url:https://github.example.com/**"]\n\tpath = ~/w\n');
+    writeFileSync(join(w.home, "w"), "[user]\n\tname = Work\n\temail = work@example.com\n");
+    const r = await w.run(script(), { env: { ...READY, GIT_CONFIG_NOSYSTEM: "1", FAKE_ADDRESSES: addresses } });
+    assert.equal(r.code, 0, r.text);
+    assert.equal(w.docker().includes(GIT_IDENTITY), falls, addresses);
+    assert.equal(r.stdout.includes(AUTHOR_COPIED), !falls, addresses);
+    assert.deepEqual(authorsOf(w), addresses ? addresses.split(" ").map((a) => (a === "github.com" ? [a, "", ""] : [a, "Work", "work@example.com"])) : []);
+  }
+});
+
+test("an Office that cannot name the addresses or keep the authors stops 내 Mac 연결 rather than commit as someone else; a Mac without git leaves them", async (t) => {
+  for (const cut of ["container git-addresses", "container git-authors"]) {
+    const w = world(t);
+    const r = await w.run(script(), { env: { ...READY, FAKE_GIT_NAME: "Dev", FAKE_GIT_EMAIL: "dev@example.com", FAKE_FAIL_IN: cut } });
+    assert.equal(r.code, 1, cut);
+    assert.match(r.stderr, /\[내 Mac 연결\] 단계에서 멈췄습니다/);
+    assert.equal(r.stdout.includes(AUTHOR_COPIED), false);
+  }
+  const none = world(t, { macGit: false });
+  assert.equal((await none.run(script(), { env: { ...READY, FAKE_NO_CLT: "1" } })).code, 0);
+  assert.equal(none.docker().some((c) => c === GIT_ADDRESSES || c === GIT_AUTHORS), false);
 });
 
 // ---- E6: the Office starts again at login ----
@@ -2208,7 +2287,7 @@ const macConnect = exec(`mac connect --hub ${PUBLIC} --name Team-MacBook-Pro`);
 /** GitHub 로그인 (D25): after the earlier Office's connection went in, so the hub tells this member's repos. */
 const ghLogin = exec(`container gh-login --hub ${PUBLIC}`);
 /** The docker calls but the commit author's (D29) and the claude guides' (T9), which come last. */
-const noGuides = (calls) => calls.filter((c) => !c.endsWith(" --guide") && c !== GIT_IDENTITY && !c.startsWith("docker exec pazmo-office git "));
+const noGuides = (calls) => calls.filter((c) => !c.endsWith(" --guide") && ![GIT_IDENTITY, GIT_ADDRESSES, GIT_AUTHORS].includes(c) && !c.startsWith("docker exec pazmo-office git "));
 
 test("E4: the earlier Office is stopped and its LaunchAgent removed before the container starts, and its Mac connection goes to the container before GitHub 로그인", async (t) => {
   const w = world(t);
@@ -2334,7 +2413,9 @@ test("piped into sh (curl | sh), no step reads the script and the dialogs read t
   assert.ok(readers.length >= 10, readers.join("\n"));
   // Node hands a child a socket, not a pipe, for its stdin: "char" (/dev/null or a terminal) or the certificate file
   // are the only safe kinds.
-  assert.deepEqual(readers.filter((line) => !line.endsWith(" char") && !line.endsWith(" file")), [], "no tool inherits the stream that carries the script");
+  // The one pipe is the install line's own: the commit authors it gives the Office, none of the script.
+  assert.deepEqual(readers.filter((line) => !line.endsWith(" char") && !line.endsWith(" file")), ["docker pipe"], "no tool inherits the stream that carries the script");
+  assert.equal(readFileSync(`${w.log}.authors`, "utf8"), "");
 });
 
 test("installScript refuses an unsafe hub origin; main serves PAZMO_OFFICE_COMMIT and refuses a malformed one", async () => {

@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fail } from "../cli/project.ts";
+import { forgetGitAuthors } from "./git-authors.ts";
 
 /**
  * The team Office in its image (docs/stories/office-in-container.md): Office, claude, git and gh run in a container on
@@ -205,7 +206,7 @@ const AUTHOR_KEYS = ["user.name", "user.email"] as const;
  * token, gh's login, the tracker token (tracker-records-kit-plans H8, T5) and the commit author the install line put in
  * git's global settings (D29, H8: `user.name` and
  * `user.email` of `~/.gitconfig`, each removed by git itself so that the rest of that file, gh's credential helper among
- * it, stays). A link is removed as a link, never followed. Says which were there; nothing of them is read. A git that
+ * it, stays; and the ones per GitHub address, src/runtime/git-authors.ts). A link is removed as a link, never followed. Says which were there; nothing of them is read. A git that
  * cannot remove the author fails with GIT_FAILED once the token and the gh login are gone.
  */
 export function forgetContainerLogins(
@@ -238,5 +239,6 @@ export function forgetContainerLogins(
     else if (unset.status !== 5)
       fail("GIT_FAILED", `Office 데이터의 git 설정에서 커밋 작성자(${key})를 지우지 못했습니다. 다시 실행하세요.`);
   }
+  if (forgetGitAuthors({ home, pathEnv: o.pathEnv ?? CONTAINER_PATH })) author = true;
   return { claude, github, tracker, author };
 }

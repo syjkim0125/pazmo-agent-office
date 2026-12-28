@@ -32,6 +32,7 @@ import {
   toolContainerEnv,
 } from "../runtime/container.ts";
 import type { ContainerFiles } from "../runtime/container.ts";
+import { GIT_ADDRESS, parseGitAuthors, writeGitAuthors } from "../runtime/git-authors.ts";
 import { TRACKER_MODEL } from "../team/tracker-lane.ts";
 import { tokenAgreed, trackerConnect, trackerLogin, type TrackerConnectDeps, type TrackerConnectResult, type TrackerLoginResult } from "../team/tracker-token.ts";
 import { readTrackerToken } from "../team/tracker-record.ts";
@@ -678,6 +679,76 @@ export async function gitIdentity(d: GitIdentityDeps = {}): Promise<{ gitIdentit
   return { gitIdentity: "missing" };
 }
 
+// ---- the commit author per GitHub address (office-commits-per-github-account) ----
+
+export type GitAddressDeps = {
+  /** The data root; default `dataRoot()`. */
+  root?: string;
+  call?: MacCall;
+  /** gh's logins file; default the image's. */
+  ghHosts?: string;
+  /** An owner's name as its GitHub writes it; null when gh cannot say. Default `gh api users/<owner>`. */
+  owner?: (host: string, owner: string) => Promise<string | null>;
+};
+
+/**
+ * `container git-addresses`: the addresses the install line asks this Mac's git about, one a line: the Git hosts of the
+ * member's repos on the hub and of gh's logins, then each owner of those repos (`github.example.com/Team`), since a
+ * person may keep a company's repos on github.com apart by owner. The hub keeps remotes in lower case and git's patterns
+ * do not fold case, so the owner's name is asked of its GitHub; the hub's own when gh cannot say.
+ */
+export async function gitAddresses(d: GitAddressDeps = {}): Promise<string[]> {
+  let file: MacLinkFile | null = null;
+  try {
+    file = readMacLink(d.root ?? dataRoot());
+  } catch {
+    // Not connected: gh's logins only.
+  }
+  let repos: { remote: string }[] = [];
+  if (file) {
+    try {
+      repos = await macClient(file, d.call).repos();
+    } catch (error) {
+      throw hubFailure(error, file.hub);
+    }
+  }
+  const hosts = ownGitHosts(repos);
+  try {
+    for (const host of ghLoggedInHosts(readFileSync(d.ghHosts ?? CONTAINER_GH_HOSTS, "utf8"))) if (!hosts.includes(host)) hosts.push(host);
+  } catch {
+    // No gh login yet.
+  }
+  const owners = [...new Set(repos.map((r) => r.remote.split("/").slice(0, 2).join("/")))].filter((a) => GIT_ADDRESS.test(a) && a.includes("/"));
+  const ask = d.owner ?? ghOwner;
+  const named = await Promise.all(
+    owners.map(async (address) => {
+      const [host, owner] = address.split("/");
+      const name = await ask(host, owner);
+      return name !== null && name.toLowerCase() === owner ? `${host}/${name}` : address;
+    }),
+  );
+  return [...hosts, ...named];
+}
+
+/** `container git-addresses` in the Office image, over this Mac's hub connection. */
+export async function containerGitAddresses(): Promise<string[]> {
+  assertOfficeContainer();
+  prepareContainerCa();
+  return gitAddresses();
+}
+
+/** `gh api users/<owner>` in the image (an organisation answers there too): its name in its own case, null on any failure. */
+async function ghOwner(host: string, owner: string): Promise<string | null> {
+  const gh = findOnPath(CONTAINER_PATH, "gh");
+  if (!gh) return null;
+  const result = await runCommand(gh, ["api", `users/${owner}`, "--hostname", host, "--jq", ".login"], {
+    timeoutMs: 10000,
+    maxBytes: 64 * 1024,
+    env: { HOME: homedir(), PATH: CONTAINER_PATH, LANG: "C", ...toolContainerEnv() },
+  });
+  return result.exitCode === 0 ? result.stdout.trim() : null;
+}
+
 /** `gh api user --hostname <host>` in the image, with gh's own login and the company certificate: null on any failure. */
 async function ghAccount(host: string, o: { home: string; pathEnv: string }): Promise<GhAccount | null> {
   const gh = findOnPath(o.pathEnv, "gh");
@@ -862,7 +933,10 @@ export async function containerTrackerKeys(action: TrackerKeyAction, o: { projec
   return trackerKeys(action, o, { link: () => readMacLink(root), client: (file) => macClient(file) });
 }
 
-/** `container ca|claude-login|gh-login|mac-link|git-identity|disconnect|uninstall` in the Office image. */
+/** Bigger than the names and emails of any member's addresses. */
+const AUTHORS_INPUT_MAX = 256 * 1024;
+
+/** `container ca|claude-login|gh-login|mac-link|git-identity|git-authors|disconnect|uninstall` in the Office image. */
 export async function containerSetupCommand(action: string, o: { host?: string; hub?: string }): Promise<unknown> {
   assertOfficeContainer();
   mkdirSync(CONTAINER_SECRETS, { recursive: true, mode: 0o700 });
@@ -888,6 +962,10 @@ export async function containerSetupCommand(action: string, o: { host?: string; 
       o.hub ?? fail("ARGUMENT", "--hub is required."),
     );
   if (action === "git-identity") return gitIdentity();
+  if (action === "git-authors") {
+    const authors = parseGitAuthors(await readInput(process.stdin, AUTHORS_INPUT_MAX, "커밋 작성자 입력이 너무 큽니다."));
+    return { gitAuthors: writeGitAuthors(authors, { home: CONTAINER_HOME, pathEnv: CONTAINER_PATH }) };
+  }
   if (action === "disconnect" || action === "uninstall") return removeFromVolume(action);
-  return fail("ARGUMENT", "container needs an action: run, ca, claude-login, gh-login, mac-link, git-identity, disconnect or uninstall.");
+  return fail("ARGUMENT", "container needs an action: run, ca, claude-login, gh-login, mac-link, git-identity, git-authors, disconnect or uninstall.");
 }
