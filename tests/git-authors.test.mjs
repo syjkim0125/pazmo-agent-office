@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { gitAddresses, gitIdentity } from "../src/cli/container-setup.ts";
+import { ghOwnerOf, gitAddresses, gitIdentity } from "../src/cli/container-setup.ts";
 import { writeMacLink } from "../src/team/mac.ts";
 import { forgetContainerLogins } from "../src/runtime/container.ts";
 import { forgetGitAuthors, parseGitAuthors, writeGitAuthors } from "../src/runtime/git-authors.ts";
@@ -68,6 +68,18 @@ test("an owner's author wins over its host's whatever the order they come in, an
   writeGitAuthors([{ address: "github.com/Acme-Corp", name: "Work Person", email: "work@example.com" }, { address: "github.com", name: "Home Person", email: "home@example.net" }], v.o);
   assert.equal(await v.author("https://github.com/acme-corp/be.git"), "Work Person <work@example.com>");
   assert.equal(await v.author("https://github.com/acme-corporate/be.git"), "Home Person <home@example.net>");
+});
+
+test("an owner asked in two spellings: the one the Mac's git has an author of its own for holds, GitHub's own when both have", async (t) => {
+  const home = { name: "Home Person", email: "home@example.net" };
+  const work = { name: "Work Person", email: "work@example.com" };
+  const other = { name: "Other Person", email: "other@example.org" };
+  for (const [own, lower, want] of [[work, home, work], [home, work, work], [home, home, home], [work, other, work]]) {
+    const v = volume(t, PLAIN);
+    writeGitAuthors([{ address: "github.com", ...home }, { address: "github.com/Team", ...own }, { address: "github.com/team", ...lower }], v.o);
+    assert.equal(await v.author("https://github.com/team/be.git"), `${want.name} <${want.email}>`);
+    assert.equal(readFileSync(join(v.home, ".gitconfig"), "utf8").match(/includeIf/gi).length, 2);
+  }
 });
 
 test("E4: a later run replaces every author of the one before, also over a value put in the Office by hand, and leaves nothing of the old ones", async (t) => {
@@ -135,7 +147,7 @@ function hostsFile(v) {
   return file;
 }
 
-test("git-addresses: the hosts of the member's repos and of gh's logins, then their owners as GitHub writes them, each once", async (t) => {
+test("git-addresses: the hosts of the member's repos and of gh's logins, then their owners as GitHub writes them and as the hub does, each once", async (t) => {
   const v = volume(t);
   const root = join(v.home, "data");
   const ghHosts = hostsFile(v);
@@ -149,11 +161,28 @@ test("git-addresses: the hosts of the member's repos and of gh's logins, then th
     "github.example.com",
     "github.com",
     "github.example.com/Team",
+    "github.example.com/team",
     "github.com/Acme-Corp",
+    "github.com/acme-corp",
     "github.com/odd",
     "github.com/gone",
   ]);
   // A hub that cannot be reached is no reason to guess.
   const away = async () => Promise.reject(Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }));
   await assert.rejects(gitAddresses({ root, ghHosts, call: away, owner }), { code: "HUB_UNREACHABLE" });
+  // Nor is a GitHub that does not say how it writes an owner.
+  await assert.rejects(gitAddresses({ root, ghHosts, call, owner: async (host) => ghOwnerOf(host, { exitCode: 1, stdout: "", stderr: "error connecting" }) }), { code: "GITHUB_OWNER" });
+});
+
+test("an owner GitHub does not know is null; any other failure of gh stops, naming only the host", () => {
+  assert.equal(ghOwnerOf("github.com", { exitCode: 0, stdout: "Acme-Corp\n", stderr: "" }), "Acme-Corp");
+  assert.equal(ghOwnerOf("github.com", { exitCode: 1, stdout: '{"message":"Not Found","status":"404"}', stderr: "gh: Not Found (HTTP 404)\n" }), null);
+  for (const failed of [
+    { exitCode: 1, stdout: '{"status":"401"}', stderr: "gh: Bad credentials (HTTP 401)\n" },
+    { exitCode: 1, stdout: "", stderr: "error connecting to github.com\n" },
+    { exitCode: 4, stdout: "", stderr: "To get started with GitHub CLI, please run:  gh auth login\n" },
+    { exitCode: null, stdout: "", stderr: "" },
+    { exitCode: 0, stdout: "\n", stderr: "" },
+  ])
+    assert.throws(() => ghOwnerOf("github.com", failed), (error) => error.code === "GITHUB_OWNER" && error.message.includes("github.com") && !/credentials|connecting/.test(error.message));
 });

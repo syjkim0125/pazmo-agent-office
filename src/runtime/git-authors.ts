@@ -65,8 +65,27 @@ export function parseGitAuthors(text: string): GitAuthor[] {
 }
 
 /**
+ * The hosts, then their owners, each once whatever its case. Of an owner's spellings, the first whose author is not just
+ * its host's holds: the person set that one for the owner. The first of them (GitHub's own) when none is.
+ */
+function onePerAddress(authors: readonly GitAuthor[]): GitAuthor[] {
+  const hosts = new Map<string, GitAuthor>();
+  const owners = new Map<string, GitAuthor>();
+  const same = (a: GitAuthor, b?: GitAuthor) => a.name === (b?.name ?? "") && a.email === (b?.email ?? "");
+  for (const a of authors) if (!a.address.includes("/")) hosts.set(a.address, a);
+  for (const a of authors) {
+    if (!a.address.includes("/")) continue;
+    const key = a.address.toLowerCase();
+    const host = hosts.get(key.split("/")[0]);
+    const held = owners.get(key);
+    if (!held || (same(held, host) && !same(a, host))) owners.set(key, a);
+  }
+  return [...hosts.values(), ...owners.values()];
+}
+
+/**
  * `authors` in place of the ones an earlier run put there. A host comes before its owners, so that the owner's answer,
- * read last, holds. The settings change in one rename: a commit made meanwhile has the old authors or the new ones, never
+ * read last, holds; an owner asked in two spellings has one answer (`onePerAddress`). The settings change in one rename: a commit made meanwhile has the old authors or the new ones, never
  * only the plain ones.
  */
 export function writeGitAuthors(authors: readonly GitAuthor[], o: Home): number {
@@ -86,8 +105,7 @@ export function writeGitAuthors(authors: readonly GitAuthor[], o: Home): number 
     gitConfig(o, [...file, "user.useConfigOnly", "true"]);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     chmodSync(root, 0o700);
-    const depth = (a: GitAuthor) => (a.address.includes("/") ? 1 : 0);
-    for (const a of [...authors].sort((x, y) => depth(x) - depth(y))) {
+    for (const a of onePerAddress(authors)) {
       if (!a.name && !a.email) continue;
       const path = join(dir, String(kept++));
       writeFileSync(path, "", { mode: 0o600 });

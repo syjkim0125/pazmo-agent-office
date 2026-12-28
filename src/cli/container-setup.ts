@@ -687,7 +687,7 @@ export type GitAddressDeps = {
   call?: MacCall;
   /** gh's logins file; default the image's. */
   ghHosts?: string;
-  /** An owner's name as its GitHub writes it; null when gh cannot say. Default `gh api users/<owner>`. */
+  /** An owner's name as its GitHub writes it; null when it has no such owner. Default `gh api users/<owner>`. */
   owner?: (host: string, owner: string) => Promise<string | null>;
 };
 
@@ -695,7 +695,9 @@ export type GitAddressDeps = {
  * `container git-addresses`: the addresses the install line asks this Mac's git about, one a line: the Git hosts of the
  * member's repos on the hub and of gh's logins, then each owner of those repos (`github.example.com/Team`), since a
  * person may keep a company's repos on github.com apart by owner. The hub keeps remotes in lower case and git's patterns
- * do not fold case, so the owner's name is asked of its GitHub; the hub's own when gh cannot say.
+ * do not fold case, so the owner's name is asked of its GitHub, and both spellings go out, GitHub's first: a person may
+ * have cloned, and set their git, with either (`writeGitAuthors` takes one). A GitHub that does not say is a failure: the
+ * wrong spelling would bring the plain author back with nobody told (D4).
  */
 export async function gitAddresses(d: GitAddressDeps = {}): Promise<string[]> {
   let file: MacLinkFile | null = null;
@@ -724,10 +726,10 @@ export async function gitAddresses(d: GitAddressDeps = {}): Promise<string[]> {
     owners.map(async (address) => {
       const [host, owner] = address.split("/");
       const name = await ask(host, owner);
-      return name !== null && name.toLowerCase() === owner ? `${host}/${name}` : address;
+      return name !== null && name !== owner && name.toLowerCase() === owner ? [`${host}/${name}`, address] : [address];
     }),
   );
-  return [...hosts, ...named];
+  return [...hosts, ...named.flat()];
 }
 
 /** `container git-addresses` in the Office image, over this Mac's hub connection. */
@@ -737,16 +739,23 @@ export async function containerGitAddresses(): Promise<string[]> {
   return gitAddresses();
 }
 
-/** `gh api users/<owner>` in the image (an organisation answers there too): its name in its own case, null on any failure. */
+/** `gh api users/<owner>` in the image (an organisation answers there too), as `ghOwnerOf` reads it. */
 async function ghOwner(host: string, owner: string): Promise<string | null> {
-  const gh = findOnPath(CONTAINER_PATH, "gh");
-  if (!gh) return null;
+  const gh = findOnPath(CONTAINER_PATH, "gh") ?? fail("GITHUB_OWNER", "gh is not in the Office image.");
   const result = await runCommand(gh, ["api", `users/${owner}`, "--hostname", host, "--jq", ".login"], {
     timeoutMs: 10000,
     maxBytes: 64 * 1024,
     env: { HOME: homedir(), PATH: CONTAINER_PATH, LANG: "C", ...toolContainerEnv() },
   });
-  return result.exitCode === 0 ? result.stdout.trim() : null;
+  return ghOwnerOf(host, result);
+}
+
+/** The owner's name in its own case; null when that GitHub has no such owner (404). Anything else fails. */
+export function ghOwnerOf(host: string, result: { exitCode: number | null; stdout: string; stderr: string }): string | null {
+  const name = result.stdout.trim();
+  if (result.exitCode === 0 && name) return name;
+  if (result.exitCode === 1 && /\(HTTP 404\)/.test(result.stderr)) return null;
+  return fail("GITHUB_OWNER", `GitHub(${host})에서 담당 레포의 조직 이름을 확인하지 못했습니다. 잠시 뒤 설치 명령을 다시 실행하세요.`);
 }
 
 /** `gh api user --hostname <host>` in the image, with gh's own login and the company certificate: null on any failure. */
