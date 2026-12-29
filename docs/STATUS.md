@@ -1,3 +1,15 @@
+# 2026-12-29 Office가 회사 GitHub 레포에는 회사 계정으로, 개인 레포에는 개인 계정으로 커밋합니다 ([Story](stories/office-commits-per-github-account.md), [최종 리뷰](stories/office-commits-per-github-account.review.md), [결정](stories/office-commits-per-github-account.decisions.md))
+
+- 설치 명령이 전역 git 이름과 이메일에 더해, 담당 레포의 GitHub 호스트와 조직마다 이 Mac의 git에 "여기서는 누구로 커밋하나"를 묻고 그 답을 Office에 넣습니다. Task 커밋, 합치기, 되돌리기, kit 기획의 커밋이 모두 같은 작성자를 씁니다.
+- GitHub별로 따로 정한 것이 없는 Mac은 지금처럼 전역 값을 씁니다. 설치는 Mac의 git 설정을 바꾸지 않고, 이름과 이메일을 화면에 보이지 않습니다.
+- GitHub별 작성자를 확인하거나 넣지 못하면 전역 값으로 계속하지 않고 `내 Mac 연결`에서 멈춥니다. `mac disconnect`와 `uninstall`은 GitHub별 작성자도 지웁니다.
+- 받으려면 허브를 재배포한 뒤 **Mac마다 설치 명령을 한 번 다시 실행합니다.** Mac의 git 계정을 바꿨거나 `github.com`의 다른 조직 레포를 새로 맡았을 때도 같습니다.
+- 알려진 한계(사용자가 그대로 두기로 함): 회사 계정을 SSH 별칭이나 레포 하나의 주소로만 정한 Mac은 전역 값으로 커밋합니다. https와 ssh에 서로 다른 계정을 정한 Mac은 하나가 둘 다에 쓰입니다.
+- story-to-dev 0.5.3 `/story`(중간 작업)로 만들었습니다.
+- **확인:** E1~E5 모두 통과(시험용 Office에 설치 명령을 실제로 실행, 41/41. 회사 GitHub는 가짜 서버). 전체 시험 2732/2735(Node 24, 건너뜀 1), 실패 2건은 부하 때의 시험(`handoffs`, 파일만 따로 17/17 통과). 타입 검사 오류 0. 보안 지적 없음. 리뷰 지적 5건 가운데 2건은 고치고 3건은 사용자가 정했습니다.
+- **남은 것:** 실제 회사 GitHub 레포의 커밋 작성자, kit의 claude가 직접 만든 커밋, GitHub가 답하지 않을 때 설치 창이 멈추는 모습은 머지·재배포 뒤 사람이 확인합니다.
+- **승인:** 사용자가 2026-12-29 최종 리뷰에 "수락 (셋 다 a)"를 골랐습니다.
+
 # 2026-12-23 작업 기록을 팀원은 질문 하나로 켜고, 팀은 Jira 주소와 프로젝트 키만으로 연결합니다 ([Story](stories/easy-tracker-setup.md), [최종 리뷰](stories/easy-tracker-setup.review.md), [결정](stories/easy-tracker-setup.decisions.md))
 
 - 관리자는 `작업 기록 연동`에서 **트래커**로 `Jira`를 고르고 주소만 넣습니다. 이미 다섯 칸을 채운 허브는 `직접 입력`으로 그대로 이어지고, 다른 트래커도 `직접 입력`으로 연결합니다.
