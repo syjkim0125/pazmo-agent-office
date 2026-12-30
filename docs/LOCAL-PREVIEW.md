@@ -459,7 +459,7 @@ PL은 자기 Mac의 claude(Claude Code) 대화에서도 기획을 시작하고 �
 
 **실행 Office의 Mac이 해야 하는 일**
 
-- 그 Mac의 Office가 설치 한 줄로 설치한 컨테이너 Office로 켜져 있다. kit 세션은 컨테이너 Office에서만 돌고, 설치 한 줄이 넣은 claude 토큰(그 사람의 claude 구독)과 커밋 작성자(git user.name·user.email)를 쓴다. 팀원 Mac의 claude에는 아무것도 설치하지 않는다. kit는 Hub에서 받는다.
+- 그 Mac의 Office가 설치 한 줄로 설치한 컨테이너 Office로 켜져 있다. kit 세션은 컨테이너 Office에서만 돌고, 설치 한 줄이 넣은 claude 토큰(그 사람의 claude 구독)과 커밋 작성자(그 사람의 Mac git이 그 레포의 GitHub 주소에 대해 답하는 user.name·user.email)를 쓴다. 팀원 Mac의 claude에는 아무것도 설치하지 않는다. kit는 Hub에서 받는다.
 - 실행 Office를 고를 때 Mac이 꺼졌거나 그 레포가 Office에 연결되지 않은 담당자는 건너뛴다.
 - 맡은 뒤에도 그 레포가 그 Office에 연결돼 있어야 한다. 아니면 칸에 "담당 <이름>의 Office에 <레포>가 연결되지 않았습니다. …"가 나온다. 앞 레포가 그 사람 담당이 아니면 앞 몫의 수락 커밋을 그 Mac의 git 로그인으로 받으므로, 그 레포를 읽을 수 있어야 한다.
 - 맡은 뒤 그 Mac이 꺼지면 칸에 "담당 <이름>의 Mac이 꺼져 있습니다(마지막 확인 <시각>). 켜지면 이어서 합니다."가 나오고, 켜지면 이어서 돈다. 레포 나누기는 PL의 Office가 하므로 PL의 Mac도 켜져 있어야 하고, 프로젝트의 모든 레포가 PL의 Office에 연결돼 있어야 한다.

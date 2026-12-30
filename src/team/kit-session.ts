@@ -126,8 +126,8 @@ export type KitSessionConfig = {
   git: KitGit;
   /** The Git host(s) of the share's repo (`remoteHost`), added to the allow-list (D3). */
   gitHosts(share: KitShareRecord): string[];
-  /** The commit author the kit commits as: the person's own (the Office's git settings). */
-  author(): Promise<{ name: string; email: string } | null>;
+  /** The commit author the kit commits as: the person's own at the share's repo (the Office's git settings). */
+  author(share: KitShareRecord): Promise<{ name: string; email: string } | null>;
   /** The member's claude token; default the Office data's (`readClaudeToken`). */
   token?: () => string | null;
   /** The company certificate and the bundle with it, as text; default the Office data's. */
@@ -819,7 +819,7 @@ export function createKitSessions(c: KitSessionConfig) {
       mkdirSync(join(dir, "ca"), { recursive: true, mode: 0o700 });
       if (ca.companyCa) writeFileSync(join(dir, "ca", "company-ca.pem"), ca.companyCa, { mode: 0o644 });
       if (ca.bundle) writeFileSync(join(dir, "ca", "ca-bundle.pem"), ca.bundle, { mode: 0o644 });
-      const author = await c.author();
+      const author = await c.author(share);
       if (!author) throw new KitStop("GIT_AUTHOR_MISSING", "커밋 작성자(git user.name·user.email)가 없어 kit가 커밋할 수 없습니다. 설치 명령을 다시 실행하세요.");
 
       // The network that reaches nothing but the proxy (D3).

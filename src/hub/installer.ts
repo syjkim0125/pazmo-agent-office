@@ -1866,11 +1866,26 @@ ${MAC_COMMAND}COMMAND_EOF
     (cd / && "$MAC_GIT" config --get "$1" 2>/dev/null </dev/null) || :
   }
 
+  # The same as it is in a repo of the GitHub address $1 (a host, or a host/owner), so with the conditional settings the
+  # person has for that address: git is told of an origin there, in each form a clone's may have. No repo is made and
+  # nothing on this Mac is written. One line, whatever the value holds.
+  mac_git_config_at() {
+    case "$1" in
+      */*) AT="$1/office.git" ;;
+      *) AT="$1/pazmo/office.git" ;;
+    esac
+    (cd / && "$MAC_GIT" -c "remote.origin.url=https://$AT" -c "remote.scp.url=git@\${AT%%/*}:\${AT#*/}" \\
+      -c "remote.ssh.url=ssh://git@$AT" config --get "$2" 2>/dev/null </dev/null) | tr '\\n' ' ' || :
+  }
+
   # The commit author of the Office's git in the data volume (D29): this Mac's own git name and email, the ones the
   # person's commits carried when the Office ran on the Mac, copied again on every run (a move from the earlier Office
   # too). Each value is an argument of its own to git config in the container, never read by a shell, and is never
   # printed. What the Mac's git lacks, or a Mac without git, the Office takes from the gh account (container
   # git-identity), and that says so.
+  # Beside that one author, the one the Mac's git gives at each GitHub address of the member's repos
+  # (office-commits-per-github-account): the Office commits in a repo as the person would there themselves. They go in
+  # on standard input, and last. ALL_AT: every address has a whole author of its own, so nothing is lacking.
   git_author() {
     MAC_GIT="$(command -v git 2>/dev/null </dev/null || :)"
     # Without the command line developer tools, /usr/bin/git only offers to install them: no git then.
@@ -1885,17 +1900,35 @@ ${MAC_COMMAND}COMMAND_EOF
       AUTHOR_NAME="$(mac_git_config user.name)"
       AUTHOR_EMAIL="$(mac_git_config user.email)"
     fi
+    AUTHORS_AT=""
+    ALL_AT=""
+    if [ -n "$MAC_GIT" ]; then
+      ADDRESSES="$(office_docker exec "$CONTAINER" pazmo-office container git-addresses </dev/null)" || return 1
+      if [ -n "$ADDRESSES" ]; then ALL_AT=1; fi
+      for ADDRESS in $ADDRESSES; do
+        NAME_AT="$(mac_git_config_at "$ADDRESS" user.name)"
+        EMAIL_AT="$(mac_git_config_at "$ADDRESS" user.email)"
+        if [ -z "$NAME_AT" ] || [ -z "$EMAIL_AT" ]; then ALL_AT=""; fi
+        AUTHORS_AT="$AUTHORS_AT$ADDRESS$NL$NAME_AT$NL$EMAIL_AT$NL"
+      done
+    fi
     if [ -n "$AUTHOR_NAME" ]; then
       office_docker exec "$CONTAINER" git config --global -- user.name "$AUTHOR_NAME" </dev/null || return 1
     fi
     if [ -n "$AUTHOR_EMAIL" ]; then
       office_docker exec "$CONTAINER" git config --global -- user.email "$AUTHOR_EMAIL" </dev/null || return 1
     fi
-    if [ -n "$AUTHOR_NAME" ] && [ -n "$AUTHOR_EMAIL" ]; then
-      echo "Office의 커밋 작성자로 이 Mac의 git 이름과 이메일을 넣었습니다"
-      return 0
+    if [ -z "$ALL_AT" ] && { [ -z "$AUTHOR_NAME" ] || [ -z "$AUTHOR_EMAIL" ]; }; then
+      office_docker exec "$CONTAINER" pazmo-office container git-identity >/dev/null </dev/null || return 1
+      COPIED=""
+    else
+      COPIED=1
     fi
-    office_docker exec "$CONTAINER" pazmo-office container git-identity >/dev/null </dev/null
+    # A Mac without git leaves the ones an earlier run put there, as it leaves the one author.
+    if [ -n "$MAC_GIT" ]; then
+      printf '%s' "$AUTHORS_AT" | office_docker exec -i "$CONTAINER" pazmo-office container git-authors >/dev/null || return 1
+    fi
+    if [ -n "$COPIED" ]; then echo "Office의 커밋 작성자로 이 Mac의 git 이름과 이메일을 넣었습니다"; fi
   }
 
   # The claude guides go in as the Office image prints them: the person runs this line, on the image it just checked.

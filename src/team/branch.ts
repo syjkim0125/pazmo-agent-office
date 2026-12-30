@@ -365,10 +365,14 @@ export async function bundleKitBase(dir: string, ours: string, file: string, env
   await git(dir, ["bundle", "create", "--quiet", resolve(file), KIT_BASE_REF, `^${ours}`], env, { timeoutMs: CLONE_TIMEOUT_MS });
 }
 
-/** The commit author of the person's git (`user.name`, `user.email` of the global settings), or null without one. */
-export async function readGitAuthor(env: GitEnv): Promise<{ name: string; email: string } | null> {
+/**
+ * The commit author the person's git gives (`user.name`, `user.email`) in a repo whose origin is `url`, its conditional
+ * settings for that address included (office-commits-per-github-account), or null without one. Asked outside any repo,
+ * with the origin given to git: a kit commits in a work copy of its own, which has no origin.
+ */
+export async function readGitAuthor(url: string | null, env: GitEnv): Promise<{ name: string; email: string } | null> {
   const get = async (key: string) => {
-    const r = await git(env.home, ["config", "--global", "--get", key], env, { ok: [0, 1] });
+    const r = await git("/", ["config", "--get", key], env, { ok: [0, 1], config: url ? [`remote.origin.url=${url}`] : [] });
     return r.exitCode === 0 ? r.stdout.trim() : "";
   };
   const name = await get("user.name");

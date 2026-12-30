@@ -1144,7 +1144,10 @@ export async function createTeamOffice(c: TeamConfig): Promise<TeamOffice> {
           return [];
         }
       },
-      author: () => readGitAuthor(hostEnv),
+      author: (share) => {
+        const own = remoteOf(share.repo.id);
+        return readGitAuthor(own ? kitRepoUrl(own) : null, hostEnv);
+      },
       log,
     });
   }
